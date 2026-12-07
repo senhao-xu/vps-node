@@ -260,3 +260,95 @@ func (r *Repo) ListIPDetectionResults(ctx context.Context, serverID int64) ([]IP
 	}
 	return results, rows.Err()
 }
+
+type UnlockResult struct {
+	ServerID   int64
+	Platform   string
+	Status     string
+	Region     string
+	DetectedAt time.Time
+}
+
+func upsertUnlockDetectionRow(ctx context.Context, db execer, serverID int64, res UnlockResult, detectedAt time.Time) error {
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO unlock_detection_results (server_id, platform, status, region, detected_at)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT (server_id, platform) DO UPDATE SET
+		   status = excluded.status, region = excluded.region, detected_at = excluded.detected_at`,
+		serverID, res.Platform, res.Status, res.Region, detectedAt.Unix())
+	return mapErr(err)
+}
+
+func (r *Repo) UpsertUnlockDetectionResults(ctx context.Context, serverID int64, results []UnlockResult, detectedAt time.Time) error {
+	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		for _, res := range results {
+			if err := upsertUnlockDetectionRow(ctx, tx, serverID, res, detectedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// CompleteUnlockDetectionRun claims the run, stores the platform snapshots and
+// moves the run to its terminal state in one transaction. It reports false when
+// the run was already terminal, in which case nothing is written.
+func (r *Repo) CompleteUnlockDetectionRun(ctx context.Context, run DetectionRun, results []UnlockResult, detectedAt time.Time, errMsg string, now time.Time) (bool, error) {
+	terminal := DetectionStateCompleted
+	if errMsg != "" {
+		terminal = DetectionStateFailed
+	}
+	applied := false
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		var state string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT state FROM detection_runs WHERE id = ?`, run.ID).Scan(&state); err != nil {
+			return mapErr(err)
+		}
+		if state == DetectionStateCompleted || state == DetectionStateFailed {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE detection_runs SET state = 'running', started_at = ? WHERE id = ? AND state = 'pending'`,
+			now.Unix(), run.ID); err != nil {
+			return mapErr(err)
+		}
+		if errMsg == "" {
+			for _, res := range results {
+				if err := upsertUnlockDetectionRow(ctx, tx, run.ServerID, res, detectedAt); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE detection_runs SET state = ?, error = ?, finished_at = ? WHERE id = ? AND state IN ('pending', 'running')`,
+			terminal, errMsg, detectedAt.Unix(), run.ID); err != nil {
+			return mapErr(err)
+		}
+		applied = true
+		return nil
+	})
+	return applied, err
+}
+
+func (r *Repo) ListUnlockDetectionResults(ctx context.Context, serverID int64) ([]UnlockResult, error) {
+	rows, err := r.DB.QueryContext(ctx,
+		`SELECT server_id, platform, status, region, detected_at
+		 FROM unlock_detection_results WHERE server_id = ? ORDER BY platform`, serverID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	results := []UnlockResult{}
+	for rows.Next() {
+		var res UnlockResult
+		var detectedAt int64
+		if err := rows.Scan(&res.ServerID, &res.Platform, &res.Status, &res.Region, &detectedAt); err != nil {
+			return nil, mapErr(err)
+		}
+		res.DetectedAt = toTime(detectedAt)
+		results = append(results, res)
+	}
+	return results, rows.Err()
+}

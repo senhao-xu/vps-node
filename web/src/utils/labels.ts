@@ -7,6 +7,7 @@ import type {
   ServerStatus,
   User,
   UserStatus,
+  UnlockStatus,
 } from '@/api/types'
 
 export type Tone = 'success' | 'warning' | 'danger' | 'muted' | 'primary' | 'purple'
@@ -135,6 +136,38 @@ export function ipNativeInfo(native: string): StatusInfo {
       return { label: '原生', tone: 'success' }
     case 'broadcast':
       return { label: '广播', tone: 'warning' }
+    default:
+      return { label: '未知', tone: 'muted' }
+  }
+}
+
+export function unlockPlatformLabel(platform: string): string {
+  switch (platform) {
+    case 'netflix':
+      return 'Netflix'
+    case 'disney':
+      return 'Disney+'
+    case 'youtube_premium':
+      return 'YouTube Premium'
+    case 'chatgpt':
+      return 'ChatGPT'
+    case 'claude':
+      return 'Claude'
+    case 'gemini':
+      return 'Gemini'
+    default:
+      return platform
+  }
+}
+
+export function unlockStatusInfo(status: UnlockStatus): StatusInfo {
+  switch (status) {
+    case 'true':
+      return { label: '可用', tone: 'success' }
+    case 'false':
+      return { label: '不可用', tone: 'danger' }
+    case 'reject':
+      return { label: '受限', tone: 'warning' }
     default:
       return { label: '未知', tone: 'muted' }
   }

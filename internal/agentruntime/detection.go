@@ -13,6 +13,7 @@ import (
 
 const (
 	detectionTypeIP        = "ip"
+	detectionTypeUnlock    = "unlock"
 	detectionRunTimeout    = 90 * time.Second
 	detectionConcurrency   = 2
 	detectionErrorMaxBytes = 512
@@ -20,7 +21,7 @@ const (
 
 type Detector interface {
 	Type() string
-	Run(ctx context.Context, params json.RawMessage) ([]agentclient.IPResultItem, error)
+	Run(ctx context.Context, params json.RawMessage) ([]agentclient.DetectionItem, error)
 }
 
 type DetectorRegistry struct {
@@ -186,7 +187,7 @@ func (l *Loop) executeDetectionRun(ctx context.Context, run agentclient.Detectio
 	return l.reportDetectionResult(ctx, req)
 }
 
-func (l *Loop) runDetector(ctx context.Context, det Detector, params json.RawMessage) (items []agentclient.IPResultItem, err error) {
+func (l *Loop) runDetector(ctx context.Context, det Detector, params json.RawMessage) (items []agentclient.DetectionItem, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			items, err = nil, fmt.Errorf("detector panicked: %v", p)

@@ -19,7 +19,7 @@ func (h *Handler) handleServerDetectionRun(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	typ := r.PathValue("type")
-	if typ != repo.DetectionTypeIP {
+	if typ != repo.DetectionTypeIP && typ != repo.DetectionTypeUnlock {
 		writeErr(w, errValidation("unsupported detection type"))
 		return
 	}
@@ -27,28 +27,30 @@ func (h *Handler) handleServerDetectionRun(w http.ResponseWriter, r *http.Reques
 		writeErr(w, err)
 		return
 	}
-	var req struct {
-		Params struct {
-			Source string `json:"source"`
-		} `json:"params"`
-	}
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeErr(w, err)
-		return
-	}
-	source := strings.TrimSpace(req.Params.Source)
-	if source != "" && !ipDetectionSources[source] {
-		writeErr(w, errValidation("unknown ip detection source"))
-		return
-	}
 	paramsJSON := ""
-	if source != "" {
-		buf, err := json.Marshal(map[string]string{"source": source})
+	switch typ {
+	case repo.DetectionTypeIP:
+		source, err := decodeIPRunParams(w, r)
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		paramsJSON = string(buf)
+		if source != "" {
+			buf, err := json.Marshal(map[string]string{"source": source})
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			paramsJSON = string(buf)
+		}
+	case repo.DetectionTypeUnlock:
+		if r.ContentLength != 0 {
+			var ignored json.RawMessage
+			if err := decodeJSON(w, r, &ignored); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
 	}
 	run, err := h.repo.CreateDetectionRun(r.Context(), serverID, typ, paramsJSON, time.Now().UTC())
 	if err != nil {
@@ -56,6 +58,22 @@ func (h *Handler) handleServerDetectionRun(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	httpx.WriteJSON(w, http.StatusCreated, toDetectionRunDTO(run))
+}
+
+func decodeIPRunParams(w http.ResponseWriter, r *http.Request) (string, error) {
+	var req struct {
+		Params struct {
+			Source string `json:"source"`
+		} `json:"params"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		return "", err
+	}
+	source := strings.TrimSpace(req.Params.Source)
+	if source != "" && !ipDetectionSources[source] {
+		return "", errValidation("unknown ip detection source")
+	}
+	return source, nil
 }
 
 func (h *Handler) handleServerDetections(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +102,11 @@ func (h *Handler) handleServerDetections(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
+	unlockResults, err := h.repo.ListUnlockDetectionResults(ctx, serverID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	runDTOs := make([]detectionRunDTO, 0, len(runs))
 	for _, run := range runs {
 		runDTOs = append(runDTOs, toDetectionRunDTO(run))
@@ -92,11 +115,15 @@ func (h *Handler) handleServerDetections(w http.ResponseWriter, r *http.Request)
 	for _, res := range ipResults {
 		ipDTOs = append(ipDTOs, toIPDetectionDTO(res))
 	}
+	unlockDTOs := make([]unlockDetectionDTO, 0, len(unlockResults))
+	for _, res := range unlockResults {
+		unlockDTOs = append(unlockDTOs, toUnlockDetectionDTO(res))
+	}
 	httpx.WriteJSON(w, http.StatusOK, detectionsDTO{
 		Epoch:     epoch,
 		Runs:      runDTOs,
 		IP:        ipDTOs,
-		Unlock:    []any{},
+		Unlock:    unlockDTOs,
 		BackRoute: []any{},
 	})
 }

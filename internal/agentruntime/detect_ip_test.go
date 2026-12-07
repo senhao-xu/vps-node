@@ -9,7 +9,18 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"vps-node/internal/agentclient"
 )
+
+func runIPDetector(t *testing.T, d *IPDetector, params json.RawMessage) []agentclient.IPResultItem {
+	t.Helper()
+	raw, err := d.Run(context.Background(), params)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	return decodeIPItems(t, raw)
+}
 
 func stubServer(t *testing.T, status int, body string) *httptest.Server {
 	t.Helper()
@@ -57,10 +68,7 @@ func TestNetCoffeeNormalization(t *testing.T) {
 	t.Cleanup(lookup.Close)
 
 	d := testIPDetector(trace.URL, lookup.URL+"/lookup/", "http://unused.invalid/x", "https://unused.invalid/y", "https://unused.invalid/z")
-	items, err := d.Run(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
+	items := runIPDetector(t, d, nil)
 	if len(items) != 1 {
 		t.Fatalf("expected a single item, got %d", len(items))
 	}
@@ -100,10 +108,7 @@ func TestNetCoffeeTypePriorityGeoFallbackAndBroadcast(t *testing.T) {
 	}`)
 	t.Cleanup(lookup.Close)
 	d := testIPDetector(traceStub(t, "198.51.100.1").URL, lookup.URL+"/", "http://unused.invalid/x", "https://unused.invalid/y", "https://unused.invalid/z")
-	items, err := d.Run(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
+	items := runIPDetector(t, d, nil)
 	item := items[0]
 	if item.IPType != "proxy" {
 		t.Fatalf("tor must win the type priority, got %q", item.IPType)
@@ -123,10 +128,7 @@ func TestNetCoffeePublicServiceSkipsNativeness(t *testing.T) {
 		"is_public_service": true, "is_datacenter": true
 	}`)
 	d := testIPDetector(traceStub(t, "198.51.100.2").URL, lookup.URL+"/", "http://unused.invalid/x", "https://unused.invalid/y", "https://unused.invalid/z")
-	items, err := d.Run(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
+	items := runIPDetector(t, d, nil)
 	item := items[0]
 	if item.IPType != "hosting" {
 		t.Fatalf("datacenter must map to hosting, got %q", item.IPType)
@@ -176,10 +178,7 @@ func TestIPApiComNormalization(t *testing.T) {
 		"query": "198.51.100.3", "lat": 32.7, "lon": -96.8
 	}`)
 	d := testIPDetector("http://unused.invalid/trace", "https://unused.invalid/lookup", srv.URL, "https://unused.invalid/y", "https://unused.invalid/z")
-	items, err := d.Run(context.Background(), json.RawMessage(`{"source":"ip-api.com"}`))
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
+	items := runIPDetector(t, d, json.RawMessage(`{"source":"ip-api.com"}`))
 	item := items[0]
 	if item.Source != IPSourceIPApiCom || item.IP != "198.51.100.3" || item.IPVersion != "v4" {
 		t.Fatalf("unexpected identity fields: %+v", item)
@@ -204,17 +203,14 @@ func TestIPApiComNormalization(t *testing.T) {
 func TestIPApiComMobileProxyFallbackAndFailure(t *testing.T) {
 	mobile := stubServer(t, http.StatusOK, `{"status":"success","countryCode":"JP","city":"Tokyo","isp":"Docomo","as":"AS17714","mobile":true,"proxy":false,"hosting":false,"query":"198.51.100.4","lat":35.6,"lon":139.7}`)
 	d := testIPDetector("", "", mobile.URL, "", "")
-	items, err := d.Run(context.Background(), json.RawMessage(`{"source":"ip-api.com"}`))
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
+	items := runIPDetector(t, d, json.RawMessage(`{"source":"ip-api.com"}`))
 	if items[0].IPType != "mobile" {
 		t.Fatalf("mobile without hosting must be mobile, got %q", items[0].IPType)
 	}
 
 	proxy := stubServer(t, http.StatusOK, `{"status":"success","countryCode":"SG","city":"","isp":"VPS","as":"AS0","mobile":false,"proxy":true,"hosting":false,"query":"198.51.100.5"}`)
 	d = testIPDetector("", "", proxy.URL, "", "")
-	items, _ = d.Run(context.Background(), json.RawMessage(`{"source":"ip-api.com"}`))
+	items = runIPDetector(t, d, json.RawMessage(`{"source":"ip-api.com"}`))
 	if items[0].IPType != "proxy" {
 		t.Fatalf("proxy without hosting/mobile must be proxy, got %q", items[0].IPType)
 	}
@@ -234,10 +230,7 @@ func TestIppureNormalization(t *testing.T) {
 		"latitude": "52.37", "longitude": "4.89"
 	}`)
 	d := testIPDetector("", "", "", srv.URL, "")
-	items, err := d.Run(context.Background(), json.RawMessage(`{"source":"ippure.com"}`))
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
+	items := runIPDetector(t, d, json.RawMessage(`{"source":"ippure.com"}`))
 	item := items[0]
 	if item.Source != IPSourceIppure || item.IP != "203.0.113.10" {
 		t.Fatalf("unexpected identity fields: %+v", item)
@@ -263,10 +256,7 @@ func TestIppureBroadcastAndResidential(t *testing.T) {
 		"isBroadcast": true, "latitude": "23.1", "longitude": "bad"
 	}`)
 	d := testIPDetector("", "", "", srv.URL, "")
-	items, err := d.Run(context.Background(), json.RawMessage(`{"source":"ippure.com"}`))
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
+	items := runIPDetector(t, d, json.RawMessage(`{"source":"ippure.com"}`))
 	item := items[0]
 	if item.IPType != "isp" {
 		t.Fatalf("residential must be isp, got %q", item.IPType)
@@ -283,7 +273,7 @@ func TestIppureBroadcastAndResidential(t *testing.T) {
 
 	nativeSrv := stubServer(t, http.StatusOK, `{"ip":"203.0.113.12","asn":1,"asOrganization":"X","countryCode":"DE","city":"Berlin","isResidential":false,"isBroadcast":false,"latitude":"0","longitude":"0"}`)
 	d = testIPDetector("", "", "", nativeSrv.URL, "")
-	items, _ = d.Run(context.Background(), json.RawMessage(`{"source":"ippure.com"}`))
+	items = runIPDetector(t, d, json.RawMessage(`{"source":"ippure.com"}`))
 	if items[0].Native != "native" {
 		t.Fatalf("isBroadcast=false must be native, got %q", items[0].Native)
 	}
@@ -295,10 +285,7 @@ func TestIP2LocationNormalization(t *testing.T) {
 		"asn": "4760", "as": "HKT", "is_proxy": true, "latitude": 22.3, "longitude": 114.2
 	}`)
 	d := testIPDetector("", "", "", "", srv.URL)
-	items, err := d.Run(context.Background(), json.RawMessage(`{"source":"ip2location.io"}`))
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
+	items := runIPDetector(t, d, json.RawMessage(`{"source":"ip2location.io"}`))
 	item := items[0]
 	if item.Source != IPSourceIP2Location || item.IP != "203.0.113.13" || item.IPVersion != "v4" {
 		t.Fatalf("unexpected identity fields: %+v", item)
@@ -318,7 +305,7 @@ func TestIP2LocationNormalization(t *testing.T) {
 
 	plain := stubServer(t, http.StatusOK, `{"ip":"203.0.113.14","country_code":"SG","city_name":"SG","asn":"0","as":"","is_proxy":false,"latitude":1.3,"longitude":103.8}`)
 	d = testIPDetector("", "", "", "", plain.URL)
-	items, _ = d.Run(context.Background(), json.RawMessage(`{"source":"ip2location.io"}`))
+	items = runIPDetector(t, d, json.RawMessage(`{"source":"ip2location.io"}`))
 	if items[0].IPType != "" {
 		t.Fatalf("non-proxy must leave the type empty, got %q", items[0].IPType)
 	}
@@ -335,10 +322,7 @@ func TestIPDetectorSourceSelection(t *testing.T) {
 	d := testIPDetector(trace.URL, lookup.URL+"/", "http://unused.invalid/x", "https://unused.invalid/y", "https://unused.invalid/z")
 	ctx := context.Background()
 
-	items, err := d.Run(ctx, json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatalf("empty params must default to ip.net.coffee: %v", err)
-	}
+	items := runIPDetector(t, d, json.RawMessage(`{}`))
 	if items[0].Source != IPSourceNetCoffee || traceHits.Load() != 1 {
 		t.Fatalf("default source must be ip.net.coffee, got %+v hits=%d", items[0], traceHits.Load())
 	}

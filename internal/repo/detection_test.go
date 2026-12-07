@@ -256,6 +256,126 @@ func TestUpsertIPDetectionResults(t *testing.T) {
 	}
 }
 
+func TestUpsertUnlockDetectionResults(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	serverID := mustCreateServer(t, r, "s1")
+	detected := time.Unix(1800000000, 0)
+
+	if err := r.UpsertUnlockDetectionResults(ctx, serverID, []repo.UnlockResult{
+		{Platform: "netflix", Status: "true", Region: "US"},
+		{Platform: "disney", Status: "false", Region: "CN"},
+		{Platform: "chatgpt", Status: "reject"},
+		{Platform: "claude", Status: "unknown"},
+	}, detected); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	results, err := r.ListUnlockDetectionResults(ctx, serverID)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(results) != 4 {
+		t.Fatalf("expected 4 snapshots, got %d", len(results))
+	}
+	for i, want := range []string{"chatgpt", "claude", "disney", "netflix"} {
+		if results[i].Platform != want {
+			t.Fatalf("snapshots must be ordered by platform: %+v", results)
+		}
+	}
+	netflix := results[3]
+	if netflix.Status != "true" || netflix.Region != "US" || !netflix.DetectedAt.Equal(detected) {
+		t.Fatalf("unexpected snapshot: %+v", netflix)
+	}
+	if results[2].Region != "CN" {
+		t.Fatalf("region must persist verbatim: %+v", results[2])
+	}
+
+	updated := detected.Add(time.Minute)
+	if err := r.UpsertUnlockDetectionResults(ctx, serverID, []repo.UnlockResult{
+		{Platform: "netflix", Status: "reject", Region: ""},
+	}, updated); err != nil {
+		t.Fatalf("re-upsert: %v", err)
+	}
+	results, _ = r.ListUnlockDetectionResults(ctx, serverID)
+	if len(results) != 4 {
+		t.Fatalf("upsert must keep one row per platform, got %d", len(results))
+	}
+	if results[3].Status != "reject" || results[3].Region != "" || !results[3].DetectedAt.Equal(updated) {
+		t.Fatalf("snapshot must be replaced on re-detect: %+v", results[3])
+	}
+
+	if results, err := r.ListUnlockDetectionResults(ctx, mustCreateServer(t, r, "s2")); err != nil || len(results) != 0 {
+		t.Fatalf("snapshots must be scoped per server: %d %v", len(results), err)
+	}
+}
+
+func TestCompleteUnlockDetectionRun(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	serverID := mustCreateServer(t, r, "s1")
+	now := time.Unix(1800000000, 0)
+	detected := now.Add(time.Minute)
+
+	run, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeUnlock, "", now)
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+
+	applied, err := r.CompleteUnlockDetectionRun(ctx, run, []repo.UnlockResult{
+		{Platform: "netflix", Status: "true", Region: "US"},
+		{Platform: "gemini", Status: "false"},
+	}, detected, "", now)
+	if err != nil || !applied {
+		t.Fatalf("complete: applied=%v err=%v", applied, err)
+	}
+	done, err := r.GetDetectionRun(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if done.State != repo.DetectionStateCompleted || done.Error != "" || !done.FinishedAt.Equal(detected) {
+		t.Fatalf("unexpected completed run: %+v", done)
+	}
+	if !done.StartedAt.Equal(now) {
+		t.Fatalf("claim must stamp started_at inside the tx: %+v", done)
+	}
+	results, err := r.ListUnlockDetectionResults(ctx, serverID)
+	if err != nil || len(results) != 2 || results[0].Platform != "gemini" || results[1].Platform != "netflix" {
+		t.Fatalf("snapshots must be stored: %+v %v", results, err)
+	}
+	if !results[0].DetectedAt.Equal(detected) {
+		t.Fatalf("detected_at = %v, want %v", results[0].DetectedAt, detected)
+	}
+
+	late, err := r.CompleteUnlockDetectionRun(ctx, run, []repo.UnlockResult{
+		{Platform: "netflix", Status: "unknown"},
+	}, detected.Add(time.Hour), "", now)
+	if err != nil || late {
+		t.Fatalf("duplicate report must be a no-op, applied=%v err=%v", late, err)
+	}
+	results, _ = r.ListUnlockDetectionResults(ctx, serverID)
+	if results[1].Status != "true" || !results[1].DetectedAt.Equal(detected) {
+		t.Fatalf("duplicate report must not rewrite snapshots: %+v", results[1])
+	}
+
+	fail, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeUnlock, "", now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("create failing run: %v", err)
+	}
+	applied, err = r.CompleteUnlockDetectionRun(ctx, fail, nil, detected, "all platforms failed", now.Add(2*time.Minute))
+	if err != nil || !applied {
+		t.Fatalf("complete failed run: applied=%v err=%v", applied, err)
+	}
+	failed, _ := r.GetDetectionRun(ctx, fail.ID)
+	if failed.State != repo.DetectionStateFailed || failed.Error != "all platforms failed" {
+		t.Fatalf("unexpected failed run: %+v", failed)
+	}
+	results, _ = r.ListUnlockDetectionResults(ctx, serverID)
+	if len(results) != 2 {
+		t.Fatalf("failed run must not store snapshots, got %d", len(results))
+	}
+}
+
 func TestDetectionCascadeDelete(t *testing.T) {
 	r := newTestRepo(t)
 	ctx := context.Background()
@@ -274,6 +394,11 @@ func TestDetectionCascadeDelete(t *testing.T) {
 	}, now); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
+	if err := r.UpsertUnlockDetectionResults(ctx, serverID, []repo.UnlockResult{
+		{Platform: "netflix", Status: "true", Region: "US"},
+	}, now); err != nil {
+		t.Fatalf("unlock upsert: %v", err)
+	}
 	if epoch, err := r.GetDetectionEpoch(ctx, serverID); err != nil || epoch != 1 {
 		t.Fatalf("epoch = %d %v, want 1", epoch, err)
 	}
@@ -286,6 +411,9 @@ func TestDetectionCascadeDelete(t *testing.T) {
 	}
 	if results, err := r.ListIPDetectionResults(ctx, serverID); err != nil || len(results) != 0 {
 		t.Fatalf("snapshots must cascade delete, got %d %v", len(results), err)
+	}
+	if results, err := r.ListUnlockDetectionResults(ctx, serverID); err != nil || len(results) != 0 {
+		t.Fatalf("unlock snapshots must cascade delete, got %d %v", len(results), err)
 	}
 	if epoch, err := r.GetDetectionEpoch(ctx, serverID); err != nil || epoch != 0 {
 		t.Fatalf("epoch must cascade delete, got %d %v", epoch, err)

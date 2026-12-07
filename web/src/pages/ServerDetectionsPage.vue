@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Activity, Radar, RefreshCw, Server as ServerIcon } from 'lucide-vue-next'
 import { getServerDetections, runServerDetection } from '@/api/detections'
@@ -7,9 +7,12 @@ import { getServer } from '@/api/servers'
 import { ApiError, errorMessage } from '@/api/http'
 import type {
   DetectionRun,
+  DetectionType,
   DetectionsOverview,
   IPDetectionResult,
+  RunDetectionInput,
   ServerDetail,
+  UnlockDetectionResult,
 } from '@/api/types'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -23,6 +26,8 @@ import {
   detectionTypeLabel,
   ipDetectionTypeLabel,
   ipNativeInfo,
+  unlockPlatformLabel,
+  unlockStatusInfo,
 } from '@/utils/labels'
 
 const POLL_INTERVAL_MS = 5000
@@ -33,6 +38,23 @@ const SOURCE_OPTIONS = [
   { value: 'ip-api.com', label: 'ip-api.com' },
   { value: 'ippure.com', label: 'ippure.com' },
   { value: 'ip2location.io', label: 'ip2location.io' },
+]
+
+type PollableType = Extract<DetectionType, 'ip' | 'unlock'>
+
+interface PollState {
+  timer: ReturnType<typeof setTimeout> | null
+  deadline: number
+  watchedRunId: number | null
+  detecting: boolean
+  starting: boolean
+  notice: string
+  error: string
+}
+
+const UNLOCK_GROUPS: { title: string; platforms: string[] }[] = [
+  { title: '流媒体', platforms: ['netflix', 'disney', 'youtube_premium'] },
+  { title: 'AI 服务', platforms: ['chatgpt', 'claude', 'gemini'] },
 ]
 
 const route = useRoute()
@@ -50,14 +72,28 @@ const loading = ref(false)
 const error = ref('')
 
 const selectedSource = ref<string>(SOURCE_OPTIONS[0]?.value ?? 'ip.net.coffee')
-const starting = ref(false)
-const detecting = ref(false)
-const actionError = ref('')
-const notice = ref('')
+
+function createPollState(): PollState {
+  return {
+    timer: null,
+    deadline: 0,
+    watchedRunId: null,
+    detecting: false,
+    starting: false,
+    notice: '',
+    error: '',
+  }
+}
+
+const pollStates = reactive<Record<PollableType, PollState>>({
+  ip: createPollState(),
+  unlock: createPollState(),
+})
 
 const backPath = computed(() => (serverId.value !== null ? `/servers/${serverId.value}` : '/servers'))
 
 const ipSnapshots = computed<IPDetectionResult[]>(() => overview.value?.ip ?? [])
+const unlockSnapshots = computed<UnlockDetectionResult[]>(() => overview.value?.unlock ?? [])
 const runs = computed<DetectionRun[]>(() => overview.value?.runs ?? [])
 
 const lastDetectedLabel = computed(() => {
@@ -68,8 +104,28 @@ const lastDetectedLabel = computed(() => {
   return latest
 })
 
-const activeRun = computed(() =>
-  runs.value.find((run) => run.type === 'ip' && (run.state === 'pending' || run.state === 'running')) ?? null,
+const unlockLastDetectedLabel = computed(() => {
+  let latest = ''
+  for (const snapshot of unlockSnapshots.value) {
+    if (snapshot.detected_at > latest) latest = snapshot.detected_at
+  }
+  return latest
+})
+
+const unlockGroups = computed(() => {
+  const byPlatform = new Map(unlockSnapshots.value.map((snapshot) => [snapshot.platform, snapshot]))
+  return UNLOCK_GROUPS.map((group) => ({
+    title: group.title,
+    tiles: group.platforms.map((platform) => ({
+      platform,
+      label: unlockPlatformLabel(platform),
+      snapshot: byPlatform.get(platform) ?? null,
+    })),
+  }))
+})
+
+const anyActiveRun = computed(
+  () => runs.value.find((run) => run.state === 'pending' || run.state === 'running') ?? null,
 )
 
 const ipColumns: Column[] = [
@@ -93,10 +149,6 @@ const runColumns: Column[] = [
   { key: 'error', label: '错误信息' },
 ]
 
-let pollTimer: ReturnType<typeof setTimeout> | null = null
-let pollDeadline = 0
-let watchedRunId: number | null = null
-
 function formatLocation(row: IPDetectionResult): string {
   if (row.latitude === 0 && row.longitude === 0) return '—'
   return `${row.latitude.toFixed(4)}, ${row.longitude.toFixed(4)}`
@@ -108,101 +160,115 @@ function runTypeLabel(run: DetectionRun): string {
   return source ? `${label}（${source}）` : label
 }
 
-function findWatchedRun(result: DetectionsOverview): DetectionRun | null {
-  if (watchedRunId !== null) {
-    return result.runs.find((run) => run.id === watchedRunId) ?? null
+function findWatchedRun(result: DetectionsOverview, type: PollableType): DetectionRun | null {
+  const state = pollStates[type]
+  if (state.watchedRunId !== null) {
+    return result.runs.find((run) => run.id === state.watchedRunId) ?? null
   }
   return (
-    result.runs.find((run) => run.type === 'ip' && (run.state === 'pending' || run.state === 'running')) ??
+    result.runs.find((run) => run.type === type && (run.state === 'pending' || run.state === 'running')) ??
     null
   )
 }
 
-function stopPolling(): void {
-  if (pollTimer !== null) {
-    clearTimeout(pollTimer)
-    pollTimer = null
+function stopPolling(type: PollableType): void {
+  const state = pollStates[type]
+  if (state.timer !== null) {
+    clearTimeout(state.timer)
+    state.timer = null
   }
-  watchedRunId = null
-  detecting.value = false
+  state.watchedRunId = null
+  state.detecting = false
 }
 
-function schedulePoll(): void {
-  pollTimer = setTimeout(() => {
-    void pollOnce()
+function schedulePoll(type: PollableType): void {
+  pollStates[type].timer = setTimeout(() => {
+    void pollOnce(type)
   }, POLL_INTERVAL_MS)
 }
 
-function beginPolling(runId: number | null): void {
-  stopPolling()
-  watchedRunId = runId
-  pollDeadline = Date.now() + POLL_TIMEOUT_MS
-  detecting.value = true
-  schedulePoll()
+function beginPolling(type: PollableType, runId: number | null): void {
+  stopPolling(type)
+  const state = pollStates[type]
+  state.watchedRunId = runId
+  state.deadline = Date.now() + POLL_TIMEOUT_MS
+  state.detecting = true
+  schedulePoll(type)
 }
 
-function finishPolling(terminalRun: DetectionRun | null): void {
-  stopPolling()
+function finishPolling(type: PollableType, terminalRun: DetectionRun | null): void {
+  stopPolling(type)
   if (terminalRun && terminalRun.state === 'failed') {
-    actionError.value = terminalRun.error ? `检测失败：${terminalRun.error}` : '检测失败'
-    notice.value = ''
+    pollStates[type].error = terminalRun.error ? `检测失败：${terminalRun.error}` : '检测失败'
+    pollStates[type].notice = ''
     return
   }
-  notice.value = '检测完成，结果已更新。'
+  pollStates[type].notice = '检测完成，结果已更新。'
 }
 
-async function pollOnce(): Promise<void> {
-  pollTimer = null
+async function pollOnce(type: PollableType): Promise<void> {
+  pollStates[type].timer = null
   const id = serverId.value
   if (id === null) {
-    stopPolling()
+    stopPolling(type)
     return
   }
   try {
     const result = await getServerDetections(id)
     overview.value = result
-    const run = findWatchedRun(result)
+    const run = findWatchedRun(result, type)
     if (run && (run.state === 'pending' || run.state === 'running')) {
-      if (Date.now() >= pollDeadline) {
-        stopPolling()
-        notice.value = '检测仍在进行中，已停止自动刷新；可稍后手动刷新页面查看结果。'
+      if (Date.now() >= pollStates[type].deadline) {
+        stopPolling(type)
+        pollStates[type].notice = '检测仍在进行中，已停止自动刷新；可稍后手动刷新页面查看结果。'
         return
       }
-      schedulePoll()
+      schedulePoll(type)
       return
     }
-    const fallback = run ?? (watchedRunId === null ? (result.runs.find((item) => item.type === 'ip') ?? null) : null)
-    finishPolling(fallback)
+    const fallback =
+      run ??
+      (pollStates[type].watchedRunId === null ? (result.runs.find((item) => item.type === type) ?? null) : null)
+    finishPolling(type, fallback)
   } catch {
-    if (Date.now() >= pollDeadline) {
-      stopPolling()
-      notice.value = '检测仍在进行中，已停止自动刷新；可稍后手动刷新页面查看结果。'
+    if (Date.now() >= pollStates[type].deadline) {
+      stopPolling(type)
+      pollStates[type].notice = '检测仍在进行中，已停止自动刷新；可稍后手动刷新页面查看结果。'
       return
     }
-    schedulePoll()
+    schedulePoll(type)
   }
 }
 
-async function startDetection(): Promise<void> {
+async function startDetection(type: PollableType, input: RunDetectionInput = {}): Promise<void> {
   const id = serverId.value
-  if (id === null || starting.value || detecting.value) return
-  starting.value = true
-  actionError.value = ''
-  notice.value = ''
+  const state = pollStates[type]
+  if (id === null || state.starting || state.detecting) return
+  state.starting = true
+  state.error = ''
+  state.notice = ''
   try {
-    const run = await runServerDetection(id, 'ip', { params: { source: selectedSource.value } })
-    notice.value = '检测任务已下发，等待 Agent 执行…'
-    beginPolling(run.id)
+    const run = await runServerDetection(id, type, input)
+    state.notice = '检测任务已下发，等待 Agent 执行…'
+    beginPolling(type, run.id)
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) {
-      notice.value = '已有 IP 检测任务进行中，正在等待其完成…'
-      beginPolling(null)
+      state.notice = `已有 ${detectionTypeLabel(type)}任务进行中，正在等待其完成…`
+      beginPolling(type, null)
     } else {
-      actionError.value = errorMessage(err)
+      state.error = errorMessage(err)
     }
   } finally {
-    starting.value = false
+    state.starting = false
   }
+}
+
+function startIpDetection(): void {
+  void startDetection('ip', { params: { source: selectedSource.value } })
+}
+
+function startUnlockDetection(): void {
+  void startDetection('unlock')
 }
 
 async function load(): Promise<void> {
@@ -228,9 +294,12 @@ async function load(): Promise<void> {
 }
 
 watch(serverId, () => {
-  stopPolling()
-  actionError.value = ''
-  notice.value = ''
+  stopPolling('ip')
+  stopPolling('unlock')
+  for (const state of [pollStates.ip, pollStates.unlock]) {
+    state.error = ''
+    state.notice = ''
+  }
   void load()
 })
 
@@ -239,7 +308,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  stopPolling()
+  stopPolling('ip')
+  stopPolling('unlock')
 })
 </script>
 
@@ -295,36 +365,36 @@ onUnmounted(() => {
               v-model="selectedSource"
               class="source-select"
               :options="SOURCE_OPTIONS"
-              :disabled="starting || detecting"
+              :disabled="pollStates.ip.starting || pollStates.ip.detecting"
               label="数据源"
             />
             <button
               type="button"
               class="btn small"
-              :disabled="starting || detecting"
-              @click="startDetection"
+              :disabled="pollStates.ip.starting || pollStates.ip.detecting"
+              @click="startIpDetection"
             >
               <Radar :size="15" />
-              {{ detecting ? '检测中…' : starting ? '提交中…' : '开始检测' }}
+              {{ pollStates.ip.detecting ? '检测中…' : pollStates.ip.starting ? '提交中…' : '开始检测' }}
             </button>
           </div>
         </div>
 
         <p
-          v-if="detecting || notice"
+          v-if="pollStates.ip.detecting || pollStates.ip.notice"
           class="detection-notice"
-          :class="{ muted: !detecting }"
+          :class="{ muted: !pollStates.ip.detecting }"
           role="status"
         >
           <LoadingSpinner
-            v-if="detecting"
+            v-if="pollStates.ip.detecting"
             size="sm"
           />
-          <span>{{ detecting ? '检测任务执行中，每 5 秒自动刷新结果…' : notice }}</span>
+          <span>{{ pollStates.ip.detecting ? '检测任务执行中，每 5 秒自动刷新结果…' : pollStates.ip.notice }}</span>
         </p>
         <ErrorBanner
-          :message="actionError"
-          @dismiss="actionError = ''"
+          :message="pollStates.ip.error"
+          @dismiss="pollStates.ip.error = ''"
         />
 
         <DataTable
@@ -382,7 +452,7 @@ onUnmounted(() => {
       </section>
 
       <div class="detections-row">
-        <section class="card placeholder-card">
+        <section class="card">
           <div class="card-head detection-head">
             <div class="detection-head-copy">
               <h2 class="card-title">
@@ -392,20 +462,82 @@ onUnmounted(() => {
                 检测常用流媒体与 AI 服务在该服务器出口的可用性。
               </p>
             </div>
+            <div class="detection-actions">
+              <button
+                type="button"
+                class="btn small"
+                :disabled="pollStates.unlock.starting || pollStates.unlock.detecting"
+                @click="startUnlockDetection"
+              >
+                <Radar :size="15" />
+                {{ pollStates.unlock.detecting ? '检测中…' : pollStates.unlock.starting ? '提交中…' : '开始检测' }}
+              </button>
+            </div>
           </div>
-          <div class="placeholder-body">
-            <p class="placeholder-text">
-              暂未开放
-            </p>
-            <button
-              type="button"
-              class="btn secondary small"
-              disabled
+
+          <p
+            v-if="pollStates.unlock.detecting || pollStates.unlock.notice"
+            class="detection-notice"
+            :class="{ muted: !pollStates.unlock.detecting }"
+            role="status"
+          >
+            <LoadingSpinner
+              v-if="pollStates.unlock.detecting"
+              size="sm"
+            />
+            <span>{{ pollStates.unlock.detecting ? '检测任务执行中，每 5 秒自动刷新结果…' : pollStates.unlock.notice }}</span>
+          </p>
+          <ErrorBanner
+            :message="pollStates.unlock.error"
+            @dismiss="pollStates.unlock.error = ''"
+          />
+
+          <div
+            v-for="group in unlockGroups"
+            :key="group.title"
+            class="unlock-group"
+          >
+            <h3 class="unlock-group-title">
+              {{ group.title }}
+            </h3>
+            <div class="unlock-grid">
+              <div
+                v-for="tile in group.tiles"
+                :key="tile.platform"
+                class="unlock-tile"
+              >
+                <span
+                  class="unlock-platform"
+                  :title="tile.label"
+                >{{ tile.label }}</span>
+                <div
+                  v-if="tile.snapshot"
+                  class="unlock-status-row"
+                >
+                  <StatusBadge v-bind="unlockStatusInfo(tile.snapshot.status)" />
+                  <span
+                    v-if="tile.snapshot.region"
+                    class="mono unlock-region"
+                  >{{ tile.snapshot.region }}</span>
+                </div>
+                <span
+                  v-else
+                  class="unlock-unknown"
+                >未检测</span>
+              </div>
+            </div>
+          </div>
+
+          <p class="detection-footnote">
+            最后检测时间：
+            <strong>{{ unlockLastDetectedLabel ? formatDateTime(unlockLastDetectedLabel) : '从未' }}</strong>
+            <span
+              v-if="unlockLastDetectedLabel"
+              class="text-secondary"
             >
-              <Radar :size="15" />
-              开始检测
-            </button>
-          </div>
+              （{{ formatRelative(unlockLastDetectedLabel) }}）
+            </span>
+          </p>
         </section>
 
         <section class="card placeholder-card">
@@ -446,7 +578,7 @@ onUnmounted(() => {
             </p>
           </div>
           <span
-            v-if="activeRun"
+            v-if="anyActiveRun"
             class="run-active-hint"
           >有任务进行中</span>
         </div>
@@ -575,6 +707,57 @@ onUnmounted(() => {
 
 .detections-row .card + .card {
   margin-top: 0;
+}
+
+.unlock-group {
+  margin-top: var(--spacing-md);
+}
+
+.unlock-group-title {
+  margin: 0 0 var(--spacing-sm);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: 650;
+}
+
+.unlock-grid {
+  display: grid;
+  gap: var(--spacing-sm);
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+}
+
+.unlock-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+}
+
+.unlock-platform {
+  overflow: hidden;
+  font-size: var(--font-size-sm);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unlock-status-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.unlock-region {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.unlock-unknown {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
 }
 
 .placeholder-card {

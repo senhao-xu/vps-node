@@ -69,7 +69,7 @@ func dialTCP4(ctx context.Context, _, addr string) (net.Conn, error) {
 
 func (d *IPDetector) Type() string { return detectionTypeIP }
 
-func (d *IPDetector) Run(ctx context.Context, params json.RawMessage) ([]agentclient.IPResultItem, error) {
+func (d *IPDetector) Run(ctx context.Context, params json.RawMessage) ([]agentclient.DetectionItem, error) {
 	source := IPSourceDefault
 	if len(params) > 0 {
 		var p struct {
@@ -86,7 +86,11 @@ func (d *IPDetector) Run(ctx context.Context, params json.RawMessage) ([]agentcl
 	if err != nil {
 		return nil, err
 	}
-	return []agentclient.IPResultItem{item}, nil
+	buf, err := json.Marshal(item)
+	if err != nil {
+		return nil, err
+	}
+	return []agentclient.DetectionItem{buf}, nil
 }
 
 func (d *IPDetector) fetch(ctx context.Context, source string) (agentclient.IPResultItem, error) {

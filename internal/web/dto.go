@@ -449,10 +449,26 @@ func toIPDetectionDTO(res repo.IPDetectionResult) ipDetectionDTO {
 	}
 }
 
+type unlockDetectionDTO struct {
+	Platform   string  `json:"platform"`
+	Status     string  `json:"status"`
+	Region     string  `json:"region"`
+	DetectedAt *string `json:"detected_at"`
+}
+
+func toUnlockDetectionDTO(res repo.UnlockResult) unlockDetectionDTO {
+	return unlockDetectionDTO{
+		Platform:   res.Platform,
+		Status:     res.Status,
+		Region:     res.Region,
+		DetectedAt: rfc3339UnixPtr(res.DetectedAt),
+	}
+}
+
 type detectionsDTO struct {
-	Epoch     int64             `json:"epoch"`
-	Runs      []detectionRunDTO `json:"runs"`
-	IP        []ipDetectionDTO  `json:"ip"`
-	Unlock    []any             `json:"unlock"`
-	BackRoute []any             `json:"back_route"`
+	Epoch     int64                `json:"epoch"`
+	Runs      []detectionRunDTO    `json:"runs"`
+	IP        []ipDetectionDTO     `json:"ip"`
+	Unlock    []unlockDetectionDTO `json:"unlock"`
+	BackRoute []any                `json:"back_route"`
 }

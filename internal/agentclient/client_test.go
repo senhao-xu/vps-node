@@ -236,17 +236,21 @@ func TestDetectionPendingAndResults(t *testing.T) {
 	}
 
 	started := time.Now().UTC().Add(-5 * time.Second)
+	ipItem, err := json.Marshal(IPResultItem{
+		Source: "ip.net.coffee", IPVersion: "v4", IP: "203.0.113.7", ASN: "AS4837",
+		Country: "CN", City: "Shanghai", IPType: "isp", Native: "native",
+		Latitude: 31.22, Longitude: 121.45,
+	})
+	if err != nil {
+		t.Fatalf("marshal ip item: %v", err)
+	}
 	ack, err := c.DetectionResults(context.Background(), DetectionResultRequest{
 		RunID:      42,
 		Type:       "ip",
 		OK:         true,
 		StartedAt:  started,
 		FinishedAt: time.Now().UTC(),
-		Results: []IPResultItem{{
-			Source: "ip.net.coffee", IPVersion: "v4", IP: "203.0.113.7", ASN: "AS4837",
-			Country: "CN", City: "Shanghai", IPType: "isp", Native: "native",
-			Latitude: 31.22, Longitude: 121.45,
-		}},
+		Results:    []DetectionItem{ipItem},
 	})
 	if err != nil {
 		t.Fatalf("results: %v", err)
@@ -266,8 +270,12 @@ func TestDetectionPendingAndResults(t *testing.T) {
 	if gotReq.RunID != 42 || gotReq.Type != "ip" || !gotReq.OK || len(gotReq.Results) != 1 {
 		t.Fatalf("unexpected result request %+v", gotReq)
 	}
-	if gotReq.Results[0].Native != "native" || gotReq.Results[0].Longitude != 121.45 {
-		t.Fatalf("result item round-trip lost fields: %+v", gotReq.Results[0])
+	var gotItem IPResultItem
+	if err := json.Unmarshal(gotReq.Results[0], &gotItem); err != nil {
+		t.Fatalf("decode result item: %v", err)
+	}
+	if gotItem.Native != "native" || gotItem.Longitude != 121.45 {
+		t.Fatalf("result item round-trip lost fields: %+v", gotItem)
 	}
 	if _, err := time.Parse(time.RFC3339, started.Format(time.RFC3339)); err != nil {
 		t.Fatalf("timestamps must serialize as RFC3339: %v", err)

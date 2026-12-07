@@ -19,14 +19,14 @@ import (
 
 type stubDetector struct {
 	typ   string
-	items []agentclient.IPResultItem
+	items []agentclient.DetectionItem
 	err   error
 	delay time.Duration
 }
 
 func (d *stubDetector) Type() string { return d.typ }
 
-func (d *stubDetector) Run(ctx context.Context, params json.RawMessage) ([]agentclient.IPResultItem, error) {
+func (d *stubDetector) Run(ctx context.Context, params json.RawMessage) ([]agentclient.DetectionItem, error) {
 	if d.delay > 0 {
 		time.Sleep(d.delay)
 	}
@@ -34,6 +34,32 @@ func (d *stubDetector) Run(ctx context.Context, params json.RawMessage) ([]agent
 		return nil, d.err
 	}
 	return d.items, nil
+}
+
+func ipItems(t *testing.T, items ...agentclient.IPResultItem) []agentclient.DetectionItem {
+	t.Helper()
+	out := make([]agentclient.DetectionItem, 0, len(items))
+	for _, item := range items {
+		buf, err := json.Marshal(item)
+		if err != nil {
+			t.Fatalf("marshal ip item: %v", err)
+		}
+		out = append(out, buf)
+	}
+	return out
+}
+
+func decodeIPItems(t *testing.T, raw []agentclient.DetectionItem) []agentclient.IPResultItem {
+	t.Helper()
+	out := make([]agentclient.IPResultItem, 0, len(raw))
+	for _, item := range raw {
+		var decoded agentclient.IPResultItem
+		if err := json.Unmarshal(item, &decoded); err != nil {
+			t.Fatalf("decode ip item %s: %v", item, err)
+		}
+		out = append(out, decoded)
+	}
+	return out
 }
 
 func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
@@ -130,9 +156,9 @@ func TestDetectPassRunsPendingAndAdvancesEpoch(t *testing.T) {
 	srv := detectionPanel(t, pending, &reports, &mu, nil)
 
 	reg := NewDetectorRegistry()
-	reg.Register(&stubDetector{typ: "ip", items: []agentclient.IPResultItem{{
+	reg.Register(&stubDetector{typ: "ip", items: ipItems(t, agentclient.IPResultItem{
 		Source: IPSourceNetCoffee, IPVersion: "v4", IP: "203.0.113.7", ASN: "AS4837", Country: "CN", IPType: "isp", Native: "native",
-	}}})
+	})})
 	state := &agentstate.State{}
 	loop := newDetectionLoop(t, srv.URL, state, reg)
 	ctx := context.Background()
@@ -154,8 +180,9 @@ func TestDetectPassRunsPendingAndAdvancesEpoch(t *testing.T) {
 	if req.RunID != 42 || req.Type != "ip" || !req.OK || len(req.Results) != 1 {
 		t.Fatalf("unexpected report %+v", req)
 	}
-	if req.Results[0].IP != "203.0.113.7" {
-		t.Fatalf("detector items must be forwarded: %+v", req.Results[0])
+	items := decodeIPItems(t, req.Results)
+	if items[0].IP != "203.0.113.7" {
+		t.Fatalf("detector items must be forwarded: %+v", items[0])
 	}
 	if req.StartedAt.IsZero() || req.FinishedAt.IsZero() || req.FinishedAt.Before(req.StartedAt) {
 		t.Fatalf("report must carry a sane time window: %+v", req)
@@ -264,7 +291,7 @@ type panicDetector struct{}
 
 func (panicDetector) Type() string { return "ip" }
 
-func (panicDetector) Run(ctx context.Context, params json.RawMessage) ([]agentclient.IPResultItem, error) {
+func (panicDetector) Run(ctx context.Context, params json.RawMessage) ([]agentclient.DetectionItem, error) {
 	panic("boom")
 }
 
@@ -279,7 +306,7 @@ func TestDetectPassRetryableReportFailureKeepsEpoch(t *testing.T) {
 	}, &reports, &mu, failResults)
 
 	reg := NewDetectorRegistry()
-	reg.Register(&stubDetector{typ: "ip", items: []agentclient.IPResultItem{{Source: "s", IP: "1.2.3.4"}}})
+	reg.Register(&stubDetector{typ: "ip", items: ipItems(t, agentclient.IPResultItem{Source: "s", IP: "1.2.3.4"})})
 	state := &agentstate.State{}
 	loop := newDetectionLoop(t, srv.URL, state, reg)
 	ctx := context.Background()
@@ -378,7 +405,7 @@ func TestHeartbeatNudgesDetectionWorker(t *testing.T) {
 		t.Fatalf("client: %v", err)
 	}
 	reg := NewDetectorRegistry()
-	reg.Register(&stubDetector{typ: "ip", items: []agentclient.IPResultItem{{Source: "s", IP: "9.9.9.9"}}})
+	reg.Register(&stubDetector{typ: "ip", items: ipItems(t, agentclient.IPResultItem{Source: "s", IP: "9.9.9.9"})})
 	state := &agentstate.State{}
 	loop := NewLoop(LoopOptions{
 		Config:     &config.Agent{AgentKey: "k", ServerID: 1},
@@ -421,7 +448,7 @@ type blockingDetector struct {
 
 func (d *blockingDetector) Type() string { return "ip" }
 
-func (d *blockingDetector) Run(ctx context.Context, params json.RawMessage) ([]agentclient.IPResultItem, error) {
+func (d *blockingDetector) Run(ctx context.Context, params json.RawMessage) ([]agentclient.DetectionItem, error) {
 	cur := d.active.Add(1)
 	for {
 		old := d.maxActive.Load()
@@ -432,7 +459,7 @@ func (d *blockingDetector) Run(ctx context.Context, params json.RawMessage) ([]a
 	d.entered <- struct{}{}
 	<-d.release
 	d.active.Add(-1)
-	return []agentclient.IPResultItem{{Source: "s"}}, nil
+	return []agentclient.DetectionItem{json.RawMessage(`{"source":"s"}`)}, nil
 }
 
 func TestExecuteDetectionRunsCapsConcurrency(t *testing.T) {

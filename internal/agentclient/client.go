@@ -207,14 +207,24 @@ type IPResultItem struct {
 	Longitude float64 `json:"longitude"`
 }
 
+type UnlockResultItem struct {
+	Platform string `json:"platform"`
+	Status   string `json:"status"`
+	Region   string `json:"region"`
+}
+
+// DetectionItem is one type-specific snapshot serialized by the agent; the
+// panel decodes items according to the run type.
+type DetectionItem = json.RawMessage
+
 type DetectionResultRequest struct {
-	RunID      int64          `json:"run_id"`
-	Type       string         `json:"type"`
-	OK         bool           `json:"ok"`
-	Error      string         `json:"error,omitempty"`
-	StartedAt  time.Time      `json:"started_at"`
-	FinishedAt time.Time      `json:"finished_at"`
-	Results    []IPResultItem `json:"results,omitempty"`
+	RunID      int64           `json:"run_id"`
+	Type       string          `json:"type"`
+	OK         bool            `json:"ok"`
+	Error      string          `json:"error,omitempty"`
+	StartedAt  time.Time       `json:"started_at"`
+	FinishedAt time.Time       `json:"finished_at"`
+	Results    []DetectionItem `json:"results,omitempty"`
 }
 
 type DetectionResultAck struct {

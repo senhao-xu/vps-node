@@ -524,12 +524,22 @@ export type IPDetectionResult = {
   detected_at: string
 }
 
+export type UnlockStatus = 'true' | 'false' | 'reject' | 'unknown'
+
+export type UnlockDetectionResult = {
+  platform: string
+  status: UnlockStatus
+  region: string
+  detected_at: string
+}
+
 export type DetectionsOverview = {
   epoch: number
   runs: DetectionRun[]
   ip: IPDetectionResult[]
+  /** Latest snapshot per platform (ordered by platform name). */
+  unlock: UnlockDetectionResult[]
   /** Reserved for future detection types; always empty today. */
-  unlock: unknown[]
   back_route: unknown[]
 }
 

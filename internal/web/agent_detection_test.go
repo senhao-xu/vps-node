@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,7 +222,7 @@ func TestAgentDetectionResultsLifecycle(t *testing.T) {
 		"started_at": time.Now().UTC().Format(time.RFC3339), "finished_at": time.Now().UTC().Format(time.RFC3339),
 	}, http.StatusUnprocessableEntity, "validation")
 	reject("unsupported type", map[string]any{
-		"run_id": unknownRun, "type": "unlock", "ok": true,
+		"run_id": unknownRun, "type": "back_route", "ok": true,
 		"started_at": time.Now().UTC().Format(time.RFC3339), "finished_at": time.Now().UTC().Format(time.RFC3339),
 	}, http.StatusUnprocessableEntity, "validation")
 	reject("missing run_id", map[string]any{
@@ -261,6 +262,170 @@ func TestAgentDetectionResultsLifecycle(t *testing.T) {
 	run, err = e.repo.GetDetectionRun(ctx, unknownRun)
 	if err != nil || run.State != repo.DetectionStatePending {
 		t.Fatalf("rejected uploads must leave the run pending, got %+v %v", run, err)
+	}
+}
+
+func TestAgentUnlockDetectionResultsLifecycle(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+	serverID := e.seedServer(t, "s1")
+	token := e.agentKey(t, cookie, serverID)
+	before, err := e.repo.GetServer(ctx, serverID)
+	if err != nil {
+		t.Fatalf("get server: %v", err)
+	}
+	revBefore := e.revision(t, serverID)
+
+	createUnlockRun := func(t *testing.T) int64 {
+		t.Helper()
+		resp, body := e.do(t, "POST", fmt.Sprintf("/api/servers/%d/detections/unlock/run", serverID), map[string]any{}, cookie)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create unlock run: %d %s", resp.StatusCode, body)
+		}
+		return int64(jsonMap(t, body)["id"].(float64))
+	}
+
+	finished := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	runID := createUnlockRun(t)
+	payload := map[string]any{
+		"run_id": runID, "type": "unlock", "ok": true,
+		"started_at":  finished.Add(-5 * time.Second).UTC().Format(time.RFC3339),
+		"finished_at": finished.UTC().Format(time.RFC3339),
+		"results": []map[string]any{
+			{"platform": "netflix", "status": "true", "region": "US"},
+			{"platform": "chatgpt", "status": "reject", "region": ""},
+			{"platform": "gemini", "status": "unknown", "region": ""},
+		},
+	}
+	resp, body := e.doAgent(t, "POST", "/api/agent/detection-results", payload, token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unlock results upload: %d %s", resp.StatusCode, body)
+	}
+	m := jsonMap(t, body)
+	if m["accepted"] != true || m["run_state"] != "completed" {
+		t.Fatalf("unexpected ack: %s", body)
+	}
+
+	results, err := e.repo.ListUnlockDetectionResults(ctx, serverID)
+	if err != nil || len(results) != 3 {
+		t.Fatalf("expected 3 unlock snapshots, got %d %v", len(results), err)
+	}
+	if results[0].Platform != "chatgpt" || results[0].Status != "reject" || results[0].Region != "" {
+		t.Fatalf("unexpected chatgpt snapshot: %+v", results[0])
+	}
+	if results[1].Platform != "gemini" || results[1].Status != "unknown" {
+		t.Fatalf("unexpected gemini snapshot: %+v", results[1])
+	}
+	if results[2].Platform != "netflix" || results[2].Status != "true" || results[2].Region != "US" {
+		t.Fatalf("unexpected netflix snapshot: %+v", results[2])
+	}
+	if !results[2].DetectedAt.Equal(finished) {
+		t.Fatalf("detected_at must equal finished_at, got %v want %v", results[2].DetectedAt, finished)
+	}
+	run, err := e.repo.GetDetectionRun(ctx, runID)
+	if err != nil || run.State != repo.DetectionStateCompleted || run.Error != "" {
+		t.Fatalf("run must be completed: %+v %v", run, err)
+	}
+
+	dupPayload := map[string]any{
+		"run_id": runID, "type": "unlock", "ok": true,
+		"started_at":  time.Now().UTC().Format(time.RFC3339),
+		"finished_at": time.Now().UTC().Format(time.RFC3339),
+		"results": []map[string]any{
+			{"platform": "netflix", "status": "false", "region": "CN"},
+		},
+	}
+	resp, body = e.doAgent(t, "POST", "/api/agent/detection-results", dupPayload, token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("duplicate unlock upload: %d %s", resp.StatusCode, body)
+	}
+	m = jsonMap(t, body)
+	if m["accepted"] != false || m["run_state"] != "completed" {
+		t.Fatalf("duplicate unlock upload must be accepted:false no-op, got %s", body)
+	}
+	results, _ = e.repo.ListUnlockDetectionResults(ctx, serverID)
+	if len(results) != 3 || results[2].Status != "true" || results[2].Region != "US" || !results[2].DetectedAt.Equal(finished) {
+		t.Fatalf("duplicate upload must not rewrite unlock snapshots: %+v", results)
+	}
+
+	reject := func(name string, payload map[string]any, wantErr string) {
+		t.Helper()
+		resp, body := e.doAgent(t, "POST", "/api/agent/detection-results", payload, token)
+		if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != wantErr {
+			t.Fatalf("%s: expected 422 %s, got %d %s", name, wantErr, resp.StatusCode, body)
+		}
+	}
+	badStatusRun := createUnlockRun(t)
+	reject("invalid status", map[string]any{
+		"run_id": badStatusRun, "type": "unlock", "ok": true,
+		"started_at": time.Now().UTC().Format(time.RFC3339), "finished_at": time.Now().UTC().Format(time.RFC3339),
+		"results": []map[string]any{{"platform": "disney", "status": "maybe", "region": ""}},
+	}, "validation")
+	reject("empty platform", map[string]any{
+		"run_id": badStatusRun, "type": "unlock", "ok": true,
+		"started_at": time.Now().UTC().Format(time.RFC3339), "finished_at": time.Now().UTC().Format(time.RFC3339),
+		"results": []map[string]any{{"platform": "", "status": "true", "region": ""}},
+	}, "validation")
+	reject("oversized platform", map[string]any{
+		"run_id": badStatusRun, "type": "unlock", "ok": true,
+		"started_at": time.Now().UTC().Format(time.RFC3339), "finished_at": time.Now().UTC().Format(time.RFC3339),
+		"results": []map[string]any{{"platform": strings.Repeat("x", 65), "status": "true", "region": ""}},
+	}, "validation")
+	reject("oversized region", map[string]any{
+		"run_id": badStatusRun, "type": "unlock", "ok": true,
+		"started_at": time.Now().UTC().Format(time.RFC3339), "finished_at": time.Now().UTC().Format(time.RFC3339),
+		"results": []map[string]any{{"platform": "claude", "status": "true", "region": strings.Repeat("x", 33)}},
+	}, "validation")
+	reject("malformed item", map[string]any{
+		"run_id": badStatusRun, "type": "unlock", "ok": true,
+		"started_at": time.Now().UTC().Format(time.RFC3339), "finished_at": time.Now().UTC().Format(time.RFC3339),
+		"results": []map[string]any{{"platform": 123, "status": "true", "region": ""}},
+	}, "validation")
+
+	run, err = e.repo.GetDetectionRun(ctx, badStatusRun)
+	if err != nil || run.State != repo.DetectionStatePending {
+		t.Fatalf("rejected unlock uploads must leave the run pending, got %+v %v", run, err)
+	}
+	if err := e.repo.CompleteDetectionRun(ctx, badStatusRun, "cleanup", time.Now().UTC()); err != nil {
+		t.Fatalf("cleanup badStatusRun: %v", err)
+	}
+
+	failRun := createUnlockRun(t)
+	failPayload := map[string]any{
+		"run_id": failRun, "type": "unlock", "ok": false, "error": "probe timeout",
+		"started_at":  time.Now().UTC().Format(time.RFC3339),
+		"finished_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	resp, body = e.doAgent(t, "POST", "/api/agent/detection-results", failPayload, token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("failed unlock report: %d %s", resp.StatusCode, body)
+	}
+	m = jsonMap(t, body)
+	if m["accepted"] != true || m["run_state"] != "failed" {
+		t.Fatalf("unexpected failed unlock ack: %s", body)
+	}
+	failed, err := e.repo.GetDetectionRun(ctx, failRun)
+	if err != nil || failed.State != repo.DetectionStateFailed || failed.Error != "probe timeout" {
+		t.Fatalf("unlock run must be failed with error stored: %+v %v", failed, err)
+	}
+	if results, _ := e.repo.ListUnlockDetectionResults(ctx, serverID); len(results) != 3 {
+		t.Fatalf("failed unlock report must not store snapshots, got %d", len(results))
+	}
+
+	after, err := e.repo.GetServer(ctx, serverID)
+	if err != nil {
+		t.Fatalf("get server after unlock flow: %v", err)
+	}
+	if (before.LastSeenAt == nil) != (after.LastSeenAt == nil) ||
+		(before.LastSeenAt != nil && after.LastSeenAt.Unix() != before.LastSeenAt.Unix()) {
+		t.Fatalf("unlock detection flow must not touch last_seen_at: %v -> %v", before.LastSeenAt, after.LastSeenAt)
+	}
+	if after.Status != before.Status {
+		t.Fatalf("unlock detection flow must not change server status: %s -> %s", before.Status, after.Status)
+	}
+	if rev := e.revision(t, serverID); rev != revBefore {
+		t.Fatalf("unlock detection flow must not bump server_revision: %d -> %d", revBefore, rev)
 	}
 }
 

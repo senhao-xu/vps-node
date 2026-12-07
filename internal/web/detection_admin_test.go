@@ -78,10 +78,45 @@ func TestServerDetectionRunAdminMatrix(t *testing.T) {
 		t.Fatalf("unknown source must be 422, got %d %s", resp.StatusCode, body)
 	}
 
-	resp, body = e.do(t, "POST", runURL(serverID, "unlock"), map[string]any{}, cookie)
-	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
-		t.Fatalf("unlock run must be 422 reserved, got %d %s", resp.StatusCode, body)
+	// Unlock runs are available: no parameters, empty body tolerated.
+	resp, body = e.do(t, "POST", runURL(serverID, "unlock"), nil, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create unlock run with empty body: %d %s", resp.StatusCode, body)
 	}
+	m = jsonMap(t, body)
+	unlockRunID := int64(m["id"].(float64))
+	if m["type"] != "unlock" || m["state"] != "pending" || m["error"] != "" {
+		t.Fatalf("unexpected unlock run DTO: %s", body)
+	}
+	if _, has := m["params"]; has {
+		t.Fatalf("unlock run must not carry params, got %s", body)
+	}
+	storedUnlock, err := e.repo.GetDetectionRun(ctx, unlockRunID)
+	if err != nil || storedUnlock.ParamsJSON != "" {
+		t.Fatalf("unlock run must store empty params_json, got %+v %v", storedUnlock, err)
+	}
+	if epoch, err := e.repo.GetDetectionEpoch(ctx, serverID); err != nil || epoch != 2 {
+		t.Fatalf("epoch must be 2 after unlock create, got %d %v", epoch, err)
+	}
+
+	resp, body = e.do(t, "POST", runURL(serverID, "unlock"), map[string]any{}, cookie)
+	if resp.StatusCode != http.StatusConflict || errorCode(t, body) != "conflict" {
+		t.Fatalf("duplicate active unlock run must be 409, got %d %s", resp.StatusCode, body)
+	}
+
+	if err := e.repo.CompleteDetectionRun(ctx, unlockRunID, "", time.Now().UTC()); err != nil {
+		t.Fatalf("complete unlock run: %v", err)
+	}
+	resp, body = e.do(t, "POST", runURL(serverID, "unlock"),
+		map[string]any{"params": map[string]any{"junk": "x", "nested": map[string]any{"deep": 1}}}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("unlock run with junk params must be 201, got %d %s", resp.StatusCode, body)
+	}
+	storedUnlock, err = e.repo.GetDetectionRun(ctx, int64(jsonMap(t, body)["id"].(float64)))
+	if err != nil || storedUnlock.ParamsJSON != "" {
+		t.Fatalf("unlock run must ignore params entirely, got %+v %v", storedUnlock, err)
+	}
+
 	resp, body = e.do(t, "POST", runURL(serverID, "back_route"), map[string]any{}, cookie)
 	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
 		t.Fatalf("back_route run must be 422 reserved, got %d %s", resp.StatusCode, body)
@@ -103,8 +138,8 @@ func TestServerDetectionRunAdminMatrix(t *testing.T) {
 	if _, has := m["params"]; has {
 		t.Fatalf("run without params must omit params, got %s", body)
 	}
-	if epoch, err := e.repo.GetDetectionEpoch(ctx, serverID); err != nil || epoch != 2 {
-		t.Fatalf("epoch must be 2 after second create, got %d %v", epoch, err)
+	if epoch, err := e.repo.GetDetectionEpoch(ctx, serverID); err != nil || epoch != 4 {
+		t.Fatalf("epoch must be 4 after all creates, got %d %v", epoch, err)
 	}
 	if rev := e.revision(t, serverID); rev != revBefore {
 		t.Fatalf("run creation must never bump server_revision, got %d", rev)
@@ -147,32 +182,43 @@ func TestServerDetectionsOverview(t *testing.T) {
 	if err != nil || failed.State != repo.DetectionStateFailed {
 		t.Fatalf("run must be failed: %+v %v", failed, err)
 	}
+	unlockRun, err := e.repo.CreateDetectionRun(ctx, serverA, repo.DetectionTypeUnlock, "", now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("seed unlock run: %v", err)
+	}
+	if applied, err := e.repo.CompleteUnlockDetectionRun(ctx, unlockRun, []repo.UnlockResult{
+		{Platform: "netflix", Status: "true", Region: "US"},
+		{Platform: "chatgpt", Status: "reject", Region: ""},
+	}, now.Add(time.Minute), "", now.Add(time.Minute)); err != nil || !applied {
+		t.Fatalf("complete unlock run: applied=%v err=%v", applied, err)
+	}
 
 	resp, body = e.do(t, "GET", fmt.Sprintf("/api/servers/%d/detections", serverA), nil, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("overview: %d %s", resp.StatusCode, body)
 	}
 	m := jsonMap(t, body)
-	if m["epoch"].(float64) != 2 {
-		t.Fatalf("epoch must be 2, got %s", body)
+	if m["epoch"].(float64) != 3 {
+		t.Fatalf("epoch must be 3, got %s", body)
 	}
 	runs := m["runs"].([]any)
-	if len(runs) != 2 || runs[0].(map[string]any)["id"].(float64) != float64(second.ID) {
+	if len(runs) != 3 || runs[0].(map[string]any)["id"].(float64) != float64(unlockRun.ID) {
 		t.Fatalf("runs must be newest first, got %s", body)
 	}
-	if runs[1].(map[string]any)["state"] != "completed" || runs[0].(map[string]any)["state"] != "failed" {
+	if runs[2].(map[string]any)["state"] != "completed" || runs[1].(map[string]any)["state"] != "failed" ||
+		runs[0].(map[string]any)["state"] != "completed" {
 		t.Fatalf("run states mismatch: %s", body)
 	}
-	if params, has := runs[1].(map[string]any)["params"]; has && params != nil {
+	if params, has := runs[2].(map[string]any)["params"]; has && params != nil {
 		t.Fatalf("run without params must omit params, got %s", body)
 	}
-	if params := runs[0].(map[string]any)["params"]; params == nil || params.(map[string]any)["source"] != "ip-api.com" {
+	if params := runs[1].(map[string]any)["params"]; params == nil || params.(map[string]any)["source"] != "ip-api.com" {
 		t.Fatalf("params must round-trip, got %s", body)
 	}
-	if errText := runs[0].(map[string]any)["error"]; errText != "source timeout" {
+	if errText := runs[1].(map[string]any)["error"]; errText != "source timeout" {
 		t.Fatalf("failed run must expose error, got %s", body)
 	}
-	if startedAt := runs[1].(map[string]any)["started_at"]; startedAt == nil {
+	if startedAt := runs[2].(map[string]any)["started_at"]; startedAt == nil {
 		t.Fatalf("completed run must expose started_at, got %s", body)
 	}
 
@@ -195,8 +241,20 @@ func TestServerDetectionsOverview(t *testing.T) {
 	if _, has := coffee["ip_version"]; has {
 		t.Fatalf("snapshot must not carry ip_version, got %s", body)
 	}
-	if unlock, ok := m["unlock"].([]any); !ok || len(unlock) != 0 {
-		t.Fatalf("unlock must be an empty array, got %s", body)
+	unlockSnapshots := m["unlock"].([]any)
+	if len(unlockSnapshots) != 2 {
+		t.Fatalf("expected 2 unlock snapshots ordered by platform, got %d: %s", len(unlockSnapshots), body)
+	}
+	chatgptSnap := unlockSnapshots[0].(map[string]any)
+	if chatgptSnap["platform"] != "chatgpt" || chatgptSnap["status"] != "reject" || chatgptSnap["region"] != "" {
+		t.Fatalf("unexpected chatgpt snapshot: %s", body)
+	}
+	netflixSnap := unlockSnapshots[1].(map[string]any)
+	if netflixSnap["platform"] != "netflix" || netflixSnap["status"] != "true" || netflixSnap["region"] != "US" {
+		t.Fatalf("unexpected netflix snapshot: %s", body)
+	}
+	if _, has := netflixSnap["detected_at"]; !has || netflixSnap["detected_at"] == nil {
+		t.Fatalf("unlock snapshot must carry detected_at: %s", body)
 	}
 	if backRoute, ok := m["back_route"].([]any); !ok || len(backRoute) != 0 {
 		t.Fatalf("back_route must be an empty array, got %s", body)
@@ -207,7 +265,7 @@ func TestServerDetectionsOverview(t *testing.T) {
 		t.Fatalf("overview server B: %d %s", resp.StatusCode, body)
 	}
 	m = jsonMap(t, body)
-	if m["epoch"].(float64) != 0 || len(m["runs"].([]any)) != 0 || len(m["ip"].([]any)) != 0 {
+	if m["epoch"].(float64) != 0 || len(m["runs"].([]any)) != 0 || len(m["ip"].([]any)) != 0 || len(m["unlock"].([]any)) != 0 {
 		t.Fatalf("overview must be scoped per server, got %s", body)
 	}
 }

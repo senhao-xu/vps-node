@@ -26,6 +26,13 @@ var ipDetectionSources = map[string]bool{
 	"ip2location.io": true,
 }
 
+var unlockStatuses = map[string]bool{
+	"true":    true,
+	"false":   true,
+	"reject":  true,
+	"unknown": true,
+}
+
 type detectionRunOfferDTO struct {
 	ID     int64           `json:"id"`
 	Type   string          `json:"type"`
@@ -72,16 +79,71 @@ type agentIPResultItem struct {
 	Longitude float64 `json:"longitude"`
 }
 
+type agentUnlockResultItem struct {
+	Platform string `json:"platform"`
+	Status   string `json:"status"`
+	Region   string `json:"region"`
+}
+
+func decodeIPResultItems(raw []json.RawMessage) ([]repo.IPDetectionResult, error) {
+	results := make([]repo.IPDetectionResult, 0, len(raw))
+	for _, item := range raw {
+		var in agentIPResultItem
+		if err := json.Unmarshal(item, &in); err != nil {
+			return nil, errValidation("invalid ip result item")
+		}
+		results = append(results, repo.IPDetectionResult{
+			Source:    in.Source,
+			IPVersion: in.IPVersion,
+			IP:        in.IP,
+			ASN:       in.ASN,
+			ASOrg:     in.ASOrg,
+			Country:   in.Country,
+			City:      in.City,
+			IPType:    in.IPType,
+			Native:    in.Native,
+			Latitude:  in.Latitude,
+			Longitude: in.Longitude,
+		})
+	}
+	return results, nil
+}
+
+func decodeUnlockResultItems(raw []json.RawMessage) ([]repo.UnlockResult, error) {
+	results := make([]repo.UnlockResult, 0, len(raw))
+	for _, item := range raw {
+		var in agentUnlockResultItem
+		if err := json.Unmarshal(item, &in); err != nil {
+			return nil, errValidation("invalid unlock result item")
+		}
+		if in.Platform == "" || len(in.Platform) > 64 {
+			return nil, errValidation("invalid unlock platform")
+		}
+		if !unlockStatuses[in.Status] {
+			return nil, errValidation("invalid unlock status")
+		}
+		if len(in.Region) > 32 {
+			return nil, errValidation("invalid unlock region")
+		}
+		results = append(results, repo.UnlockResult{
+			Platform: in.Platform,
+			Status:   in.Status,
+			Region:   in.Region,
+		})
+	}
+	return results, nil
+}
+
 func (h *Handler) handleAgentDetectionResults(w http.ResponseWriter, r *http.Request) {
 	serverID := agentServerIDFrom(r.Context())
 	var req struct {
-		RunID      int64               `json:"run_id"`
-		Type       string              `json:"type"`
-		OK         bool                `json:"ok"`
-		Error      string              `json:"error"`
-		StartedAt  string              `json:"started_at"`
-		FinishedAt string              `json:"finished_at"`
-		Results    []agentIPResultItem `json:"results"`
+		RunID      int64             `json:"run_id"`
+		Type       string            `json:"type"`
+		OK         bool              `json:"ok"`
+		Error      string            `json:"error"`
+		StartedAt  string            `json:"started_at"`
+		FinishedAt string            `json:"finished_at"`
+		Results    []json.RawMessage `json:"results"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, err)
@@ -125,7 +187,7 @@ func (h *Handler) handleAgentDetectionResults(w http.ResponseWriter, r *http.Req
 		})
 		return
 	}
-	if req.Type != repo.DetectionTypeIP {
+	if req.Type != repo.DetectionTypeIP && req.Type != repo.DetectionTypeUnlock {
 		writeErr(w, errValidation("unsupported detection type"))
 		return
 	}
@@ -137,27 +199,27 @@ func (h *Handler) handleAgentDetectionResults(w http.ResponseWriter, r *http.Req
 			errMsg = "detection failed"
 		}
 	}
-	var results []repo.IPDetectionResult
-	if errMsg == "" && len(req.Results) > 0 {
-		results = make([]repo.IPDetectionResult, 0, len(req.Results))
-		for _, in := range req.Results {
-			results = append(results, repo.IPDetectionResult{
-				ServerID:  serverID,
-				Source:    in.Source,
-				IPVersion: in.IPVersion,
-				IP:        in.IP,
-				ASN:       in.ASN,
-				ASOrg:     in.ASOrg,
-				Country:   in.Country,
-				City:      in.City,
-				IPType:    in.IPType,
-				Native:    in.Native,
-				Latitude:  in.Latitude,
-				Longitude: in.Longitude,
-			})
+	var applied bool
+	switch req.Type {
+	case repo.DetectionTypeIP:
+		var results []repo.IPDetectionResult
+		if errMsg == "" && len(req.Results) > 0 {
+			if results, err = decodeIPResultItems(req.Results); err != nil {
+				writeErr(w, err)
+				return
+			}
 		}
+		applied, err = h.repo.CompleteIPDetectionRun(r.Context(), run, results, finishedAt, errMsg, now)
+	case repo.DetectionTypeUnlock:
+		var results []repo.UnlockResult
+		if errMsg == "" && len(req.Results) > 0 {
+			if results, err = decodeUnlockResultItems(req.Results); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		applied, err = h.repo.CompleteUnlockDetectionRun(r.Context(), run, results, finishedAt, errMsg, now)
 	}
-	applied, err := h.repo.CompleteIPDetectionRun(r.Context(), run, results, finishedAt, errMsg, now)
 	if err != nil {
 		writeErr(w, err)
 		return

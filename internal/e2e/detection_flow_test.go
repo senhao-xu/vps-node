@@ -85,10 +85,10 @@ func TestDetectionEndToEndFlow(t *testing.T) {
 		t.Fatalf("run params must carry the source, got %s", overview)
 	}
 
-	// Unlock detection is reserved in this task and must stay 422 without side effects.
-	code, _ := env.doStatus("POST", fmt.Sprintf("/api/servers/%d/detections/unlock/run", server1), map[string]any{}, cookie)
+	// Back-route detection is reserved in this task and must stay 422 without side effects.
+	code, _ := env.doStatus("POST", fmt.Sprintf("/api/servers/%d/detections/back_route/run", server1), map[string]any{}, cookie)
 	if code != http.StatusUnprocessableEntity {
-		t.Fatalf("unlock run must be 422 reserved, got %d", code)
+		t.Fatalf("back_route run must be 422 reserved, got %d", code)
 	}
 
 	// Agents observe the epoch through the heartbeat.
@@ -131,16 +131,21 @@ func TestDetectionEndToEndFlow(t *testing.T) {
 
 	// Agent reports success with two source snapshots.
 	now := time.Now().UTC()
+	ipItems := []agentclient.IPResultItem{
+		{Source: "ip-api.com", IPVersion: "v4", IP: "203.0.113.7", ASN: "AS4837", ASOrg: "CHINA UNICOM Backbone",
+			Country: "CN", City: "Shanghai", IPType: "isp", Native: "native", Latitude: 31.22, Longitude: 121.45},
+		{Source: "ip.net.coffee", IPVersion: "v4", IP: "198.51.100.9", ASN: "AS13335", ASOrg: "Cloudflare, Inc.",
+			Country: "US", City: "Ashburn", IPType: "hosting", Native: "broadcast", Latitude: 39.04, Longitude: -77.49},
+	}
+	rawItems, err := marshalDetectionItems(ipItems)
+	if err != nil {
+		t.Fatalf("marshal items: %v", err)
+	}
 	ack, err := agent1.DetectionResults(ctx, agentclient.DetectionResultRequest{
 		RunID: runID, Type: "ip", OK: true,
 		StartedAt:  now.Add(-10 * time.Second),
 		FinishedAt: now,
-		Results: []agentclient.IPResultItem{
-			{Source: "ip-api.com", IPVersion: "v4", IP: "203.0.113.7", ASN: "AS4837", ASOrg: "CHINA UNICOM Backbone",
-				Country: "CN", City: "Shanghai", IPType: "isp", Native: "native", Latitude: 31.22, Longitude: 121.45},
-			{Source: "ip.net.coffee", IPVersion: "v4", IP: "198.51.100.9", ASN: "AS13335", ASOrg: "Cloudflare, Inc.",
-				Country: "US", City: "Ashburn", IPType: "hosting", Native: "broadcast", Latitude: 39.04, Longitude: -77.49},
-		},
+		Results:    rawItems,
 	})
 	if err != nil {
 		t.Fatalf("detection results: %v", err)
@@ -174,13 +179,17 @@ func TestDetectionEndToEndFlow(t *testing.T) {
 	}
 
 	// Duplicate report for a terminal run is a 200 no-op that rewrites nothing.
+	dupItems, err := marshalDetectionItems([]agentclient.IPResultItem{
+		{Source: "ip-api.com", IPVersion: "v4", IP: "100.64.0.1", Country: "XX"},
+	})
+	if err != nil {
+		t.Fatalf("marshal items: %v", err)
+	}
 	dupAck, err := agent1.DetectionResults(ctx, agentclient.DetectionResultRequest{
 		RunID: runID, Type: "ip", OK: true,
 		StartedAt:  now,
 		FinishedAt: now.Add(time.Second),
-		Results: []agentclient.IPResultItem{
-			{Source: "ip-api.com", IPVersion: "v4", IP: "100.64.0.1", Country: "XX"},
-		},
+		Results:    dupItems,
 	})
 	if err != nil {
 		t.Fatalf("duplicate report: %v", err)
@@ -268,14 +277,18 @@ func TestDetectionEndToEndFlow(t *testing.T) {
 	if err != nil || len(pending2.Runs) != 1 || pending2.Runs[0].ID != server2RunID {
 		t.Fatalf("server2 agent must pick up the pending run: %+v %v", pending2, err)
 	}
+	pureItems, err := marshalDetectionItems([]agentclient.IPResultItem{
+		{Source: "ippure.com", IPVersion: "v4", IP: "192.0.2.55", ASN: "AS6939", ASOrg: "Hurricane Electric",
+			Country: "DE", City: "Frankfurt", IPType: "isp", Native: "native", Latitude: 50.11, Longitude: 8.68},
+	})
+	if err != nil {
+		t.Fatalf("marshal items: %v", err)
+	}
 	ack2, err := agent2.DetectionResults(ctx, agentclient.DetectionResultRequest{
 		RunID: server2RunID, Type: "ip", OK: true,
 		StartedAt:  now,
 		FinishedAt: now.Add(time.Second),
-		Results: []agentclient.IPResultItem{
-			{Source: "ippure.com", IPVersion: "v4", IP: "192.0.2.55", ASN: "AS6939", ASOrg: "Hurricane Electric",
-				Country: "DE", City: "Frankfurt", IPType: "isp", Native: "native", Latitude: 50.11, Longitude: 8.68},
-		},
+		Results:    pureItems,
 	})
 	if err != nil || !ack2.Accepted || ack2.RunState != "completed" {
 		t.Fatalf("server2 report: ack=%+v err=%v", ack2, err)
@@ -295,10 +308,116 @@ func TestDetectionEndToEndFlow(t *testing.T) {
 	}
 }
 
+func TestUnlockDetectionEndToEndFlow(t *testing.T) {
+	env := newPanelEnv(t)
+	cookie := env.login()
+	ctx := context.Background()
+
+	serverID, key := createDetectionServer(t, env, cookie, "DET-UNLOCK")
+	agent := newDetectionAgent(t, env, key)
+
+	resp, body := env.do("POST", fmt.Sprintf("/api/servers/%d/detections/unlock/run", serverID), map[string]any{}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create unlock run: %d %s", resp.StatusCode, body)
+	}
+	runID := int64(body["id"].(float64))
+	if body["type"] != "unlock" || body["state"] != "pending" {
+		t.Fatalf("unexpected unlock run DTO: %s", body)
+	}
+	if _, has := body["params"]; has {
+		t.Fatalf("unlock run must not carry params, got %s", body)
+	}
+
+	pending, err := agent.DetectionPending(ctx)
+	if err != nil {
+		t.Fatalf("pending: %v", err)
+	}
+	if pending.Epoch != 1 || len(pending.Runs) != 1 || pending.Runs[0].ID != runID || pending.Runs[0].Type != "unlock" {
+		t.Fatalf("unexpected pending offer: %+v", pending)
+	}
+
+	now := time.Now().UTC()
+	unlockItems := []agentclient.UnlockResultItem{
+		{Platform: "netflix", Status: "true", Region: "US"},
+		{Platform: "claude", Status: "false", Region: ""},
+	}
+	rawItems := make([]agentclient.DetectionItem, 0, len(unlockItems))
+	for _, item := range unlockItems {
+		buf, err := json.Marshal(item)
+		if err != nil {
+			t.Fatalf("marshal unlock item: %v", err)
+		}
+		rawItems = append(rawItems, buf)
+	}
+	ack, err := agent.DetectionResults(ctx, agentclient.DetectionResultRequest{
+		RunID: runID, Type: "unlock", OK: true,
+		StartedAt:  now.Add(-5 * time.Second),
+		FinishedAt: now,
+		Results:    rawItems,
+	})
+	if err != nil {
+		t.Fatalf("unlock results: %v", err)
+	}
+	if !ack.Accepted || ack.RunState != "completed" {
+		t.Fatalf("unexpected unlock ack: %+v", ack)
+	}
+
+	overview := getDetectionsOverview(t, env, cookie, serverID)
+	snapshots := overview["unlock"].([]any)
+	if len(snapshots) != 2 {
+		t.Fatalf("expected 2 unlock snapshots, got %s", overview)
+	}
+	first := snapshots[0].(map[string]any)
+	if first["platform"] != "claude" || first["status"] != "false" || first["detected_at"] == nil {
+		t.Fatalf("unexpected claude snapshot: %s", overview)
+	}
+	second := snapshots[1].(map[string]any)
+	if second["platform"] != "netflix" || second["status"] != "true" || second["region"] != "US" {
+		t.Fatalf("unexpected netflix snapshot: %s", overview)
+	}
+	completed := overview["runs"].([]any)
+	if len(completed) != 1 || completed[0].(map[string]any)["state"] != "completed" {
+		t.Fatalf("unlock run must be completed in the overview: %s", overview)
+	}
+
+	dupRaw, err := json.Marshal(agentclient.UnlockResultItem{Platform: "netflix", Status: "false", Region: "CN"})
+	if err != nil {
+		t.Fatalf("marshal duplicate item: %v", err)
+	}
+	dupAck, err := agent.DetectionResults(ctx, agentclient.DetectionResultRequest{
+		RunID: runID, Type: "unlock", OK: true,
+		StartedAt:  now,
+		FinishedAt: now.Add(time.Second),
+		Results:    []agentclient.DetectionItem{dupRaw},
+	})
+	if err != nil {
+		t.Fatalf("duplicate unlock report: %v", err)
+	}
+	if dupAck.Accepted || dupAck.RunState != "completed" {
+		t.Fatalf("duplicate unlock report must be accepted:false, got %+v", dupAck)
+	}
+	afterDup := getDetectionsOverview(t, env, cookie, serverID)
+	if detectionsFingerprint(t, overview) != detectionsFingerprint(t, afterDup) {
+		t.Fatalf("duplicate unlock report must not change the overview")
+	}
+}
+
 func detectionHeartbeat() agentclient.HeartbeatRequest {
 	return agentclient.HeartbeatRequest{
 		Version: "0.1.0-e2e", CPUPercent: 10, MemoryPercent: 30, DiskPercent: 50, UptimeSeconds: 1234,
 	}
+}
+
+func marshalDetectionItems(items []agentclient.IPResultItem) ([]agentclient.DetectionItem, error) {
+	out := make([]agentclient.DetectionItem, 0, len(items))
+	for _, item := range items {
+		buf, err := json.Marshal(item)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, buf)
+	}
+	return out, nil
 }
 
 func createDetectionServer(t *testing.T, env *panelEnv, cookie *http.Cookie, name string) (int64, string) {
