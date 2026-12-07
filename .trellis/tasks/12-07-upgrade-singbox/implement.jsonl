@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend spec index; entry point for coding conventions"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "Where singbox adapter/runtime code lives; keep edits in the right layer"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Quality gate expectations for backend changes"}
+{"file": ".trellis/spec/backend/node-protocol-settings.md", "reason": "Node protocol rendering conventions that must stay stable across the sing-box upgrade"}

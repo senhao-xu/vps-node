@@ -57,7 +57,7 @@ Reality generation response:
 - TLS validation is shared with Hysteria2 via `validateTLSMaterial` in `internal/web/node_settings.go` (key pair match, validity window, `VerifyHostname`).
 - User UUID is the anytls password; sing-box inbound is `type: anytls` with inline PEM `certificate`/`key` split on `\n` (same shape as hy2).
 - Subscriptions: `anytls://<uuid>@host:port?sni=<server_name>#<name>` URI, Clash `{type: anytls, password, sni, skip-cert-verify: false, udp: true}`, template placeholder `__ANYTLS_PROXIES__`.
-- Requires sing-box >= 1.12 on agents (image pins 1.14.1).
+- Requires sing-box >= 1.12 (embedded library is pinned at v1.14.8).
 - Adding a new protocol requires a DB migration that rebuilds `nodes` to widen the `protocol` CHECK.
 
 ## 4.3 SOCKS5

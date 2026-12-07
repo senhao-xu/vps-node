@@ -6,7 +6,7 @@
 
 ## Code Standards
 
-- Go 1.25, stdlib-first (`net/http`, `database/sql`, `slog`, `encoding/json`). No web framework, no ORM.
+- Go 1.26 (go.mod directive is MVS-forced by the embedded sing-box; see "Embedded sing-box upgrade" below), stdlib-first (`net/http`, `database/sql`, `slog`, `encoding/json`). No web framework, no ORM.
 - **No comments in code** unless truly necessary — code must be self-explanatory.
 - Agent payloads are decoded with `decodeJSON` (unknown fields ignored, per the binding `docs/api-contract.md`); undeclared fields must never be trusted for ownership or telemetry totals.
 - Allowlists for anything admin-configurable that reaches runtime: node protocol settings are validated field-by-field per protocol; sing-box values are structured; no paths, executables, or shell from Admin API. The agent embeds sing-box as a Go library — it never execs an external binary, renders a config file, or runs a reload command.
@@ -52,3 +52,12 @@ make build
 **Context**: users must sync to agents only when `active` + unexpired + under quota.
 **Decision**: `ListEligibleUsersByServer` computes this in SQL at read time; `expired` is never a stored status.
 **Consequence**: no background job to flip states; tests cover each predicate (`transfer_enable=0` = unlimited).
+
+### Gotcha: embedded sing-box upgrade
+**Context**: the agent embeds sing-box as a Go library (`internal/kernel/singbox`), pinned by an exact go.mod version.
+**Decision**: when upgrading sing-box:
+1. Its `go.mod` may raise the `go` directive (v1.13.2 → v1.14.8 moved it from 1.25.0 to 1.26.0); MVS then forces the root `go` directive up. Check `go list -m -f '{{.GoVersion}}' github.com/sagernet/sing-box@<ver>` before assuming the toolchain.
+2. Bump `ARG GO_VERSION` in `deploy/Dockerfile.agent` and `deploy/Dockerfile.panel` in the same change — official golang images default to `GOTOOLCHAIN=local`, so a stale pin fails the Docker build even when local builds succeed via toolchain auto-download.
+3. `adapter.ConnectionTracker` (implemented by `ConnTracker`) gains methods across minor lines (1.14 added `RoutedFlow tun.FlowTracker`); return `nil` for unused hooks — the router nil-checks (`route/route.go`), and this runtime renders no `tun` inbounds.
+4. Regression gate is the integration suite (`go test -tags integration,with_quic,with_utls ./...`), because config-level breakage (e.g. reality requiring `tls.utls`) only surfaces when sing-box actually parses + starts the rendered payload — `Schema.Validate` does not catch it.
+**Consequence**: sing v0.x and sagernet satellite deps (sing-tun, gvisor, quic-go forks) resolve to whatever the sing-box go.mod pins; do not hand-pin them away from it.

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Defines required quality checks (build/vet/test/e2e) for verification"}
+{"file": ".trellis/spec/backend/node-protocol-settings.md", "reason": "Verify rendered protocol configs unchanged after upgrade"}

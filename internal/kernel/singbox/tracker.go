@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/buf"
 	singbufio "github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
@@ -254,6 +255,10 @@ func (t *ConnTracker) RoutedPacketConnection(_ context.Context, conn N.PacketCon
 		return conn
 	}
 	return &trackedPacketConn{PacketConn: conn, entry: e, tracker: t}
+}
+
+func (t *ConnTracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) tun.FlowTracker {
+	return nil
 }
 
 func (t *ConnTracker) Snapshot() Snapshot {
