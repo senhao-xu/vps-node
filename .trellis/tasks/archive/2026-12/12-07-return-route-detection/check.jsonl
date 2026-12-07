@@ -1,0 +1,4 @@
+{"file": ".trellis/tasks/12-07-return-route-detection/prd.md", "reason": "逐条核对验收标准"}
+{"file": ".trellis/spec/backend/detection-guidelines.md", "reason": "检测框架约定核对"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "验证门清单"}
+{"file": "docs/api-contract.md", "reason": "契约一致性"}
