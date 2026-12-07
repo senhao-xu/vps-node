@@ -30,7 +30,7 @@ func Open(path string) (*DB, error) {
 }
 
 func buildDSN(path string) string {
-	return fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", path, busyTimeoutMS)
+	return fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate", path, busyTimeoutMS)
 }
 
 func IsUniqueViolation(err error) bool {

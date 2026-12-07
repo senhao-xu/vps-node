@@ -158,12 +158,12 @@ func (r *Repo) ListVisits(ctx context.Context, f VisitFilter) ([]VisitRecord, in
 	}
 
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT vr.id, vr.user_id, u.username, vr.node_id, n.name, vr.server_id, s.name,
+		`SELECT vr.id, vr.user_id, COALESCE(u.username, ''), vr.node_id, COALESCE(n.name, ''), vr.server_id, COALESCE(s.name, ''),
 		        vr.dest_host, vr.dest_port, vr.network, vr.client_ip, vr.created_at
 		 FROM visit_records vr
-		 JOIN users u ON u.id = vr.user_id
-		 JOIN nodes n ON n.id = vr.node_id
-		 JOIN servers s ON s.id = vr.server_id
+		 LEFT JOIN users u ON u.id = vr.user_id
+		 LEFT JOIN nodes n ON n.id = vr.node_id
+		 LEFT JOIN servers s ON s.id = vr.server_id
 		 WHERE `+whereSQL+` ORDER BY vr.created_at DESC, vr.id DESC LIMIT ? OFFSET ?`,
 		append(args, size, (page-1)*size)...)
 	if err != nil {

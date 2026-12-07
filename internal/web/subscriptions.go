@@ -240,7 +240,8 @@ func (h *Handler) renderableSubscriptionNode(n repo.Node) (subscription.Node, bo
 		}
 	}
 	tlsSettings, _ := settings["tls"].(map[string]any)
-	if (n.Protocol == repo.ProtocolHysteria2 || n.Protocol == repo.ProtocolAnyTLS) && (fmt.Sprint(tlsSettings["server_name"]) == "" || secret["certificate"] == nil || secret["private_key"] == nil) {
+	sni, _ := tlsSettings["server_name"].(string)
+	if (n.Protocol == repo.ProtocolHysteria2 || n.Protocol == repo.ProtocolAnyTLS) && (sni == "" || secret["certificate"] == nil || secret["private_key"] == nil) {
 		return subscription.Node{}, false, nil
 	}
 	ipv6Address := ""

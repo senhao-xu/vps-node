@@ -247,3 +247,23 @@ func TestLimiterKeysIndependent(t *testing.T) {
 		t.Fatal("expected first key blocked")
 	}
 }
+
+func TestLimiterBoundsEntriesAndPrunesExpired(t *testing.T) {
+	l := NewLimiter(2, time.Minute, time.Minute)
+	l.MaxEntries = 3
+	now := time.Now()
+
+	l.Fail("ip|u1", now)
+	l.Fail("ip|u2", now.Add(time.Second))
+	l.Fail("ip|u3", now.Add(2*time.Second))
+	l.Fail("ip|u4", now.Add(3*time.Second))
+	if got := len(l.entries); got > 3 {
+		t.Fatalf("expected at most 3 entries, got %d", got)
+	}
+
+	later := now.Add(5 * time.Minute)
+	l.Fail("ip|fresh", later)
+	if got := len(l.entries); got != 1 {
+		t.Fatalf("expected expired entries to be pruned, got %d", got)
+	}
+}

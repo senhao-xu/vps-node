@@ -193,3 +193,49 @@ func TestUniqueProxyName(t *testing.T) {
 		t.Fatalf("third collision: %q", got)
 	}
 }
+
+func TestValidateTemplateBlocksForbiddenKeysInNonStringMappings(t *testing.T) {
+	tpl := "dns:\n  1: 0\n  url: https://evil.example.com/inject\nproxy-groups:\n  - {name: all, type: select, proxies: [__ALL_PROXIES__]}\n"
+	if err := ValidateTemplate(tpl); err == nil {
+		t.Fatal("expected ValidateTemplate to reject forbidden key inside non-string-keyed YAML mapping")
+	}
+}
+
+func TestRenderClashDeduplicatesManagedAndReservedNamesWithoutMutatingInput(t *testing.T) {
+	appKey := make([]byte, 32)
+	n1 := testNode(t, "shadowsocks")
+	n1.ID = 10
+	n1.Name = "DIRECT"
+	n2 := testNode(t, "shadowsocks")
+	n2.ID = 11
+	n2.Name = "dup"
+	n3 := testNode(t, "shadowsocks")
+	n3.ID = 12
+	n3.Name = "dup"
+
+	origCustom := map[string]any{"name": "all", "type": "trojan", "server": "up.example.com", "port": 443, "password": "p"}
+	custom := []CustomSource{{ID: 5, Name: "ext", Proxies: []map[string]any{origCustom}}}
+
+	out, err := RenderClashFilteredMerged(appKey, User{ID: 1, UUID: "user-uuid"}, customTestTemplate, []Node{n1, n2, n3}, custom, nil, nil)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if origCustom["name"] != "all" {
+		t.Fatalf("caller proxy map was mutated in place: %v", origCustom["name"])
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, raw := range doc["proxies"].([]any) {
+		name := raw.(map[string]any)["name"].(string)
+		if name == "DIRECT" || name == "all" {
+			t.Fatalf("proxy name collided with reserved/group name: %q", name)
+		}
+		if seen[name] {
+			t.Fatalf("duplicate proxy name in rendered config: %q", name)
+		}
+		seen[name] = true
+	}
+}

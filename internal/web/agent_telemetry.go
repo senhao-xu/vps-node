@@ -84,6 +84,17 @@ func (h *Handler) handleAgentTraffic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errTooLarge(fmt.Sprintf("batch exceeds %d records", maxAgentBatchRecords)))
 		return
 	}
+	if count, ok, err := h.repo.TrafficBatchCount(r.Context(), agentID, req.BatchSeq); err != nil {
+		writeErr(w, err)
+		return
+	} else if ok {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"accepted":  true,
+			"batch_seq": req.BatchSeq,
+			"records":   count,
+		})
+		return
+	}
 	nodeSet, pairSet, err := h.agentScopes(r.Context(), serverID)
 	if err != nil {
 		writeErr(w, err)
@@ -166,6 +177,17 @@ func (h *Handler) handleAgentDevices(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errTooLarge(fmt.Sprintf("batch exceeds %d devices", maxAgentBatchRecords)))
 		return
 	}
+	if count, ok, err := h.repo.DeviceBatchCount(r.Context(), agentID, req.BatchSeq); err != nil {
+		writeErr(w, err)
+		return
+	} else if ok {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"accepted":  true,
+			"batch_seq": req.BatchSeq,
+			"devices":   count,
+		})
+		return
+	}
 	seenAt, err := parseAgentTimestamp(req.RecordedAt, time.Now())
 	if err != nil {
 		writeErr(w, errValidation("recorded_at "+err.Error()))
@@ -177,6 +199,12 @@ func (h *Handler) handleAgentDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	type deviceKey struct {
+		user int64
+		node int64
+		ip   string
+	}
+	seenDevices := map[deviceKey]bool{}
 	devices := make([]repo.NewOnlineDevice, 0, len(req.Devices))
 	onlineByUser := make(map[int64]int)
 	for i, in := range req.Devices {
@@ -197,16 +225,20 @@ func (h *Handler) handleAgentDevices(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, errValidation(field+" user is not authorized on this node"))
 			return
 		}
-		seenIPs := map[string]bool{}
 		for j, ip := range in.IPs {
 			if ip == "" || len(ip) > maxIPStrLen {
 				writeErr(w, errValidation(fmt.Sprintf("%s.ips[%d] must be 1-64 characters", field, j)))
 				return
 			}
-			if seenIPs[ip] {
+			dk := deviceKey{user: in.UserID, node: in.NodeID, ip: ip}
+			if seenDevices[dk] {
 				continue
 			}
-			seenIPs[ip] = true
+			if len(devices) >= maxAgentBatchRecords {
+				writeErr(w, errTooLarge(fmt.Sprintf("batch exceeds %d device entries", maxAgentBatchRecords)))
+				return
+			}
+			seenDevices[dk] = true
 			devices = append(devices, repo.NewOnlineDevice{UserID: in.UserID, NodeID: in.NodeID, IP: ip, Online: in.Online})
 		}
 		onlineByUser[in.UserID] += in.Online
@@ -260,6 +292,17 @@ func (h *Handler) handleAgentVisits(w http.ResponseWriter, r *http.Request) {
 			"accepted":  false,
 			"batch_seq": req.BatchSeq,
 			"records":   0,
+		})
+		return
+	}
+	if count, ok, err := h.repo.VisitBatchCount(r.Context(), agentID, req.BatchSeq); err != nil {
+		writeErr(w, err)
+		return
+	} else if ok {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"accepted":  true,
+			"batch_seq": req.BatchSeq,
+			"records":   count,
 		})
 		return
 	}

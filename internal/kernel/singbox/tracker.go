@@ -143,7 +143,7 @@ func (t *ConnTracker) entry(metadata adapter.InboundContext) (*connEntry, admiss
 	if limit := t.table.deviceLimit(userID); limit > 0 && ip != "" {
 		alive := map[string]bool{}
 		for _, e := range t.live {
-			if e.userID == userID {
+			if e.userID == userID && e.ip != "" {
 				alive[e.ip] = true
 			}
 		}
@@ -326,9 +326,10 @@ func (c *trackedConn) Read(p []byte) (int, error) {
 }
 
 func (c *trackedConn) ReadBuffer(buffer *buf.Buffer) error {
+	before := buffer.Len()
 	err := c.ExtendedConn.ReadBuffer(buffer)
-	if err == nil && buffer.Len() > 0 {
-		c.entry.addUpload(int64(buffer.Len()))
+	if delta := buffer.Len() - before; err == nil && delta > 0 {
+		c.entry.addUpload(int64(delta))
 	}
 	return err
 }
@@ -376,9 +377,10 @@ type trackedPacketConn struct {
 }
 
 func (c *trackedPacketConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
+	before := buffer.Len()
 	destination, err := c.PacketConn.ReadPacket(buffer)
-	if err == nil && buffer.Len() > 0 {
-		c.entry.addUpload(int64(buffer.Len()))
+	if delta := buffer.Len() - before; err == nil && delta > 0 {
+		c.entry.addUpload(int64(delta))
 	}
 	return destination, err
 }

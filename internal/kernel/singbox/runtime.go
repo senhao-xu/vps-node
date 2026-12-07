@@ -22,6 +22,7 @@ type Runtime struct {
 	tracker    *ConnTracker
 	lastConfig []byte
 	lastUsers  []UserRef
+	stopGen    uint64
 }
 
 func NewRuntime() *Runtime {
@@ -29,6 +30,10 @@ func NewRuntime() *Runtime {
 }
 
 func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
+	r.mu.Lock()
+	gen := r.stopGen
+	r.mu.Unlock()
+
 	prepared, err := prepareConfig(bytes.Clone(configJSON))
 	if err != nil {
 		return err
@@ -42,6 +47,10 @@ func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.stopGen != gen {
+		_ = inst.Close()
+		return errors.New("sing-box runtime stopped concurrently")
+	}
 	previousTracker := r.tracker
 	_ = r.stopLocked()
 	if err := inst.Start(); err != nil {
@@ -108,6 +117,7 @@ func (r *Runtime) Reload(configJSON []byte, users []UserRef) error {
 func (r *Runtime) Stop() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.stopGen++
 	err := r.stopLocked()
 	r.tracker = nil
 	r.lastConfig = nil

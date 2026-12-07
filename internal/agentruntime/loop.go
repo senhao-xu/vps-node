@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	maxBatchRecords  = 1000
-	maxPendingVisits = 10000
+	maxBatchRecords            = 1000
+	maxPendingVisits           = 10000
+	maxPermanentTrafficRetries = 2
+	shutdownFlushTimeout       = 5 * time.Second
 )
 
 type Kernel interface {
@@ -43,6 +45,9 @@ type Loop struct {
 	mu                 sync.Mutex
 	lastSeen           map[kernelsingbox.Pair]kernelsingbox.Traffic
 	pending            map[kernelsingbox.Pair]kernelsingbox.Traffic
+	pairRejects        map[kernelsingbox.Pair]int
+	isolatePending     bool
+	awaitingHeartbeat  bool
 	inflight           []agentclient.TrafficBatch
 	inflightIdx        int
 	deviceInflight     []agentclient.DeviceBatch
@@ -83,18 +88,19 @@ func NewLoop(o LoopOptions) *Loop {
 		o.State = &agentstate.State{}
 	}
 	return &Loop{
-		cfg:        o.Config,
-		client:     o.Client,
-		state:      o.State,
-		kernel:     o.Kernel,
-		metrics:    o.Metrics,
-		logger:     o.Logger,
-		version:    o.Version,
-		publicIP:   o.PublicIP,
-		detections: o.Detections,
-		lastSeen:   map[kernelsingbox.Pair]kernelsingbox.Traffic{},
-		pending:    map[kernelsingbox.Pair]kernelsingbox.Traffic{},
-		forceApply: true,
+		cfg:         o.Config,
+		client:      o.Client,
+		state:       o.State,
+		kernel:      o.Kernel,
+		metrics:     o.Metrics,
+		logger:      o.Logger,
+		version:     o.Version,
+		publicIP:    o.PublicIP,
+		detections:  o.Detections,
+		lastSeen:    map[kernelsingbox.Pair]kernelsingbox.Traffic{},
+		pending:     map[kernelsingbox.Pair]kernelsingbox.Traffic{},
+		pairRejects: map[kernelsingbox.Pair]int{},
+		forceApply:  true,
 	}
 }
 
@@ -118,25 +124,31 @@ func (l *Loop) Run(ctx context.Context) error {
 		}
 	}
 
+	l.mu.Lock()
+	l.awaitingHeartbeat = true
+	l.mu.Unlock()
+
 	if _, err := l.heartbeatPass(ctx, nudge); err != nil {
 		return err
 	}
 	l.syncPass(ctx)
 	l.telemetryPass(ctx)
 
-	hbTicker := time.NewTicker(l.cfg.HeartbeatInterval)
+	hbInterval := positiveDuration(l.cfg.HeartbeatInterval, 30*time.Second)
+	syncInterval := positiveDuration(l.cfg.SyncInterval, 30*time.Second)
+	trafficInterval := positiveDuration(l.cfg.TrafficInterval, 60*time.Second)
+
+	hbTicker := time.NewTicker(hbInterval)
 	defer hbTicker.Stop()
-	syncTicker := time.NewTicker(l.cfg.SyncInterval)
+	syncTicker := time.NewTicker(syncInterval)
 	defer syncTicker.Stop()
-	telemetryTicker := time.NewTicker(l.cfg.TrafficInterval)
+	telemetryTicker := time.NewTicker(trafficInterval)
 	defer telemetryTicker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
-			if l.kernel != nil {
-				_ = l.kernel.Stop()
-			}
+			l.shutdownFlush()
 			l.logger.Info("agent stopped")
 			return nil
 		case <-hbTicker.C:
@@ -181,14 +193,51 @@ func (l *Loop) TelemetryOnce(ctx context.Context) {
 	l.telemetryPass(ctx)
 }
 
-func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, error) {
-	if l.metrics == nil {
-		return 0, nil
+func positiveDuration(d, fallback time.Duration) time.Duration {
+	if d <= 0 {
+		return fallback
 	}
-	m, err := l.metrics.Collect()
-	if err != nil {
-		l.logger.Warn("collect system metrics failed", "error", err)
-		return 0, nil
+	return d
+}
+
+func (l *Loop) shutdownFlush() {
+	if l.kernel == nil {
+		return
+	}
+	snapshot := l.kernel.Snapshot()
+	visits := l.kernel.DrainVisits()
+	_ = l.kernel.Stop()
+
+	l.collectDeltas(snapshot.Traffic)
+	if l.cfg.Collection.Visits {
+		l.appendPendingVisits(visits)
+	}
+	l.mu.Lock()
+	waiting := l.awaitingHeartbeat
+	l.mu.Unlock()
+	if waiting || l.client == nil {
+		return
+	}
+	flushCtx, cancel := context.WithTimeout(context.Background(), shutdownFlushTimeout)
+	defer cancel()
+	now := time.Now().UTC()
+	if l.cfg.Collection.Traffic {
+		l.flushTraffic(flushCtx, now)
+	}
+	if l.cfg.Collection.Visits {
+		l.flushVisits(flushCtx, nil)
+	}
+}
+
+func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, error) {
+	var m Metrics
+	if l.metrics != nil {
+		collected, err := l.metrics.Collect()
+		if err != nil {
+			l.logger.Warn("collect system metrics failed", "error", err)
+			return 0, nil
+		}
+		m = collected
 	}
 	l.mu.Lock()
 	lastErr := l.lastApplyError
@@ -237,6 +286,7 @@ func (l *Loop) reconcileSeq(resp *agentclient.HeartbeatResponse) {
 	if resp.VisitSeq > l.state.VisitBatchSeq {
 		l.state.VisitBatchSeq = resp.VisitSeq
 	}
+	l.awaitingHeartbeat = false
 }
 
 func (l *Loop) syncPass(ctx context.Context) {
@@ -264,6 +314,9 @@ func (l *Loop) syncPass(ctx context.Context) {
 	}
 
 	l.collectDeltas(l.kernel.Snapshot().Traffic)
+	if l.cfg.Collection.Visits {
+		l.appendPendingVisits(l.kernel.DrainVisits())
+	}
 	if err := l.kernel.Start(resp.Config.Singbox, toUserRefs(resp.Users)); err != nil {
 		l.mu.Lock()
 		l.lastApplyError = truncate(err.Error(), 256)
@@ -290,12 +343,34 @@ func (l *Loop) telemetryPass(ctx context.Context) {
 	snapshot := l.kernel.Snapshot()
 	now := time.Now().UTC()
 	l.collectDeltas(snapshot.Traffic)
+	if l.cfg.Collection.Visits {
+		l.appendPendingVisits(visits)
+	}
+	l.mu.Lock()
+	waiting := l.awaitingHeartbeat
+	l.mu.Unlock()
+	if waiting {
+		return
+	}
 	if l.cfg.Collection.Traffic {
 		l.flushTraffic(ctx, now)
 	}
 	l.flushDevices(ctx, snapshot.Devices, now)
 	if l.cfg.Collection.Visits {
-		l.flushVisits(ctx, visits)
+		l.flushVisits(ctx, nil)
+	}
+}
+
+func (l *Loop) appendPendingVisits(visits []kernelsingbox.Visit) {
+	if len(visits) == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pendingVisits = append(l.pendingVisits, visits...)
+	if excess := len(l.pendingVisits) - maxPendingVisits; excess > 0 {
+		l.pendingVisits = l.pendingVisits[excess:]
+		l.logger.Warn("visit backlog overflow; dropping oldest pending visits", "dropped", excess)
 	}
 }
 
@@ -329,7 +404,12 @@ func (l *Loop) flushTraffic(ctx context.Context, now time.Time) {
 			l.mu.Unlock()
 			return
 		}
-		l.inflight = buildTrafficBatches(l.pending, l.state.TrafficBatchSeq, now)
+		chunkSize := maxBatchRecords
+		if l.isolatePending {
+			chunkSize = 1
+			l.isolatePending = false
+		}
+		l.inflight = buildTrafficBatchesWithLimit(l.pending, l.state.TrafficBatchSeq, now, chunkSize)
 		l.inflightIdx = 0
 		l.pending = map[kernelsingbox.Pair]kernelsingbox.Traffic{}
 	}
@@ -341,9 +421,9 @@ func (l *Loop) flushTraffic(ctx context.Context, now time.Time) {
 		ack, err := l.client.Traffic(ctx, batches[idx])
 		if err != nil {
 			if !agentclient.Retryable(err) {
-				l.requeueTrafficBatch(batches[idx])
+				dropped := l.requeueTrafficBatch(batches[idx])
 				l.logger.Warn("traffic batch permanently rejected; deltas requeued under a fresh sequence",
-					"batch_seq", batches[idx].BatchSeq, "error", err)
+					"batch_seq", batches[idx].BatchSeq, "dropped_pairs", dropped, "error", err)
 				idx++
 				continue
 			}
@@ -354,9 +434,13 @@ func (l *Loop) flushTraffic(ctx context.Context, now time.Time) {
 				"batch_seq", batches[idx].BatchSeq, "error", err)
 			return
 		}
+		accepted := batches[idx]
 		idx++
 		l.mu.Lock()
-		l.state.TrafficBatchSeq = batches[idx-1].BatchSeq
+		for _, rec := range accepted.Records {
+			delete(l.pairRejects, kernelsingbox.Pair{UserID: rec.UserID, NodeID: rec.NodeID})
+		}
+		l.state.TrafficBatchSeq = accepted.BatchSeq
 		l.inflightIdx = idx
 		l.mu.Unlock()
 		l.logger.Info("traffic reported", "batch_seq", ack.BatchSeq, "records", ack.Records)
@@ -368,10 +452,21 @@ func (l *Loop) flushTraffic(ctx context.Context, now time.Time) {
 	l.mu.Unlock()
 }
 
-func (l *Loop) requeueTrafficBatch(batch agentclient.TrafficBatch) {
+func (l *Loop) requeueTrafficBatch(batch agentclient.TrafficBatch) int {
 	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(batch.Records) > 1 {
+		l.isolatePending = true
+	}
+	dropped := 0
 	for _, rec := range batch.Records {
 		pair := kernelsingbox.Pair{UserID: rec.UserID, NodeID: rec.NodeID}
+		l.pairRejects[pair]++
+		if l.pairRejects[pair] >= maxPermanentTrafficRetries {
+			delete(l.pairRejects, pair)
+			dropped++
+			continue
+		}
 		pending := l.pending[pair]
 		pending.Upload += rec.U
 		pending.Download += rec.D
@@ -380,10 +475,17 @@ func (l *Loop) requeueTrafficBatch(batch agentclient.TrafficBatch) {
 	if batch.BatchSeq > l.state.TrafficBatchSeq {
 		l.state.TrafficBatchSeq = batch.BatchSeq
 	}
-	l.mu.Unlock()
+	return dropped
 }
 
 func buildTrafficBatches(pending map[kernelsingbox.Pair]kernelsingbox.Traffic, base int64, now time.Time) []agentclient.TrafficBatch {
+	return buildTrafficBatchesWithLimit(pending, base, now, maxBatchRecords)
+}
+
+func buildTrafficBatchesWithLimit(pending map[kernelsingbox.Pair]kernelsingbox.Traffic, base int64, now time.Time, limit int) []agentclient.TrafficBatch {
+	if limit < 1 {
+		limit = maxBatchRecords
+	}
 	records := make([]agentclient.TrafficRecord, 0, len(pending))
 	recordedAt := now.Format(time.RFC3339)
 	for pair, total := range pending {
@@ -402,9 +504,9 @@ func buildTrafficBatches(pending map[kernelsingbox.Pair]kernelsingbox.Traffic, b
 		return records[i].NodeID < records[j].NodeID
 	})
 
-	batches := make([]agentclient.TrafficBatch, 0, (len(records)+maxBatchRecords-1)/maxBatchRecords)
-	for start := 0; start < len(records); start += maxBatchRecords {
-		end := start + maxBatchRecords
+	batches := make([]agentclient.TrafficBatch, 0, (len(records)+limit-1)/limit)
+	for start := 0; start < len(records); start += limit {
+		end := start + limit
 		if end > len(records) {
 			end = len(records)
 		}

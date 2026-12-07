@@ -59,7 +59,10 @@ func (r *Repo) IngestTrafficBatch(ctx context.Context, agentID, seq int64, recor
 		for _, rec := range records {
 			rate, ok := rates[rec.NodeID]
 			if !ok {
-				if err := tx.QueryRowContext(ctx, `SELECT rate FROM nodes WHERE id = ?`, rec.NodeID).Scan(&rate); err != nil {
+				err := tx.QueryRowContext(ctx, `SELECT rate FROM nodes WHERE id = ?`, rec.NodeID).Scan(&rate)
+				if errors.Is(err, sql.ErrNoRows) {
+					rate = 1.0
+				} else if err != nil {
 					return mapErr(err)
 				}
 				rates[rec.NodeID] = rate
@@ -80,9 +83,13 @@ func (r *Repo) IngestTrafficBatch(ctx context.Context, agentID, seq int64, recor
 		affectedServers := []int64{}
 		for userID, delta := range userDeltas {
 			var eligible bool
-			if err := tx.QueryRowContext(ctx, `SELECT status = 'active'
+			err := tx.QueryRowContext(ctx, `SELECT status = 'active'
 				AND (expires_at IS NULL OR expires_at > ?)
-				AND transfer_enable > 0 AND u + d < transfer_enable FROM users WHERE id = ?`, now.Unix(), userID).Scan(&eligible); err != nil {
+				AND transfer_enable > 0 AND u + d < transfer_enable FROM users WHERE id = ?`, now.Unix(), userID).Scan(&eligible)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
 				return mapErr(err)
 			}
 			if _, err := tx.ExecContext(ctx,
@@ -188,9 +195,11 @@ func (r *Repo) IngestDeviceBatch(ctx context.Context, agentID, seq, serverID int
 		for _, d := range devices {
 			res, err := tx.ExecContext(ctx,
 				`INSERT INTO online_devices (user_id, node_id, server_id, ip, online, last_seen_at, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?)
+				 SELECT ?, ?, ?, ?, ?, ?, ?
+				 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)
+				   AND EXISTS (SELECT 1 FROM nodes WHERE id = ?)
 				 ON CONFLICT (user_id, node_id, ip) DO UPDATE SET last_seen_at = excluded.last_seen_at, online = excluded.online`,
-				d.UserID, d.NodeID, serverID, d.IP, d.Online, seenAt, nowUnix())
+				d.UserID, d.NodeID, serverID, d.IP, d.Online, seenAt, nowUnix(), d.UserID, d.NodeID)
 			if err != nil {
 				return mapErr(err)
 			}

@@ -117,6 +117,20 @@ func TestFetchSubscription(t *testing.T) {
 			t.Fatalf("insecure fetch: %q %v", body, err)
 		}
 	})
+
+	t.Run("redacts secret query and path from transport errors", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := FetchSubscription(ctx, "https://user:pass@sub.example.com/secret-path?token=super-secret-token", "", false)
+		if err == nil {
+			t.Fatal("expected error for cancelled context")
+		}
+		for _, secret := range []string{"super-secret-token", "secret-path", "user:pass"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("fetch error leaked %q: %v", secret, err)
+			}
+		}
+	})
 }
 
 func TestNormalizeFetchedContent(t *testing.T) {

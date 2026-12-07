@@ -113,8 +113,8 @@ func (h *Handler) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		updates[settingSubscribeURLs] = strings.TrimSpace(*req.SubscribeURLs)
 	}
 	if req.SubscribePath != nil {
-		if !subscribePathPattern.MatchString(*req.SubscribePath) {
-			writeErr(w, errValidation("subscribe_path must be a safe path segment"))
+		if !subscribePathPattern.MatchString(*req.SubscribePath) || isReservedSubscribePath(*req.SubscribePath) {
+			writeErr(w, errValidation("subscribe_path must be a safe non-reserved path segment"))
 			return
 		}
 		updates[settingSubscribePath] = *req.SubscribePath
@@ -146,4 +146,13 @@ func (h *Handler) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, dto)
+}
+
+func isReservedSubscribePath(segment string) bool {
+	switch strings.ToLower(segment) {
+	case "api", "healthz", "assets":
+		return true
+	default:
+		return false
+	}
 }

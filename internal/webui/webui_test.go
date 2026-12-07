@@ -148,4 +148,27 @@ func TestWrapWithEmbedPreservesJSON404(t *testing.T) {
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "not_found") {
 		t.Fatalf("json 404 must pass through, got %d %s", rec.Code, rec.Body.String())
 	}
+	if strings.Contains(rec.Body.String(), "spa-index") {
+		t.Fatalf("json 404 must not append spa index, got %s", rec.Body.String())
+	}
+}
+
+func TestWrapWithEmbedDoesNotListAssetDirectory(t *testing.T) {
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+	sub := fstest.MapFS{
+		"index.html":    &fstest.MapFile{Data: []byte("<html>spa-index</html>")},
+		"assets/app.js": &fstest.MapFile{Data: []byte("console.log(1)")},
+	}
+	handler := wrapFS(sub, []byte("<html>spa-index</html>"), api)
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/", nil))
+	if strings.Contains(rec.Body.String(), "app.js") {
+		t.Fatalf("directory listing must not be served for /assets/, got %s", rec.Body.String())
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "spa-index") {
+		t.Fatalf("expected spa fallback for /assets/, got %d %s", rec.Code, rec.Body.String())
+	}
 }

@@ -87,6 +87,31 @@ func TestParseShareURI(t *testing.T) {
 			raw:  "ss://aes-128-gcm:secret@[2001:db8::1]:443#v6",
 			want: map[string]any{"name": "v6", "type": "ss", "server": "2001:db8::1", "port": 443, "cipher": "aes-128-gcm", "password": "secret", "udp": true},
 		},
+		{
+			name: "hysteria2 password with colon",
+			raw:  "hy2://alice:sec%3Aret@hy.example.com:443?sni=hy.example.com#hy2-colon",
+			want: map[string]any{"name": "hy2-colon", "type": "hysteria2", "server": "hy.example.com", "port": 443, "password": "alice:sec:ret", "sni": "hy.example.com"},
+		},
+		{
+			name: "ss base64 password preserves literal percent sequences",
+			raw:  "SS://" + base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:p%20w")) + "@hk.example.com:443#HK #1",
+			want: map[string]any{"name": "HK #1", "type": "ss", "server": "hk.example.com", "port": 443, "cipher": "aes-128-gcm", "password": "p%20w", "udp": true},
+		},
+		{
+			name: "ss legacy password with at sign",
+			raw:  "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:p@ss@1.2.3.4:8388")) + "#at",
+			want: map[string]any{"name": "at", "type": "ss", "server": "1.2.3.4", "port": 8388, "cipher": "aes-128-gcm", "password": "p@ss", "udp": true},
+		},
+		{
+			name: "socks sip002 base64 userinfo",
+			raw:  "socks://" + base64.RawURLEncoding.EncodeToString([]byte("u-1:uuid-1")) + "@socks.example.com:1080#sk",
+			want: map[string]any{"name": "sk", "type": "socks5", "server": "socks.example.com", "port": 1080, "username": "u-1", "password": "uuid-1", "udp": true},
+		},
+		{
+			name: "socks5 plain userinfo",
+			raw:  "socks5://u-2:pw-2@socks.example.com:1081#sk5",
+			want: map[string]any{"name": "sk5", "type": "socks5", "server": "socks.example.com", "port": 1081, "username": "u-2", "password": "pw-2", "udp": true},
+		},
 	}
 
 	for _, tc := range cases {

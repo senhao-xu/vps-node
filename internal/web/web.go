@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -54,6 +55,7 @@ type Handler struct {
 	repo          *repo.Repo
 	sessions      *adminauth.Sessions
 	limiter       *adminauth.Limiter
+	ipLimiter     *adminauth.Limiter
 	appKey        []byte
 	logger        *slog.Logger
 	adminUsername string
@@ -73,11 +75,20 @@ func New(o Options) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	var ipLimiter *adminauth.Limiter
+	if o.Limiter != nil {
+		ipMax := o.Limiter.Max * 5
+		if ipMax < 20 {
+			ipMax = 20
+		}
+		ipLimiter = adminauth.NewLimiter(ipMax, o.Limiter.Window, o.Limiter.Lockout)
+	}
 	h := &Handler{
 		db:            o.DB,
 		repo:          o.Repo,
 		sessions:      o.Sessions,
 		limiter:       o.Limiter,
+		ipLimiter:     ipLimiter,
 		appKey:        o.AppKey,
 		logger:        logger,
 		adminUsername: o.AdminUsername,
@@ -239,7 +250,11 @@ func (h *Handler) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 		}
 		adminID, err := h.sessions.Resolve(r.Context(), cookie.Value)
 		if err != nil {
-			writeErr(w, errUnauthorized("admin session required"))
+			if errors.Is(err, adminauth.ErrInvalidSession) {
+				writeErr(w, errUnauthorized("admin session required"))
+				return
+			}
+			writeErr(w, err)
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxKeyAdminID, adminID)
@@ -335,6 +350,7 @@ func isPrivateIP(ip string) bool {
 	if err != nil {
 		return false
 	}
+	addr = addr.Unmap()
 	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsUnspecified()
 }
 
@@ -356,6 +372,10 @@ func observedClientIP(r *http.Request) string {
 	}
 	candidate := firstForwardedIP(r)
 	if candidate == "" || isPrivateIP(candidate) {
+		return ""
+	}
+	addr, err := netip.ParseAddr(candidate)
+	if err != nil || !addr.IsValid() {
 		return ""
 	}
 	return candidate

@@ -44,8 +44,8 @@ func (r *Repo) ReconcileServerExpiry(ctx context.Context, serverID int64, now ti
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 			SELECT 1 FROM users u JOIN user_nodes un ON un.user_id = u.id JOIN nodes n ON n.id = un.node_id
 			WHERE n.server_id = ? AND u.status = 'active'
-			  AND u.expires_at > ? AND u.expires_at <= ?
-		)`, serverID, checkedAt, now.Unix()).Scan(&expired); err != nil {
+			  AND ((u.expires_at > ? AND u.expires_at <= ?) OR (u.started_at > ? AND u.started_at <= ?))
+		)`, serverID, checkedAt, now.Unix(), checkedAt, now.Unix()).Scan(&expired); err != nil {
 			return mapErr(err)
 		}
 		if expired {

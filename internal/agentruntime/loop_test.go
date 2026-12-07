@@ -853,3 +853,202 @@ func TestAgentRestartResumesFromPanelSeq(t *testing.T) {
 		t.Fatalf("restarted agent must resume above the panel seq, got %v", gotSeqs)
 	}
 }
+
+func TestTelemetryIsolatesPoisonPillWithoutDeadlockingGoodUsers(t *testing.T) {
+	var mu sync.Mutex
+	var accepted []agentclient.TrafficRecord
+	poisonUserID := int64(999)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/agent/traffic":
+			var batch agentclient.TrafficBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			for _, rec := range batch.Records {
+				if rec.UserID == poisonUserID {
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					_, _ = w.Write([]byte(`{"error":{"code":"validation","message":"user is not authorized on this node"}}`))
+					return
+				}
+			}
+			mu.Lock()
+			accepted = append(accepted, batch.Records...)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(agentclient.TrafficAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+		case "/api/agent/devices":
+			var batch agentclient.DeviceBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			_ = json.NewEncoder(w).Encode(agentclient.DeviceAck{Accepted: true, BatchSeq: batch.BatchSeq, Devices: int64(len(batch.Devices))})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	kernel := &stubKernel{}
+	state := &agentstate.State{}
+	loop := newTestLoop(t, client, kernel, state)
+	goodPair := kernelsingbox.Pair{UserID: 1, NodeID: 7}
+	poisonPair := kernelsingbox.Pair{UserID: poisonUserID, NodeID: 7}
+	ctx := context.Background()
+
+	kernel.setSnapshot(kernelsingbox.Snapshot{Traffic: map[kernelsingbox.Pair]kernelsingbox.Traffic{
+		goodPair:   {Upload: 100, Download: 200},
+		poisonPair: {Upload: 50, Download: 50},
+	}})
+	loop.telemetryPass(ctx)
+	loop.telemetryPass(ctx)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(accepted) != 1 || accepted[0].UserID != 1 || accepted[0].U != 100 || accepted[0].D != 200 {
+		t.Fatalf("expected good user's traffic to succeed after isolation, got %+v", accepted)
+	}
+	if len(loop.pending) != 0 {
+		t.Fatalf("poison pair must be dropped after retry cap, pending=%+v", loop.pending)
+	}
+}
+
+func TestTelemetryWaitsForHeartbeatSeqReconciliation(t *testing.T) {
+	var mu sync.Mutex
+	var gotSeqs []int64
+	hbOK := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/agent/heartbeat":
+			mu.Lock()
+			ok := hbOK
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":{"code":"internal","message":"down"}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "server_id": 4, "server_revision": 0, "heartbeat_interval_seconds": 30,
+				"traffic_seq": 12, "device_seq": 0, "visit_seq": 0,
+			})
+		case "/api/agent/traffic":
+			var batch agentclient.TrafficBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			mu.Lock()
+			gotSeqs = append(gotSeqs, batch.BatchSeq)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(agentclient.TrafficAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+		case "/api/agent/devices":
+			var batch agentclient.DeviceBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			_ = json.NewEncoder(w).Encode(agentclient.DeviceAck{Accepted: true, BatchSeq: batch.BatchSeq, Devices: int64(len(batch.Devices))})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	kernel := &stubKernel{}
+	kernel.setSnapshot(kernelsingbox.Snapshot{Traffic: map[kernelsingbox.Pair]kernelsingbox.Traffic{
+		{UserID: 1, NodeID: 7}: {Upload: 42, Download: 84},
+	}})
+	loop := NewLoop(LoopOptions{
+		Config:  &config.Agent{AgentKey: "k", ServerID: 4, Collection: config.Collection{Traffic: true}},
+		Client:  client,
+		State:   &agentstate.State{},
+		Kernel:  kernel,
+		Metrics: stubMetrics{},
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	loop.awaitingHeartbeat = true
+	ctx := context.Background()
+
+	if _, err := loop.heartbeatPass(ctx, func() {}); err != nil {
+		t.Fatalf("transient heartbeat error must not be fatal: %v", err)
+	}
+	loop.telemetryPass(ctx)
+	mu.Lock()
+	if len(gotSeqs) != 0 {
+		mu.Unlock()
+		t.Fatalf("must not flush telemetry before first heartbeat reconciles seqs, got %v", gotSeqs)
+	}
+	hbOK = true
+	mu.Unlock()
+
+	if _, err := loop.heartbeatPass(ctx, func() {}); err != nil {
+		t.Fatalf("second heartbeat: %v", err)
+	}
+	loop.telemetryPass(ctx)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotSeqs) != 1 || gotSeqs[0] != 13 {
+		t.Fatalf("buffered telemetry must flush at panel_seq+1 after heartbeat, got %v", gotSeqs)
+	}
+}
+
+func TestSyncPassPreservesVisitsAcrossReload(t *testing.T) {
+	var mu sync.Mutex
+	var accepted []agentclient.VisitRecord
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/agent/config":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":   "updated",
+				"revision": 2,
+				"config":   map[string]any{"singbox": json.RawMessage(`{"inbounds":[]}`)},
+			})
+		case "/api/agent/visits":
+			var batch agentclient.VisitBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			mu.Lock()
+			accepted = append(accepted, batch.Records...)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(agentclient.VisitAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+		case "/api/agent/devices":
+			var batch agentclient.DeviceBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			_ = json.NewEncoder(w).Encode(agentclient.DeviceAck{Accepted: true, BatchSeq: batch.BatchSeq, Devices: int64(len(batch.Devices))})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	kernel := &stubKernel{}
+	kernel.setVisits([]kernelsingbox.Visit{{
+		UserID: 1, NodeID: 7, DestHost: "before-reload.example.com", DestPort: 443,
+		Network: "tcp", ClientIP: "1.1.1.1", At: time.Now().UTC(),
+	}})
+	loop := NewLoop(LoopOptions{
+		Config: &config.Agent{Collection: config.Collection{Traffic: false, Visits: true}},
+		Client: client,
+		State:  &agentstate.State{},
+		Kernel: kernel,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	ctx := context.Background()
+
+	loop.syncPass(ctx)
+	loop.telemetryPass(ctx)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(accepted) != 1 || accepted[0].DestHost != "before-reload.example.com" {
+		t.Fatalf("sync reload must preserve buffered visits, got %+v", accepted)
+	}
+}

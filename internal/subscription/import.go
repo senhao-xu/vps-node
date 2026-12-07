@@ -38,6 +38,8 @@ func ParseShareURI(raw string) (map[string]any, error) {
 		return parseAnyTLSURI(line)
 	case "http", "https":
 		return parseHTTPURI(line, strings.ToLower(scheme))
+	case "socks", "socks5":
+		return parseSOCKSURI(line)
 	case "trojan":
 		return parseTrojanURI(line)
 	case "vmess":
@@ -47,10 +49,20 @@ func ParseShareURI(raw string) (map[string]any, error) {
 	}
 }
 
+func userinfoPassword(u *url.Userinfo) string {
+	if u == nil {
+		return ""
+	}
+	if pass, ok := u.Password(); ok {
+		return u.Username() + ":" + pass
+	}
+	return u.Username()
+}
+
 func parseShadowsocksURI(line string) (map[string]any, error) {
-	rest := strings.TrimPrefix(line, "ss://")
+	_, rest, _ := strings.Cut(line, "://")
 	name := ""
-	if i := strings.LastIndex(rest, "#"); i >= 0 {
+	if i := strings.Index(rest, "#"); i >= 0 {
 		name, _ = url.PathUnescape(rest[i+1:])
 		rest = rest[:i]
 	}
@@ -61,6 +73,7 @@ func parseShadowsocksURI(line string) (map[string]any, error) {
 	}
 
 	var userinfo, hostport string
+	alreadyDecoded := false
 	if at := strings.LastIndex(rest, "@"); at >= 0 {
 		userinfo, hostport = rest[:at], rest[at+1:]
 	} else {
@@ -69,13 +82,15 @@ func parseShadowsocksURI(line string) (map[string]any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid ss link encoding: %w", err)
 		}
-		parts := strings.SplitN(string(decoded), "@", 2)
-		if len(parts) != 2 {
+		decodedStr := string(decoded)
+		at := strings.LastIndex(decodedStr, "@")
+		if at < 0 {
 			return nil, fmt.Errorf("invalid ss link: missing host")
 		}
-		userinfo, hostport = parts[0], parts[1]
+		userinfo, hostport = decodedStr[:at], decodedStr[at+1:]
+		alreadyDecoded = true
 	}
-	method, password, err := splitSSUserinfo(userinfo)
+	method, password, err := splitSSUserinfo(userinfo, alreadyDecoded)
 	if err != nil {
 		return nil, err
 	}
@@ -96,20 +111,24 @@ func parseShadowsocksURI(line string) (map[string]any, error) {
 
 // splitSSUserinfo accepts both the SIP002 base64url-encoded userinfo and the
 // plain "method:password" form.
-func splitSSUserinfo(userinfo string) (string, string, error) {
-	if !strings.Contains(userinfo, ":") {
+func splitSSUserinfo(userinfo string, alreadyDecoded bool) (string, string, error) {
+	wasBase64 := alreadyDecoded
+	if !alreadyDecoded && !strings.Contains(userinfo, ":") {
 		decoded, err := decodeBase64(userinfo)
 		if err != nil {
 			return "", "", fmt.Errorf("invalid ss userinfo encoding: %w", err)
 		}
 		userinfo = string(decoded)
+		wasBase64 = true
 	}
 	method, password, found := strings.Cut(userinfo, ":")
 	if !found || method == "" {
 		return "", "", fmt.Errorf("invalid ss userinfo: missing method or password")
 	}
-	if decoded, err := url.PathUnescape(password); err == nil {
-		password = decoded
+	if !wasBase64 {
+		if decoded, err := url.PathUnescape(password); err == nil {
+			password = decoded
+		}
 	}
 	return method, password, nil
 }
@@ -174,7 +193,7 @@ func parseHysteria2URI(line string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid hysteria2 link: %w", err)
 	}
-	password := u.User.Username()
+	password := userinfoPassword(u.User)
 	if password == "" {
 		return nil, fmt.Errorf("invalid hysteria2 link: missing password")
 	}
@@ -211,7 +230,7 @@ func parseAnyTLSURI(line string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid anytls link: %w", err)
 	}
-	password := u.User.Username()
+	password := userinfoPassword(u.User)
 	if password == "" {
 		return nil, fmt.Errorf("invalid anytls link: missing password")
 	}
@@ -272,6 +291,47 @@ func parseHTTPURI(line, scheme string) (map[string]any, error) {
 	return proxy, nil
 }
 
+func parseSOCKSURI(line string) (map[string]any, error) {
+	u, err := url.Parse(line)
+	if err != nil {
+		return nil, fmt.Errorf("invalid socks link: %w", err)
+	}
+	server, port, err := splitHostPort(u.Host)
+	if err != nil {
+		return nil, fmt.Errorf("invalid socks link: %w", err)
+	}
+	proxy := map[string]any{
+		"name":   fallbackName(u.Fragment, server, port),
+		"type":   "socks5",
+		"server": server,
+		"port":   port,
+		"udp":    true,
+	}
+	if u.User != nil {
+		username := u.User.Username()
+		if password, ok := u.User.Password(); ok {
+			if username != "" {
+				proxy["username"] = username
+			}
+			proxy["password"] = password
+		} else if username != "" {
+			if decoded, err := decodeBase64(username); err == nil {
+				if user, pass, found := strings.Cut(string(decoded), ":"); found {
+					if user != "" {
+						proxy["username"] = user
+					}
+					proxy["password"] = pass
+				} else {
+					proxy["username"] = username
+				}
+			} else {
+				proxy["username"] = username
+			}
+		}
+	}
+	return proxy, nil
+}
+
 func parseTrojanURI(line string) (map[string]any, error) {
 	u, err := url.Parse(line)
 	if err != nil {
@@ -281,7 +341,7 @@ func parseTrojanURI(line string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid trojan link: %w", err)
 	}
-	password := u.User.Username()
+	password := userinfoPassword(u.User)
 	if password == "" {
 		return nil, fmt.Errorf("invalid trojan link: missing password")
 	}
@@ -327,7 +387,7 @@ type vmessShare struct {
 }
 
 func parseVMessURI(line string) (map[string]any, error) {
-	raw := strings.TrimPrefix(line, "vmess://")
+	_, raw, _ := strings.Cut(line, "://")
 	decoded, err := decodeBase64(raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid vmess link encoding: %w", err)

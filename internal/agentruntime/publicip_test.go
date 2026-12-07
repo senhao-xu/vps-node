@@ -134,10 +134,33 @@ func TestNormalizePublicIP(t *testing.T) {
 		"not an ip":          {"not-an-ip", false, ""},
 		"empty":              {"", false, ""},
 		"trailing junk":      {"2001:db8::1 extra", true, ""},
+		"v4 mapped loopback": {"::ffff:127.0.0.1", true, ""},
+		"v4 mapped private":  {"::ffff:10.0.0.1", true, ""},
+		"cgnat v4":           {"100.64.0.1", false, ""},
 	}
 	for name, tc := range cases {
 		if got := normalizePublicIP(tc.raw, tc.wantV6); got != tc.want {
 			t.Fatalf("%s: normalizePublicIP(%q,%v)=%q want %q", name, tc.raw, tc.wantV6, got, tc.want)
 		}
+	}
+}
+
+func TestPublicIPProviderNegativeCachesFailures(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	p := NewPublicIPProvider("", "", "", srv.URL)
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		if got := p.Get6(ctx); got != "" {
+			t.Fatalf("Get6()=%q want empty", got)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected single failed attempt within negative cache TTL, got %d", hits.Load())
 	}
 }

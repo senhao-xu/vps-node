@@ -15,13 +15,17 @@ const (
 	defaultPublicIPURL    = "https://api.ipify.org"
 	defaultPublicIPv6URL  = "https://api6.ipify.org"
 	publicIPCacheTTL      = 30 * time.Minute
+	publicIPFailTTL       = 5 * time.Minute
 	publicIPFetchTimeout  = 5 * time.Second
 	publicIPResponseLimit = 64
 )
 
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
 type ipFamilyCache struct {
 	value     string
 	fetchedAt time.Time
+	failedAt  time.Time
 }
 
 type PublicIPProvider struct {
@@ -70,6 +74,11 @@ func (p *PublicIPProvider) get(ctx context.Context, static, url string, cache *i
 		p.mu.Unlock()
 		return ip
 	}
+	if !cache.failedAt.IsZero() && time.Since(cache.failedAt) < publicIPFailTTL {
+		ip := cache.value
+		p.mu.Unlock()
+		return ip
+	}
 	p.mu.Unlock()
 
 	ip := p.fetch(ctx, url, wantV6)
@@ -77,6 +86,9 @@ func (p *PublicIPProvider) get(ctx context.Context, static, url string, cache *i
 	if ip != "" {
 		cache.value = ip
 		cache.fetchedAt = time.Now()
+		cache.failedAt = time.Time{}
+	} else {
+		cache.failedAt = time.Now()
 	}
 	stale := cache.value
 	p.mu.Unlock()
@@ -111,10 +123,13 @@ func normalizePublicIP(raw string, wantV6 bool) string {
 	if err != nil {
 		return ""
 	}
+	if addr.Is4In6() {
+		return ""
+	}
 	if wantV6 != addr.Is6() {
 		return ""
 	}
-	if addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() || addr.IsMulticast() {
+	if addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() || addr.IsMulticast() || cgnatPrefix.Contains(addr) {
 		return ""
 	}
 	if ip := net.ParseIP(addr.String()); ip == nil {

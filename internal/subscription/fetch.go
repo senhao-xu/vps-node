@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -81,7 +82,7 @@ func FetchSubscription(ctx context.Context, rawURL, userAgent string, insecureSk
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetch subscription: %w", err)
+		return "", fmt.Errorf("fetch subscription: %w", sanitizeFetchError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -170,4 +171,16 @@ func SplitLinkLines(content string) []string {
 		}
 	}
 	return lines
+}
+
+func sanitizeFetchError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	redacted := ""
+	if parsed, parseErr := url.Parse(ue.URL); parseErr == nil && parsed.Host != "" {
+		redacted = parsed.Scheme + "://" + parsed.Host
+	}
+	return &url.Error{Op: ue.Op, URL: redacted, Err: ue.Err}
 }

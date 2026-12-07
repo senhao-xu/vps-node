@@ -23,9 +23,15 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errInvalid("username and password are required"))
 		return
 	}
+	if len(req.Username) > 128 {
+		writeErr(w, errInvalid("username is too long"))
+		return
+	}
 
-	key := clientIP(r) + "|" + req.Username
-	if h.limiter.Blocked(key, time.Now()) {
+	ip := clientIP(r)
+	key := ip + "|" + req.Username
+	now := time.Now()
+	if h.limiter.Blocked(key, now) || (h.ipLimiter != nil && h.ipLimiter.Blocked(ip, now)) {
 		writeErr(w, &apiError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "too many login attempts, try again later"})
 		return
 	}
@@ -33,7 +39,10 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	admin, err := h.repo.GetAdminByUsername(r.Context(), req.Username)
 	if errors.Is(err, repo.ErrNotFound) {
 		adminauth.CheckDummyPassword(req.Password)
-		h.limiter.Fail(key, time.Now())
+		h.limiter.Fail(key, now)
+		if h.ipLimiter != nil {
+			h.ipLimiter.Fail(ip, now)
+		}
 		writeErr(w, errUnauthorized("invalid username or password"))
 		return
 	}
@@ -42,12 +51,18 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !adminauth.CheckPassword(admin.PasswordHash, req.Password) {
-		h.limiter.Fail(key, time.Now())
+		h.limiter.Fail(key, now)
+		if h.ipLimiter != nil {
+			h.ipLimiter.Fail(ip, now)
+		}
 		writeErr(w, errUnauthorized("invalid username or password"))
 		return
 	}
 
 	h.limiter.Reset(key)
+	if h.ipLimiter != nil {
+		h.ipLimiter.Reset(ip)
+	}
 	token, err := h.sessions.Create(r.Context(), admin.ID)
 	if err != nil {
 		writeErr(w, err)

@@ -84,12 +84,12 @@ type UserNodeTrafficSum struct {
 func (r *Repo) SumTrafficByUserNode(ctx context.Context, f TrafficFilter) ([]UserNodeTrafficSum, error) {
 	whereSQL, args := trafficWherePrefixed(f, "tr")
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT tr.user_id, tr.node_id, n.name, n.server_id, s.name,
+		`SELECT tr.user_id, tr.node_id, COALESCE(n.name, ''), tr.server_id, COALESCE(s.name, ''),
 		        COALESCE(SUM(tr.u), 0), COALESCE(SUM(tr.d), 0)
 		 FROM traffic_records tr
-		 JOIN nodes n ON n.id = tr.node_id
-		 JOIN servers s ON s.id = n.server_id
-		 WHERE `+whereSQL+` GROUP BY tr.user_id, tr.node_id ORDER BY tr.user_id, tr.node_id`, args...)
+		 LEFT JOIN nodes n ON n.id = tr.node_id
+		 LEFT JOIN servers s ON s.id = tr.server_id
+		 WHERE `+whereSQL+` GROUP BY tr.user_id, tr.node_id, tr.server_id ORDER BY tr.user_id, tr.node_id`, args...)
 	if err != nil {
 		return nil, mapErr(err)
 	}

@@ -83,3 +83,52 @@ func TestListEligibleUsersByServer(t *testing.T) {
 		t.Fatalf("expected 3 eligible users, got %d", len(eligible))
 	}
 }
+
+func TestListEligibleUsersRespectsStartedAtAndReconcilesRevision(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	serverID := mustCreateServer(t, r, "s1")
+	nodeID := mustCreateNode(t, r, serverID, "n1", 443)
+
+	base := time.Now().UTC().Truncate(time.Second)
+	futureStart := base.Add(2 * time.Minute)
+	uid, err := r.CreateUser(ctx, repo.NewUser{
+		UUID: "u-future-start", Username: "future-start", TokenHash: "hash-future-start",
+		Status: repo.UserStatusActive, StartedAt: &futureStart,
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if err := r.AuthorizeUserNode(ctx, uid, nodeID); err != nil {
+		t.Fatalf("authorize: %v", err)
+	}
+
+	eligible, err := r.ListEligibleUsersByServer(ctx, serverID, base)
+	if err != nil {
+		t.Fatalf("list eligible before start: %v", err)
+	}
+	if len(eligible) != 0 {
+		t.Fatalf("user with future started_at must not be eligible yet, got %d", len(eligible))
+	}
+
+	revBefore, err := r.ReconcileServerExpiry(ctx, serverID, base)
+	if err != nil {
+		t.Fatalf("reconcile before start: %v", err)
+	}
+	revAfter, err := r.ReconcileServerExpiry(ctx, serverID, futureStart.Add(time.Second))
+	if err != nil {
+		t.Fatalf("reconcile after start: %v", err)
+	}
+	if revAfter <= revBefore {
+		t.Fatalf("expected revision bump when started_at arrives, before=%d after=%d", revBefore, revAfter)
+	}
+
+	eligible, err = r.ListEligibleUsersByServer(ctx, serverID, futureStart.Add(time.Second))
+	if err != nil {
+		t.Fatalf("list eligible after start: %v", err)
+	}
+	if len(eligible) != 1 || eligible[0].ID != uid {
+		t.Fatalf("expected user to become eligible at started_at, got %+v", eligible)
+	}
+}

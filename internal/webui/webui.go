@@ -61,12 +61,15 @@ func wrapFS(sub fs.FS, index []byte, api http.Handler) http.Handler {
 		name := strings.TrimPrefix(p, "/")
 		if name != "" && name != "index.html" {
 			if f, err := sub.Open(name); err == nil {
+				info, statErr := f.Stat()
 				_ = f.Close()
-				if strings.HasPrefix(p, "/assets/") {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				if statErr == nil && !info.IsDir() {
+					if strings.HasPrefix(p, "/assets/") {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					}
+					fileServer.ServeHTTP(w, r)
+					return
 				}
-				fileServer.ServeHTTP(w, r)
-				return
 			}
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -77,10 +80,12 @@ func wrapFS(sub fs.FS, index []byte, api http.Handler) http.Handler {
 		// fallback only applies when the API reports the route as not found.
 		rec := &spaFallback{ResponseWriter: w}
 		api.ServeHTTP(rec, r)
-		if rec.status == http.StatusNotFound {
+		if rec.fallback {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-cache")
-			_, _ = w.Write(index)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(index)
+			}
 		}
 	})
 }

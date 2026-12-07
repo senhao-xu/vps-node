@@ -186,9 +186,10 @@ func (r *Repo) ListEligibleUsersByServer(ctx context.Context, serverID int64, no
 		 JOIN nodes n ON n.id = un.node_id
 		 WHERE n.server_id = ?
 		   AND u.status = 'active'
+		   AND (u.started_at IS NULL OR u.started_at <= ?)
 		   AND (u.expires_at IS NULL OR u.expires_at > ?)
 		   AND (u.transfer_enable = 0 OR (u.u + u.d) < u.transfer_enable)
-		 GROUP BY u.id ORDER BY u.id`, serverID, now.Unix())
+		 GROUP BY u.id ORDER BY u.id`, serverID, now.Unix(), now.Unix())
 	if err != nil {
 		return nil, mapErr(err)
 	}
