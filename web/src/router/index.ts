@@ -62,6 +62,12 @@ export const router = createRouter({
       meta: { title: '服务器详情', parentTitle: '服务器', parentPath: '/servers' },
     },
     {
+      path: '/servers/:id/detections',
+      name: 'server-detections',
+      component: () => import('@/pages/ServerDetectionsPage.vue'),
+      meta: { title: '线路检测', parentTitle: '服务器', parentPath: '/servers' },
+    },
+    {
       path: '/visits',
       name: 'visits',
       component: () => import('@/pages/VisitsPage.vue'),

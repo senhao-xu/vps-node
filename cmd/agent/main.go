@@ -66,6 +66,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	detections := agentruntime.NewDetectorRegistry()
+	detections.Register(agentruntime.NewIPDetector())
+
 	logger.Info("agent starting",
 		"panel_url", cfg.PanelURL,
 		"heartbeat_interval", cfg.HeartbeatInterval.String(),
@@ -77,13 +80,14 @@ func run() error {
 		})
 
 	loop := agentruntime.NewLoop(agentruntime.LoopOptions{
-		Config:   cfg,
-		Client:   client,
-		Kernel:   kernel,
-		Metrics:  agentruntime.NewMetricsCollector(),
-		Logger:   logger,
-		Version:  agentVersion,
-		PublicIP: agentruntime.NewPublicIPProvider(cfg.PublicIP, cfg.PublicIPv6, cfg.PublicIPURL, cfg.PublicIPv6URL),
+		Config:     cfg,
+		Client:     client,
+		Kernel:     kernel,
+		Metrics:    agentruntime.NewMetricsCollector(),
+		Logger:     logger,
+		Version:    agentVersion,
+		PublicIP:   agentruntime.NewPublicIPProvider(cfg.PublicIP, cfg.PublicIPv6, cfg.PublicIPURL, cfg.PublicIPv6URL),
+		Detections: detections,
 	})
 	return loop.Run(ctx)
 }

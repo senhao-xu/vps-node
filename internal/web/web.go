@@ -131,6 +131,8 @@ func (h *Handler) registerAgentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/agent/traffic", h.requireAgent(h.handleAgentTraffic))
 	mux.HandleFunc("POST /api/agent/devices", h.requireAgent(h.handleAgentDevices))
 	mux.HandleFunc("POST /api/agent/visits", h.requireAgent(h.handleAgentVisits))
+	mux.HandleFunc("GET /api/agent/detections/pending", h.requireAgent(h.handleAgentDetectionsPending))
+	mux.HandleFunc("POST /api/agent/detection-results", h.requireAgent(h.handleAgentDetectionResults))
 }
 
 func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
@@ -164,6 +166,8 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/servers/{id}/agent-key", h.requireAdmin(h.handleServerAgentKeyGet))
 	mux.HandleFunc("POST /api/servers/{id}/agent-key", h.requireAdmin(h.handleServerAgentKeyGenerate))
 	mux.HandleFunc("GET /api/servers/{id}/visits", h.requireAdmin(h.handleServerVisits))
+	mux.HandleFunc("GET /api/servers/{id}/detections", h.requireAdmin(h.handleServerDetections))
+	mux.HandleFunc("POST /api/servers/{id}/detections/{type}/run", h.requireAdmin(h.handleServerDetectionRun))
 
 	mux.HandleFunc("GET /api/visits", h.requireAdmin(h.handleVisitList))
 	mux.HandleFunc("GET /api/visits/top", h.requireAdmin(h.handleVisitTop))

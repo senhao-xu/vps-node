@@ -90,6 +90,7 @@ type HeartbeatResponse struct {
 	TrafficSeq               int64 `json:"traffic_seq"`
 	DeviceSeq                int64 `json:"device_seq"`
 	VisitSeq                 int64 `json:"visit_seq"`
+	DetectionEpoch           int64 `json:"detection_epoch"`
 }
 
 type UserNode struct {
@@ -181,6 +182,46 @@ type VisitAck struct {
 	Records  int64 `json:"records"`
 }
 
+type DetectionRunOffer struct {
+	ID     int64           `json:"id"`
+	Type   string          `json:"type"`
+	Params json.RawMessage `json:"params,omitempty"`
+}
+
+type DetectionPendingResponse struct {
+	Epoch int64               `json:"epoch"`
+	Runs  []DetectionRunOffer `json:"runs"`
+}
+
+type IPResultItem struct {
+	Source    string  `json:"source"`
+	IPVersion string  `json:"ip_version"`
+	IP        string  `json:"ip"`
+	ASN       string  `json:"asn"`
+	ASOrg     string  `json:"as_org"`
+	Country   string  `json:"country"`
+	City      string  `json:"city"`
+	IPType    string  `json:"ip_type"`
+	Native    string  `json:"native"`
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
+type DetectionResultRequest struct {
+	RunID      int64          `json:"run_id"`
+	Type       string         `json:"type"`
+	OK         bool           `json:"ok"`
+	Error      string         `json:"error,omitempty"`
+	StartedAt  time.Time      `json:"started_at"`
+	FinishedAt time.Time      `json:"finished_at"`
+	Results    []IPResultItem `json:"results,omitempty"`
+}
+
+type DetectionResultAck struct {
+	Accepted bool   `json:"accepted"`
+	RunState string `json:"run_state"`
+}
+
 func (c *Client) Heartbeat(ctx context.Context, req HeartbeatRequest) (*HeartbeatResponse, error) {
 	var out HeartbeatResponse
 	if err := c.do(ctx, http.MethodPost, "/api/agent/heartbeat", nil, req, &out); err != nil {
@@ -220,6 +261,22 @@ func (c *Client) Devices(ctx context.Context, batch DeviceBatch) (*DeviceAck, er
 func (c *Client) Visits(ctx context.Context, batch VisitBatch) (*VisitAck, error) {
 	var out VisitAck
 	if err := c.do(ctx, http.MethodPost, "/api/agent/visits", nil, batch, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) DetectionPending(ctx context.Context) (*DetectionPendingResponse, error) {
+	var out DetectionPendingResponse
+	if err := c.do(ctx, http.MethodGet, "/api/agent/detections/pending", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) DetectionResults(ctx context.Context, req DetectionResultRequest) (*DetectionResultAck, error) {
+	var out DetectionResultAck
+	if err := c.do(ctx, http.MethodPost, "/api/agent/detection-results", nil, req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

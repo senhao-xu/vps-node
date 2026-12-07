@@ -38,18 +38,22 @@ type Loop struct {
 	version  string
 	publicIP *PublicIPProvider
 
-	mu                sync.Mutex
-	lastSeen          map[kernelsingbox.Pair]kernelsingbox.Traffic
-	pending           map[kernelsingbox.Pair]kernelsingbox.Traffic
-	inflight          []agentclient.TrafficBatch
-	inflightIdx       int
-	deviceInflight    []agentclient.DeviceBatch
-	deviceInflightIdx int
-	visitInflight     []agentclient.VisitBatch
-	visitInflightIdx  int
-	pendingVisits     []kernelsingbox.Visit
-	lastApplyError    string
-	forceApply        bool
+	detections *DetectorRegistry
+
+	mu                 sync.Mutex
+	lastSeen           map[kernelsingbox.Pair]kernelsingbox.Traffic
+	pending            map[kernelsingbox.Pair]kernelsingbox.Traffic
+	inflight           []agentclient.TrafficBatch
+	inflightIdx        int
+	deviceInflight     []agentclient.DeviceBatch
+	deviceInflightIdx  int
+	visitInflight      []agentclient.VisitBatch
+	visitInflightIdx   int
+	pendingVisits      []kernelsingbox.Visit
+	lastApplyError     string
+	forceApply         bool
+	seenDetectionEpoch int64
+	nudgeDetect        func()
 }
 
 type MetricsSource interface {
@@ -57,14 +61,15 @@ type MetricsSource interface {
 }
 
 type LoopOptions struct {
-	Config   *config.Agent
-	Client   *agentclient.Client
-	State    *agentstate.State
-	Kernel   Kernel
-	Metrics  MetricsSource
-	Logger   *slog.Logger
-	Version  string
-	PublicIP *PublicIPProvider
+	Config     *config.Agent
+	Client     *agentclient.Client
+	State      *agentstate.State
+	Kernel     Kernel
+	Metrics    MetricsSource
+	Logger     *slog.Logger
+	Version    string
+	PublicIP   *PublicIPProvider
+	Detections *DetectorRegistry
 }
 
 func NewLoop(o LoopOptions) *Loop {
@@ -86,6 +91,7 @@ func NewLoop(o LoopOptions) *Loop {
 		logger:     o.Logger,
 		version:    o.Version,
 		publicIP:   o.PublicIP,
+		detections: o.Detections,
 		lastSeen:   map[kernelsingbox.Pair]kernelsingbox.Traffic{},
 		pending:    map[kernelsingbox.Pair]kernelsingbox.Traffic{},
 		forceApply: true,
@@ -101,6 +107,8 @@ func (l *Loop) Run(ctx context.Context) error {
 		return err
 	}
 	l.logger.Info("agent identity ready", "server_id", l.state.ServerID)
+
+	l.startDetectionWorker(ctx)
 
 	syncNow := make(chan struct{}, 1)
 	nudge := func() {
@@ -207,6 +215,7 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		return 0, fmt.Errorf("heartbeat reports server_id %d but config expects %d; refusing to bind", resp.ServerID, l.cfg.ServerID)
 	}
 	l.reconcileSeq(resp)
+	l.observeDetectionEpoch(resp.DetectionEpoch)
 	if resp.ServerRevision > l.state.AppliedRevision {
 		nudge()
 	}

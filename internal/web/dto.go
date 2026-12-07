@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"vps-node/internal/repo"
@@ -16,6 +17,14 @@ func rfc3339Ptr(t *time.Time) *string {
 		return nil
 	}
 	s := rfc3339(*t)
+	return &s
+}
+
+func rfc3339UnixPtr(t time.Time) *string {
+	if t.IsZero() || t.Unix() == 0 {
+		return nil
+	}
+	s := rfc3339(t)
 	return &s
 }
 
@@ -381,4 +390,69 @@ type settingsDTO struct {
 	SubscribePath               string `json:"subscribe_path"`
 	SubscribeName               string `json:"subscribe_name"`
 	ClashMetaTemplate           string `json:"clash_meta_template"`
+}
+
+type detectionRunDTO struct {
+	ID          int64           `json:"id"`
+	Type        string          `json:"type"`
+	State       string          `json:"state"`
+	Error       string          `json:"error"`
+	Params      json.RawMessage `json:"params,omitempty"`
+	RequestedAt *string         `json:"requested_at"`
+	StartedAt   *string         `json:"started_at"`
+	FinishedAt  *string         `json:"finished_at"`
+}
+
+func toDetectionRunDTO(run repo.DetectionRun) detectionRunDTO {
+	dto := detectionRunDTO{
+		ID:          run.ID,
+		Type:        run.Type,
+		State:       run.State,
+		Error:       run.Error,
+		RequestedAt: rfc3339Ptr(&run.RequestedAt),
+		StartedAt:   rfc3339UnixPtr(run.StartedAt),
+		FinishedAt:  rfc3339UnixPtr(run.FinishedAt),
+	}
+	if raw := strings.TrimSpace(run.ParamsJSON); raw != "" {
+		dto.Params = json.RawMessage(raw)
+	}
+	return dto
+}
+
+type ipDetectionDTO struct {
+	Source     string  `json:"source"`
+	IP         string  `json:"ip"`
+	ASN        string  `json:"asn"`
+	ASOrg      string  `json:"as_org"`
+	Country    string  `json:"country"`
+	City       string  `json:"city"`
+	IPType     string  `json:"ip_type"`
+	Native     string  `json:"native"`
+	Latitude   float64 `json:"latitude"`
+	Longitude  float64 `json:"longitude"`
+	DetectedAt string  `json:"detected_at"`
+}
+
+func toIPDetectionDTO(res repo.IPDetectionResult) ipDetectionDTO {
+	return ipDetectionDTO{
+		Source:     res.Source,
+		IP:         res.IP,
+		ASN:        res.ASN,
+		ASOrg:      res.ASOrg,
+		Country:    res.Country,
+		City:       res.City,
+		IPType:     res.IPType,
+		Native:     res.Native,
+		Latitude:   res.Latitude,
+		Longitude:  res.Longitude,
+		DetectedAt: rfc3339(res.DetectedAt),
+	}
+}
+
+type detectionsDTO struct {
+	Epoch     int64             `json:"epoch"`
+	Runs      []detectionRunDTO `json:"runs"`
+	IP        []ipDetectionDTO  `json:"ip"`
+	Unlock    []any             `json:"unlock"`
+	BackRoute []any             `json:"back_route"`
 }

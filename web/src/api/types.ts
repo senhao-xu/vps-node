@@ -494,3 +494,45 @@ export type UserCustomNodes = {
   /** Entry whitelists; only sources with a non-empty whitelist are listed. */
   custom_node_entries: CustomNodeEntrySelection[]
 }
+
+export type DetectionType = 'ip' | 'unlock' | 'back_route'
+
+export type DetectionRunState = 'pending' | 'running' | 'completed' | 'failed'
+
+export type DetectionRun = {
+  id: number
+  type: DetectionType
+  state: DetectionRunState
+  error: string
+  params?: { source?: string }
+  requested_at: string | null
+  started_at: string | null
+  finished_at: string | null
+}
+
+export type IPDetectionResult = {
+  source: string
+  ip: string
+  asn: string
+  as_org: string
+  country: string
+  city: string
+  ip_type: string
+  native: string
+  latitude: number
+  longitude: number
+  detected_at: string
+}
+
+export type DetectionsOverview = {
+  epoch: number
+  runs: DetectionRun[]
+  ip: IPDetectionResult[]
+  /** Reserved for future detection types; always empty today. */
+  unlock: unknown[]
+  back_route: unknown[]
+}
+
+export type RunDetectionInput = {
+  params?: { source?: string }
+}

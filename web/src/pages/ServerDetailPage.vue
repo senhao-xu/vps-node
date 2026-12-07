@@ -12,6 +12,7 @@ import {
   MemoryStick,
   Pencil,
   Power,
+  Radar,
   Radio,
   RefreshCw,
   Server as ServerIcon,
@@ -382,6 +383,13 @@ onMounted(() => {
       </template>
       <template #actions>
         <template v-if="server">
+          <RouterLink
+            class="btn secondary"
+            :to="`/servers/${server.id}/detections`"
+          >
+            <Radar :size="15" />
+            检测
+          </RouterLink>
           <button
             type="button"
             class="btn secondary"

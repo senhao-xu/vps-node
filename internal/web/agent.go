@@ -128,6 +128,11 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	detectionEpoch, err := h.repo.GetDetectionEpoch(r.Context(), serverID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":                         true,
 		"server_id":                  serverID,
@@ -136,6 +141,7 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"traffic_seq":                trafficSeq,
 		"device_seq":                 deviceSeq,
 		"visit_seq":                  visitSeq,
+		"detection_epoch":            detectionEpoch,
 	})
 }
 

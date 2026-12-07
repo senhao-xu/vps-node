@@ -379,6 +379,34 @@ func TestAgentHeartbeatUpdatesServerMetrics(t *testing.T) {
 	}
 }
 
+func TestAgentHeartbeatCarriesDetectionEpoch(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	serverID := e.seedServer(t, "s1")
+	token := e.agentKey(t, cookie, serverID)
+
+	resp, body := e.doAgent(t, "POST", "/api/agent/heartbeat", validHB(), token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", resp.StatusCode, body)
+	}
+	if got := jsonMap(t, body)["detection_epoch"].(float64); got != 0 {
+		t.Fatalf("initial detection_epoch must be 0, got %s", body)
+	}
+
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/servers/%d/detections/ip/run", serverID), map[string]any{}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create run: %d %s", resp.StatusCode, body)
+	}
+
+	resp, body = e.doAgent(t, "POST", "/api/agent/heartbeat", validHB(), token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("heartbeat after run: %d %s", resp.StatusCode, body)
+	}
+	if got := jsonMap(t, body)["detection_epoch"].(float64); got != 1 {
+		t.Fatalf("detection_epoch must be 1 after run creation, got %s", body)
+	}
+}
+
 func TestAgentConfigCurrentAndPayload(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)

@@ -325,6 +325,41 @@ Returns the long-lived Agent Key of the server. Response `200`: `{ "agent_key": 
 
 Generates or resets the server's Agent Key. Response `200`: `{ "agent_key": "<plaintext>" }`. The previous key is invalid immediately, so the node's agent config must be updated after a reset. No server revision is bumped (identity is not runtime config).
 
+### POST /api/servers/:id/detections/:type/run
+
+Queues a detection run for the server's agent. `type` is `ip`; the `unlock` and `back_route` types are reserved and currently return `422 validation` (`unsupported detection type`).
+
+```json
+{ "params": { "source": "ip.net.coffee" } }
+```
+
+`params` is optional. For `ip` runs `params.source` must be one of `ip.net.coffee` (the default when omitted), `ip-api.com`, `ippure.com`, or `ip2location.io`; any other value → `422 validation`, unknown keys are ignored.
+
+Response `201`: `{ "id": 42, "type": "ip", "state": "pending", "error": "", "params": { "source": "ip.net.coffee" }, "requested_at": "...", "started_at": null, "finished_at": null }`. Creating a run bumps the server's `detection_epoch` so the agent picks the run up within one heartbeat cycle; it never bumps `server_revision` (detections are not runtime config). Disabled servers may still run detections (detection is read-only probing). Errors: `404 not_found` when the server does not exist; `409 conflict` when the same type already has an unfinished (`pending`/`running`) run.
+
+### GET /api/servers/:id/detections
+
+Detection overview for one server: the recent runs plus the latest stored snapshots per type. Response `200`:
+
+```json
+{
+  "epoch": 7,
+  "runs": [
+    { "id": 42, "type": "ip", "state": "completed", "error": "", "params": { "source": "ip.net.coffee" }, "requested_at": "...", "started_at": "...", "finished_at": "..." }
+  ],
+  "ip": [
+    { "source": "ip.net.coffee", "ip": "203.0.113.7", "asn": "AS4837", "as_org": "CHINA UNICOM Backbone", "country": "CN", "city": "Shanghai", "ip_type": "isp", "native": "native", "latitude": 31.22, "longitude": 121.45, "detected_at": "..." }
+  ],
+  "unlock": [],
+  "back_route": []
+}
+```
+
+- `runs` holds the 10 most recent runs, newest first; `state` is `pending` | `running` | `completed` | `failed`.
+- `ip` holds one snapshot per data source (ordered by source name); `ip_version` is always `v4` today and omitted from the snapshot shape.
+- `unlock` and `back_route` are reserved for future detection types and are always empty arrays today.
+- `404 not_found` when the server does not exist. Requires an admin session.
+
 ## Nodes
 
 ### GET /api/nodes
@@ -700,10 +735,12 @@ Production traffic must use HTTPS with certificate verification.
 Response `200`:
 
 ```json
-{ "ok": true, "server_id": 1, "server_revision": 1024, "heartbeat_interval_seconds": 30, "traffic_seq": 12, "device_seq": 4, "visit_seq": 30 }
+{ "ok": true, "server_id": 1, "server_revision": 1024, "heartbeat_interval_seconds": 30, "traffic_seq": 12, "device_seq": 4, "visit_seq": 30, "detection_epoch": 7 }
 ```
 
 `server_id` is the credential-derived server id: the agent asserts it equals its configured `server_id` and refuses to bind on mismatch. `traffic_seq` / `device_seq` / `visit_seq` are the panel's `MAX(seq)` per batch stream for this agent; the agent adopts `max(local, resume)` so a restarted (memory-only) agent resumes above every sequence already recorded and idempotency is preserved.
+
+`detection_epoch` is the per-server detection request counter (bumped whenever a detection run is queued for this server). It is an optional extension field: agents without detection capability ignore it (a missing value means `0`), and older panels simply omit it. When the reported epoch exceeds the agent's applied detection epoch, the agent pulls `GET /api/agent/detections/pending` within one heartbeat cycle.
 
 Panel stores `last_seen_at`, metrics and version, and marks the server online. A server is `offline` when `now - last_seen_at > server_offline_after_seconds` (configurable, default 60s).
 
@@ -829,6 +866,52 @@ Response `200`:
 ```
 
 A duplicate `batch_seq` returns the previously accepted count without re-storing; `visit_records`, the `visit_daily_domains` daily aggregate, and the `visit_batches` marker are written in one transaction.
+
+## GET /api/agent/detections/pending
+
+Returns the detection runs of the agent's own server that still need execution (state `pending` or `running`).
+
+Response `200`:
+
+```json
+{ "epoch": 7, "runs": [ { "id": 42, "type": "ip", "params": { "source": "ip.net.coffee" } } ] }
+```
+
+`epoch` is the server's current `detection_epoch`; `params` mirrors the run's parameter object (absent/`{}` when the run was queued without parameters). The agent does not acknowledge receipt — reporting results implicitly consumes a run, and the agent records `epoch` as its applied detection epoch after fetching. A run whose `type` is unknown to the agent is reported back as a failed run (`ok: false`) instead of being retried forever.
+
+## POST /api/agent/detection-results
+
+Reports the outcome of one detection run. Body:
+
+```json
+{
+  "run_id": 42,
+  "type": "ip",
+  "ok": true,
+  "error": "",
+  "started_at": "2026-12-07T10:00:00Z",
+  "finished_at": "2026-12-07T10:00:05Z",
+  "results": [
+    { "source": "ip.net.coffee", "ip_version": "v4", "ip": "203.0.113.7", "asn": "AS4837", "as_org": "CHINA UNICOM Backbone", "country": "CN", "city": "Shanghai", "ip_type": "isp", "native": "native", "latitude": 31.22, "longitude": 121.45 }
+  ]
+}
+```
+
+Rules:
+
+- `run_id` must reference a detection run of the agent's own server → otherwise `404 not_found`.
+- `type` must be a known detection type (`ip` today; `unlock`/`back_route` are reserved) → otherwise `422 validation`.
+- `started_at`/`finished_at` must be RFC3339 within an acceptance window (±24h) → otherwise `422 validation`.
+- `results` carries at most 64 snapshot items → beyond that `413 payload_too_large` (the 1 MB body cap applies as everywhere else). Each `ip` result item carries `source`, `ip_version` (`v4`), `ip`, `asn`, `as_org`, `country` (uppercase code), `city`, `ip_type` (`isp` | `hosting` | `mobile` | `proxy` | empty), `native` (`native` | `broadcast` | empty), `latitude`, `longitude`.
+- A run already in a terminal state (`completed`/`failed`) is a no-op: the panel answers `200 { "accepted": false, "run_state": "<terminal state>" }` and changes nothing.
+- A failed report (`ok: false`) transitions the run to `failed` with `error` set and stores no snapshots.
+- Snapshots and the run state transition are written in one transaction. Detection reporting never touches `last_seen_at`, server status or `server_revisions` (heartbeat stays the only liveness source).
+
+Response `200`:
+
+```json
+{ "accepted": true, "run_state": "completed" }
+```
 
 ---
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -177,5 +178,116 @@ func TestNewRejectsInvalidBaseURL(t *testing.T) {
 	}
 	if _, err := New("not a url://x y"); err == nil {
 		t.Fatal("expected error for invalid base URL")
+	}
+}
+
+func TestDetectionPendingAndResults(t *testing.T) {
+	var mu sync.Mutex
+	var pendingAuth, resultsAuth string
+	var pendingMethod, resultsMethod string
+	var gotReq DetectionResultRequest
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/agent/detections/pending":
+			mu.Lock()
+			pendingAuth = r.Header.Get("Authorization")
+			pendingMethod = r.Method
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(DetectionPendingResponse{
+				Epoch: 7,
+				Runs: []DetectionRunOffer{
+					{ID: 42, Type: "ip", Params: json.RawMessage(`{"source":"ip.net.coffee"}`)},
+					{ID: 43, Type: "ip"},
+				},
+			})
+		case "/api/agent/detection-results":
+			mu.Lock()
+			resultsAuth = r.Header.Get("Authorization")
+			resultsMethod = r.Method
+			_ = json.NewDecoder(r.Body).Decode(&gotReq)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(DetectionResultAck{Accepted: true, RunState: "completed"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	c, err := New(ts.URL)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	fastDelays(c)
+	c.SetKey("agent-key")
+
+	pending, err := c.DetectionPending(context.Background())
+	if err != nil {
+		t.Fatalf("pending: %v", err)
+	}
+	if pending.Epoch != 7 || len(pending.Runs) != 2 {
+		t.Fatalf("unexpected pending response %+v", pending)
+	}
+	if pending.Runs[0].ID != 42 || pending.Runs[0].Type != "ip" || string(pending.Runs[0].Params) != `{"source":"ip.net.coffee"}` {
+		t.Fatalf("unexpected run offer %+v", pending.Runs[0])
+	}
+	if len(pending.Runs[1].Params) != 0 {
+		t.Fatalf("params must stay absent when omitted, got %s", pending.Runs[1].Params)
+	}
+
+	started := time.Now().UTC().Add(-5 * time.Second)
+	ack, err := c.DetectionResults(context.Background(), DetectionResultRequest{
+		RunID:      42,
+		Type:       "ip",
+		OK:         true,
+		StartedAt:  started,
+		FinishedAt: time.Now().UTC(),
+		Results: []IPResultItem{{
+			Source: "ip.net.coffee", IPVersion: "v4", IP: "203.0.113.7", ASN: "AS4837",
+			Country: "CN", City: "Shanghai", IPType: "isp", Native: "native",
+			Latitude: 31.22, Longitude: 121.45,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("results: %v", err)
+	}
+	if !ack.Accepted || ack.RunState != "completed" {
+		t.Fatalf("unexpected ack %+v", ack)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if pendingMethod != http.MethodGet || resultsMethod != http.MethodPost {
+		t.Fatalf("unexpected methods %s/%s", pendingMethod, resultsMethod)
+	}
+	if pendingAuth != "Bearer agent-key" || resultsAuth != "Bearer agent-key" {
+		t.Fatalf("detection endpoints must send the agent bearer key, got %q %q", pendingAuth, resultsAuth)
+	}
+	if gotReq.RunID != 42 || gotReq.Type != "ip" || !gotReq.OK || len(gotReq.Results) != 1 {
+		t.Fatalf("unexpected result request %+v", gotReq)
+	}
+	if gotReq.Results[0].Native != "native" || gotReq.Results[0].Longitude != 121.45 {
+		t.Fatalf("result item round-trip lost fields: %+v", gotReq.Results[0])
+	}
+	if _, err := time.Parse(time.RFC3339, started.Format(time.RFC3339)); err != nil {
+		t.Fatalf("timestamps must serialize as RFC3339: %v", err)
+	}
+}
+
+func TestHeartbeatDecodesDetectionEpoch(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"server_id":1,"server_revision":2,"heartbeat_interval_seconds":30,"traffic_seq":0,"device_seq":0,"visit_seq":0,"detection_epoch":9}`))
+	}))
+	defer ts.Close()
+
+	c, _ := New(ts.URL)
+	fastDelays(c)
+	resp, err := c.Heartbeat(context.Background(), HeartbeatRequest{Version: "0.1.0", CPUPercent: 1, MemoryPercent: 2, DiskPercent: 3, UptimeSeconds: 4})
+	if err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	if resp.DetectionEpoch != 9 {
+		t.Fatalf("detection_epoch = %d, want 9", resp.DetectionEpoch)
 	}
 }
