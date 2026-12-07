@@ -465,10 +465,28 @@ func toUnlockDetectionDTO(res repo.UnlockResult) unlockDetectionDTO {
 	}
 }
 
+type backRouteDetectionDTO struct {
+	City       string `json:"city"`
+	Telecom    string `json:"telecom"`
+	Unicom     string `json:"unicom"`
+	Mobile     string `json:"mobile"`
+	DetectedAt string `json:"detected_at"`
+}
+
+func toBackRouteDetectionDTO(res repo.BackRouteResult) backRouteDetectionDTO {
+	return backRouteDetectionDTO{
+		City:       res.City,
+		Telecom:    res.Telecom,
+		Unicom:     res.Unicom,
+		Mobile:     res.Mobile,
+		DetectedAt: rfc3339(res.DetectedAt),
+	}
+}
+
 type detectionsDTO struct {
-	Epoch     int64                `json:"epoch"`
-	Runs      []detectionRunDTO    `json:"runs"`
-	IP        []ipDetectionDTO     `json:"ip"`
-	Unlock    []unlockDetectionDTO `json:"unlock"`
-	BackRoute []any                `json:"back_route"`
+	Epoch     int64                   `json:"epoch"`
+	Runs      []detectionRunDTO       `json:"runs"`
+	IP        []ipDetectionDTO        `json:"ip"`
+	Unlock    []unlockDetectionDTO    `json:"unlock"`
+	BackRoute []backRouteDetectionDTO `json:"back_route"`
 }

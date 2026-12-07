@@ -16,7 +16,22 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -tags with_quic,with_utls -trimpath -ldflags "-s -w" -o /out/panel-agent ./cmd/agent
 
+# mtr (mtr-tiny + its mtr-packet helper and shared libraries) enables the
+# back-route detection probe; back-route runs degrade to a per-run failure
+# when the binary is absent.
+FROM debian:bookworm-slim AS mtr
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends mtr-tiny \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /out/usr/bin \
+ && cp /usr/bin/mtr /usr/bin/mtr-packet /out/usr/bin/ \
+ && ldd /usr/bin/mtr /usr/bin/mtr-packet \
+      | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i}' \
+      | sort -u \
+      | while read -r lib; do mkdir -p "/out$(dirname "$lib")"; cp "$lib" "/out$lib"; done
+
 FROM scratch
 COPY --from=build /out/panel-agent /usr/local/bin/panel-agent
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=mtr /out/ /
 ENTRYPOINT ["/usr/local/bin/panel-agent"]

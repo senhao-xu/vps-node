@@ -376,6 +376,127 @@ func TestCompleteUnlockDetectionRun(t *testing.T) {
 	}
 }
 
+func TestUpsertBackRouteDetectionResults(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	serverID := mustCreateServer(t, r, "s1")
+	detected := time.Unix(1800000000, 0)
+
+	if err := r.UpsertBackRouteDetectionResults(ctx, serverID, []repo.BackRouteResult{
+		{City: "guangzhou", Telecom: "163", Unicom: "169", Mobile: "CMI"},
+		{City: "shanghai", Telecom: "CN2 GIA", Unicom: "9929", Mobile: "CMIN2"},
+		{City: "beijing", Telecom: "CN2 GT", Unicom: "4837", Mobile: "CMI Basic"},
+	}, detected); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	results, err := r.ListBackRouteDetectionResults(ctx, serverID)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(results) != 3 {
+		t.Fatalf("expected 3 snapshots, got %d", len(results))
+	}
+	for i, want := range []string{"shanghai", "beijing", "guangzhou"} {
+		if results[i].City != want {
+			t.Fatalf("snapshots must follow the fixed city order, index %d = %s, want %s: %+v", i, results[i].City, want, results)
+		}
+	}
+	if results[0].Telecom != "CN2 GIA" || results[0].Unicom != "9929" || results[0].Mobile != "CMIN2" {
+		t.Fatalf("unexpected shanghai snapshot: %+v", results[0])
+	}
+	if results[1].Telecom != "CN2 GT" || results[1].Unicom != "4837" || results[1].Mobile != "CMI Basic" {
+		t.Fatalf("unexpected beijing snapshot: %+v", results[1])
+	}
+	if !results[2].DetectedAt.Equal(detected) {
+		t.Fatalf("detected_at = %v, want %v", results[2].DetectedAt, detected)
+	}
+
+	updated := detected.Add(time.Minute)
+	if err := r.UpsertBackRouteDetectionResults(ctx, serverID, []repo.BackRouteResult{
+		{City: "shanghai", Telecom: "163", Unicom: "169", Mobile: "CMI"},
+	}, updated); err != nil {
+		t.Fatalf("re-upsert: %v", err)
+	}
+	results, _ = r.ListBackRouteDetectionResults(ctx, serverID)
+	if len(results) != 3 {
+		t.Fatalf("upsert must keep one row per city, got %d", len(results))
+	}
+	if results[0].Telecom != "163" || results[0].Unicom != "169" || results[0].Mobile != "CMI" || !results[0].DetectedAt.Equal(updated) {
+		t.Fatalf("snapshot must be replaced on re-detect: %+v", results[0])
+	}
+
+	if results, err := r.ListBackRouteDetectionResults(ctx, mustCreateServer(t, r, "s2")); err != nil || len(results) != 0 {
+		t.Fatalf("snapshots must be scoped per server: %d %v", len(results), err)
+	}
+}
+
+func TestCompleteBackRouteDetectionRun(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	serverID := mustCreateServer(t, r, "s1")
+	now := time.Unix(1800000000, 0)
+	detected := now.Add(time.Minute)
+
+	run, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeBackRoute, "", now)
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+
+	applied, err := r.CompleteBackRouteDetectionRun(ctx, run, []repo.BackRouteResult{
+		{City: "beijing", Telecom: "163", Unicom: "169", Mobile: "CMI"},
+		{City: "shanghai", Telecom: "CN2 GIA", Unicom: "9929", Mobile: "CMIN2"},
+	}, detected, "", now)
+	if err != nil || !applied {
+		t.Fatalf("complete: applied=%v err=%v", applied, err)
+	}
+	done, err := r.GetDetectionRun(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if done.State != repo.DetectionStateCompleted || done.Error != "" || !done.FinishedAt.Equal(detected) {
+		t.Fatalf("unexpected completed run: %+v", done)
+	}
+	if !done.StartedAt.Equal(now) {
+		t.Fatalf("claim must stamp started_at inside the tx: %+v", done)
+	}
+	results, err := r.ListBackRouteDetectionResults(ctx, serverID)
+	if err != nil || len(results) != 2 || results[0].City != "shanghai" || results[1].City != "beijing" {
+		t.Fatalf("snapshots must be stored: %+v %v", results, err)
+	}
+	if !results[0].DetectedAt.Equal(detected) {
+		t.Fatalf("detected_at = %v, want %v", results[0].DetectedAt, detected)
+	}
+
+	late, err := r.CompleteBackRouteDetectionRun(ctx, run, []repo.BackRouteResult{
+		{City: "shanghai", Telecom: "163", Unicom: "169", Mobile: "CMI"},
+	}, detected.Add(time.Hour), "", now)
+	if err != nil || late {
+		t.Fatalf("duplicate report must be a no-op, applied=%v err=%v", late, err)
+	}
+	results, _ = r.ListBackRouteDetectionResults(ctx, serverID)
+	if results[0].Telecom != "CN2 GIA" || !results[0].DetectedAt.Equal(detected) {
+		t.Fatalf("duplicate report must not rewrite snapshots: %+v", results[0])
+	}
+
+	fail, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeBackRoute, "", now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("create failing run: %v", err)
+	}
+	applied, err = r.CompleteBackRouteDetectionRun(ctx, fail, nil, detected, "mtr not found", now.Add(2*time.Minute))
+	if err != nil || !applied {
+		t.Fatalf("complete failed run: applied=%v err=%v", applied, err)
+	}
+	failed, _ := r.GetDetectionRun(ctx, fail.ID)
+	if failed.State != repo.DetectionStateFailed || failed.Error != "mtr not found" {
+		t.Fatalf("unexpected failed run: %+v", failed)
+	}
+	results, _ = r.ListBackRouteDetectionResults(ctx, serverID)
+	if len(results) != 2 {
+		t.Fatalf("failed run must not store snapshots, got %d", len(results))
+	}
+}
+
 func TestDetectionCascadeDelete(t *testing.T) {
 	r := newTestRepo(t)
 	ctx := context.Background()
@@ -399,6 +520,11 @@ func TestDetectionCascadeDelete(t *testing.T) {
 	}, now); err != nil {
 		t.Fatalf("unlock upsert: %v", err)
 	}
+	if err := r.UpsertBackRouteDetectionResults(ctx, serverID, []repo.BackRouteResult{
+		{City: "shanghai", Telecom: "CN2 GIA", Unicom: "9929", Mobile: "CMIN2"},
+	}, now); err != nil {
+		t.Fatalf("back_route upsert: %v", err)
+	}
 	if epoch, err := r.GetDetectionEpoch(ctx, serverID); err != nil || epoch != 1 {
 		t.Fatalf("epoch = %d %v, want 1", epoch, err)
 	}
@@ -414,6 +540,9 @@ func TestDetectionCascadeDelete(t *testing.T) {
 	}
 	if results, err := r.ListUnlockDetectionResults(ctx, serverID); err != nil || len(results) != 0 {
 		t.Fatalf("unlock snapshots must cascade delete, got %d %v", len(results), err)
+	}
+	if results, err := r.ListBackRouteDetectionResults(ctx, serverID); err != nil || len(results) != 0 {
+		t.Fatalf("back_route snapshots must cascade delete, got %d %v", len(results), err)
 	}
 	if epoch, err := r.GetDetectionEpoch(ctx, serverID); err != nil || epoch != 0 {
 		t.Fatalf("epoch must cascade delete, got %d %v", epoch, err)

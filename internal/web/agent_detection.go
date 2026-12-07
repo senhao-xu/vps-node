@@ -85,6 +85,19 @@ type agentUnlockResultItem struct {
 	Region   string `json:"region"`
 }
 
+var backRouteCities = map[string]bool{
+	"shanghai":  true,
+	"beijing":   true,
+	"guangzhou": true,
+}
+
+type agentBackRouteResultItem struct {
+	City    string `json:"city"`
+	Telecom string `json:"telecom"`
+	Unicom  string `json:"unicom"`
+	Mobile  string `json:"mobile"`
+}
+
 func decodeIPResultItems(raw []json.RawMessage) ([]repo.IPDetectionResult, error) {
 	results := make([]repo.IPDetectionResult, 0, len(raw))
 	for _, item := range raw {
@@ -129,6 +142,29 @@ func decodeUnlockResultItems(raw []json.RawMessage) ([]repo.UnlockResult, error)
 			Platform: in.Platform,
 			Status:   in.Status,
 			Region:   in.Region,
+		})
+	}
+	return results, nil
+}
+
+func decodeBackRouteResultItems(raw []json.RawMessage) ([]repo.BackRouteResult, error) {
+	results := make([]repo.BackRouteResult, 0, len(raw))
+	for _, item := range raw {
+		var in agentBackRouteResultItem
+		if err := json.Unmarshal(item, &in); err != nil {
+			return nil, errValidation("invalid back_route result item")
+		}
+		if !backRouteCities[in.City] {
+			return nil, errValidation("invalid back_route city")
+		}
+		if len(in.Telecom) > 32 || len(in.Unicom) > 32 || len(in.Mobile) > 32 {
+			return nil, errValidation("invalid back_route line value")
+		}
+		results = append(results, repo.BackRouteResult{
+			City:    in.City,
+			Telecom: in.Telecom,
+			Unicom:  in.Unicom,
+			Mobile:  in.Mobile,
 		})
 	}
 	return results, nil
@@ -187,11 +223,6 @@ func (h *Handler) handleAgentDetectionResults(w http.ResponseWriter, r *http.Req
 		})
 		return
 	}
-	if req.Type != repo.DetectionTypeIP && req.Type != repo.DetectionTypeUnlock {
-		writeErr(w, errValidation("unsupported detection type"))
-		return
-	}
-
 	errMsg := ""
 	if !req.OK {
 		errMsg = strings.TrimSpace(req.Error)
@@ -219,6 +250,15 @@ func (h *Handler) handleAgentDetectionResults(w http.ResponseWriter, r *http.Req
 			}
 		}
 		applied, err = h.repo.CompleteUnlockDetectionRun(r.Context(), run, results, finishedAt, errMsg, now)
+	case repo.DetectionTypeBackRoute:
+		var results []repo.BackRouteResult
+		if errMsg == "" && len(req.Results) > 0 {
+			if results, err = decodeBackRouteResultItems(req.Results); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		applied, err = h.repo.CompleteBackRouteDetectionRun(r.Context(), run, results, finishedAt, errMsg, now)
 	}
 	if err != nil {
 		writeErr(w, err)

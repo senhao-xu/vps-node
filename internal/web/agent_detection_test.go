@@ -221,10 +221,6 @@ func TestAgentDetectionResultsLifecycle(t *testing.T) {
 		"run_id": unknownRun, "type": "bogus", "ok": true,
 		"started_at": time.Now().UTC().Format(time.RFC3339), "finished_at": time.Now().UTC().Format(time.RFC3339),
 	}, http.StatusUnprocessableEntity, "validation")
-	reject("unsupported type", map[string]any{
-		"run_id": unknownRun, "type": "back_route", "ok": true,
-		"started_at": time.Now().UTC().Format(time.RFC3339), "finished_at": time.Now().UTC().Format(time.RFC3339),
-	}, http.StatusUnprocessableEntity, "validation")
 	reject("missing run_id", map[string]any{
 		"type": "ip", "ok": true,
 		"started_at": time.Now().UTC().Format(time.RFC3339), "finished_at": time.Now().UTC().Format(time.RFC3339),
@@ -426,6 +422,159 @@ func TestAgentUnlockDetectionResultsLifecycle(t *testing.T) {
 	}
 	if rev := e.revision(t, serverID); rev != revBefore {
 		t.Fatalf("unlock detection flow must not bump server_revision: %d -> %d", revBefore, rev)
+	}
+}
+
+func TestAgentBackRouteDetectionResultsLifecycle(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+	serverID := e.seedServer(t, "s1")
+	token := e.agentKey(t, cookie, serverID)
+	before, err := e.repo.GetServer(ctx, serverID)
+	if err != nil {
+		t.Fatalf("get server: %v", err)
+	}
+	revBefore := e.revision(t, serverID)
+
+	createBackRouteRun := func(t *testing.T) int64 {
+		t.Helper()
+		resp, body := e.do(t, "POST", fmt.Sprintf("/api/servers/%d/detections/back_route/run", serverID), map[string]any{}, cookie)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create back_route run: %d %s", resp.StatusCode, body)
+		}
+		return int64(jsonMap(t, body)["id"].(float64))
+	}
+
+	finished := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	runID := createBackRouteRun(t)
+	payload := map[string]any{
+		"run_id": runID, "type": "back_route", "ok": true,
+		"started_at":  finished.Add(-10 * time.Second).UTC().Format(time.RFC3339),
+		"finished_at": finished.UTC().Format(time.RFC3339),
+		"results": []map[string]any{
+			{"city": "guangzhou", "telecom": "163", "unicom": "169", "mobile": "CMI"},
+			{"city": "shanghai", "telecom": "CN2 GIA", "unicom": "9929", "mobile": "CMIN2"},
+			{"city": "beijing", "telecom": "CN2 GT", "unicom": "4837", "mobile": "CMI Basic"},
+		},
+	}
+	resp, body := e.doAgent(t, "POST", "/api/agent/detection-results", payload, token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("back_route results upload: %d %s", resp.StatusCode, body)
+	}
+	m := jsonMap(t, body)
+	if m["accepted"] != true || m["run_state"] != "completed" {
+		t.Fatalf("unexpected ack: %s", body)
+	}
+
+	results, err := e.repo.ListBackRouteDetectionResults(ctx, serverID)
+	if err != nil || len(results) != 3 {
+		t.Fatalf("expected 3 back_route snapshots, got %d %v", len(results), err)
+	}
+	for i, want := range []string{"shanghai", "beijing", "guangzhou"} {
+		if results[i].City != want {
+			t.Fatalf("snapshots must follow the fixed city order, index %d = %s, want %s", i, results[i].City, want)
+		}
+	}
+	if results[0].Telecom != "CN2 GIA" || results[0].Unicom != "9929" || results[0].Mobile != "CMIN2" {
+		t.Fatalf("unexpected shanghai snapshot: %+v", results[0])
+	}
+	if results[1].Mobile != "CMI Basic" || results[2].Unicom != "169" {
+		t.Fatalf("unexpected snapshots: %+v", results)
+	}
+	if !results[0].DetectedAt.Equal(finished) {
+		t.Fatalf("detected_at must equal finished_at, got %v want %v", results[0].DetectedAt, finished)
+	}
+	run, err := e.repo.GetDetectionRun(ctx, runID)
+	if err != nil || run.State != repo.DetectionStateCompleted || run.Error != "" {
+		t.Fatalf("run must be completed: %+v %v", run, err)
+	}
+
+	dupPayload := map[string]any{
+		"run_id": runID, "type": "back_route", "ok": true,
+		"started_at":  time.Now().UTC().Format(time.RFC3339),
+		"finished_at": time.Now().UTC().Format(time.RFC3339),
+		"results": []map[string]any{
+			{"city": "shanghai", "telecom": "163", "unicom": "169", "mobile": "CMI"},
+		},
+	}
+	resp, body = e.doAgent(t, "POST", "/api/agent/detection-results", dupPayload, token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("duplicate back_route upload: %d %s", resp.StatusCode, body)
+	}
+	m = jsonMap(t, body)
+	if m["accepted"] != false || m["run_state"] != "completed" {
+		t.Fatalf("duplicate back_route upload must be accepted:false no-op, got %s", body)
+	}
+	results, _ = e.repo.ListBackRouteDetectionResults(ctx, serverID)
+	if len(results) != 3 || results[0].Telecom != "CN2 GIA" || !results[0].DetectedAt.Equal(finished) {
+		t.Fatalf("duplicate upload must not rewrite back_route snapshots: %+v", results)
+	}
+
+	reject := func(name string, payload map[string]any) {
+		t.Helper()
+		resp, body := e.doAgent(t, "POST", "/api/agent/detection-results", payload, token)
+		if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+			t.Fatalf("%s: expected 422 validation, got %d %s", name, resp.StatusCode, body)
+		}
+	}
+	badItemRun := createBackRouteRun(t)
+	base := func(results []map[string]any) map[string]any {
+		return map[string]any{
+			"run_id": badItemRun, "type": "back_route", "ok": true,
+			"started_at": time.Now().UTC().Format(time.RFC3339), "finished_at": time.Now().UTC().Format(time.RFC3339),
+			"results": results,
+		}
+	}
+	reject("unknown city", base([]map[string]any{{"city": "tokyo", "telecom": "163", "unicom": "169", "mobile": "CMI"}}))
+	reject("empty city", base([]map[string]any{{"city": "", "telecom": "163", "unicom": "169", "mobile": "CMI"}}))
+	reject("oversized telecom", base([]map[string]any{{"city": "shanghai", "telecom": strings.Repeat("x", 33), "unicom": "169", "mobile": "CMI"}}))
+	reject("oversized mobile", base([]map[string]any{{"city": "shanghai", "telecom": "163", "unicom": "169", "mobile": strings.Repeat("x", 33)}}))
+	reject("malformed item", base([]map[string]any{{"city": 123, "telecom": "163", "unicom": "169", "mobile": "CMI"}}))
+
+	run, err = e.repo.GetDetectionRun(ctx, badItemRun)
+	if err != nil || run.State != repo.DetectionStatePending {
+		t.Fatalf("rejected back_route uploads must leave the run pending, got %+v %v", run, err)
+	}
+	if err := e.repo.CompleteDetectionRun(ctx, badItemRun, "cleanup", time.Now().UTC()); err != nil {
+		t.Fatalf("cleanup badItemRun: %v", err)
+	}
+
+	failRun := createBackRouteRun(t)
+	failPayload := map[string]any{
+		"run_id": failRun, "type": "back_route", "ok": false, "error": "mtr not found: mtr",
+		"started_at":  time.Now().UTC().Format(time.RFC3339),
+		"finished_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	resp, body = e.doAgent(t, "POST", "/api/agent/detection-results", failPayload, token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("failed back_route report: %d %s", resp.StatusCode, body)
+	}
+	m = jsonMap(t, body)
+	if m["accepted"] != true || m["run_state"] != "failed" {
+		t.Fatalf("unexpected failed back_route ack: %s", body)
+	}
+	failed, err := e.repo.GetDetectionRun(ctx, failRun)
+	if err != nil || failed.State != repo.DetectionStateFailed || failed.Error != "mtr not found: mtr" {
+		t.Fatalf("back_route run must be failed with error stored: %+v %v", failed, err)
+	}
+	if results, _ := e.repo.ListBackRouteDetectionResults(ctx, serverID); len(results) != 3 {
+		t.Fatalf("failed back_route report must not store snapshots, got %d", len(results))
+	}
+
+	after, err := e.repo.GetServer(ctx, serverID)
+	if err != nil {
+		t.Fatalf("get server after back_route flow: %v", err)
+	}
+	if (before.LastSeenAt == nil) != (after.LastSeenAt == nil) ||
+		(before.LastSeenAt != nil && after.LastSeenAt.Unix() != before.LastSeenAt.Unix()) {
+		t.Fatalf("back_route detection flow must not touch last_seen_at: %v -> %v", before.LastSeenAt, after.LastSeenAt)
+	}
+	if after.Status != before.Status {
+		t.Fatalf("back_route detection flow must not change server status: %s -> %s", before.Status, after.Status)
+	}
+	if rev := e.revision(t, serverID); rev != revBefore {
+		t.Fatalf("back_route detection flow must not bump server_revision: %d -> %d", revBefore, rev)
 	}
 }
 

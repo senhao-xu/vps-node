@@ -69,6 +69,7 @@ func run() error {
 	detections := agentruntime.NewDetectorRegistry()
 	detections.Register(agentruntime.NewIPDetector())
 	detections.Register(agentruntime.NewUnlockDetector())
+	detections.Register(agentruntime.NewBackRouteDetector())
 
 	logger.Info("agent starting",
 		"panel_url", cfg.PanelURL,

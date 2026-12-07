@@ -213,6 +213,13 @@ type UnlockResultItem struct {
 	Region   string `json:"region"`
 }
 
+type BackRouteResultItem struct {
+	City    string `json:"city"`
+	Telecom string `json:"telecom"`
+	Unicom  string `json:"unicom"`
+	Mobile  string `json:"mobile"`
+}
+
 // DetectionItem is one type-specific snapshot serialized by the agent; the
 // panel decodes items according to the run type.
 type DetectionItem = json.RawMessage

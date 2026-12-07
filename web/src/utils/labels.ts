@@ -173,6 +173,45 @@ export function unlockStatusInfo(status: UnlockStatus): StatusInfo {
   }
 }
 
+export function cityLabel(city: string): string {
+  switch (city) {
+    case 'shanghai':
+      return '上海'
+    case 'beijing':
+      return '北京'
+    case 'guangzhou':
+      return '广州'
+    default:
+      return city
+  }
+}
+
+/**
+ * Back-route line classification badge:
+ * - green: premium lines (CN2 GIA / AS9929 / CMIN2)
+ * - amber: good lines (CN2 GT / AS4837 / CMI Basic)
+ * - red: regular lines (163 / 169 / CMI)
+ * - muted: unknown / failed / empty
+ */
+export function backRouteLineInfo(value: string): StatusInfo {
+  switch (value) {
+    case 'CN2 GIA':
+    case '9929':
+    case 'CMIN2':
+      return { label: value, tone: 'success' }
+    case 'CN2 GT':
+    case '4837':
+    case 'CMI Basic':
+      return { label: value, tone: 'warning' }
+    case '163':
+    case '169':
+    case 'CMI':
+      return { label: value, tone: 'danger' }
+    default:
+      return { label: value || '未知', tone: 'muted' }
+  }
+}
+
 export const SHADOWSOCKS_METHODS = [
   '2022-blake3-aes-128-gcm',
   '2022-blake3-aes-256-gcm',

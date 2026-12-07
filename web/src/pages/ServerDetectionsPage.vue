@@ -6,6 +6,7 @@ import { getServerDetections, runServerDetection } from '@/api/detections'
 import { getServer } from '@/api/servers'
 import { ApiError, errorMessage } from '@/api/http'
 import type {
+  BackRouteDetectionResult,
   DetectionRun,
   DetectionType,
   DetectionsOverview,
@@ -22,6 +23,8 @@ import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import ResourceHeader from '@/components/ui/ResourceHeader.vue'
 import { formatDateTime, formatRelative } from '@/utils/format'
 import {
+  backRouteLineInfo,
+  cityLabel,
   detectionRunStateInfo,
   detectionTypeLabel,
   ipDetectionTypeLabel,
@@ -40,7 +43,7 @@ const SOURCE_OPTIONS = [
   { value: 'ip2location.io', label: 'ip2location.io' },
 ]
 
-type PollableType = Extract<DetectionType, 'ip' | 'unlock'>
+type PollableType = Extract<DetectionType, 'ip' | 'unlock' | 'back_route'>
 
 interface PollState {
   timer: ReturnType<typeof setTimeout> | null
@@ -56,6 +59,14 @@ const UNLOCK_GROUPS: { title: string; platforms: string[] }[] = [
   { title: '流媒体', platforms: ['netflix', 'disney', 'youtube_premium'] },
   { title: 'AI 服务', platforms: ['chatgpt', 'claude', 'gemini'] },
 ]
+
+const BACK_ROUTE_CITIES = ['shanghai', 'beijing', 'guangzhou'] as const
+
+const BACK_ROUTE_CARRIERS = [
+  { key: 'telecom', label: '电信' },
+  { key: 'unicom', label: '联通' },
+  { key: 'mobile', label: '移动' },
+] as const
 
 const route = useRoute()
 const router = useRouter()
@@ -88,6 +99,7 @@ function createPollState(): PollState {
 const pollStates = reactive<Record<PollableType, PollState>>({
   ip: createPollState(),
   unlock: createPollState(),
+  back_route: createPollState(),
 })
 
 const backPath = computed(() => (serverId.value !== null ? `/servers/${serverId.value}` : '/servers'))
@@ -110,6 +122,32 @@ const unlockLastDetectedLabel = computed(() => {
     if (snapshot.detected_at > latest) latest = snapshot.detected_at
   }
   return latest
+})
+
+const backRouteSnapshots = computed<BackRouteDetectionResult[]>(() => overview.value?.back_route ?? [])
+
+const backRouteLastDetectedLabel = computed(() => {
+  let latest = ''
+  for (const snapshot of backRouteSnapshots.value) {
+    if (snapshot.detected_at > latest) latest = snapshot.detected_at
+  }
+  return latest
+})
+
+const backRouteGroups = computed(() => {
+  const byCity = new Map(backRouteSnapshots.value.map((snapshot) => [snapshot.city, snapshot]))
+  return BACK_ROUTE_CITIES.map((city) => {
+    const snapshot = byCity.get(city) ?? null
+    return {
+      city,
+      label: cityLabel(city),
+      snapshot,
+      rows: BACK_ROUTE_CARRIERS.map((carrier) => ({
+        label: carrier.label,
+        info: backRouteLineInfo(snapshot ? snapshot[carrier.key] : ''),
+      })),
+    }
+  })
 })
 
 const unlockGroups = computed(() => {
@@ -271,6 +309,10 @@ function startUnlockDetection(): void {
   void startDetection('unlock')
 }
 
+function startBackRouteDetection(): void {
+  void startDetection('back_route')
+}
+
 async function load(): Promise<void> {
   const id = serverId.value
   if (id === null) {
@@ -296,7 +338,8 @@ async function load(): Promise<void> {
 watch(serverId, () => {
   stopPolling('ip')
   stopPolling('unlock')
-  for (const state of [pollStates.ip, pollStates.unlock]) {
+  stopPolling('back_route')
+  for (const state of [pollStates.ip, pollStates.unlock, pollStates.back_route]) {
     state.error = ''
     state.notice = ''
   }
@@ -310,6 +353,7 @@ onMounted(() => {
 onUnmounted(() => {
   stopPolling('ip')
   stopPolling('unlock')
+  stopPolling('back_route')
 })
 </script>
 
@@ -540,7 +584,7 @@ onUnmounted(() => {
           </p>
         </section>
 
-        <section class="card placeholder-card">
+        <section class="card">
           <div class="card-head detection-head">
             <div class="detection-head-copy">
               <h2 class="card-title">
@@ -550,20 +594,78 @@ onUnmounted(() => {
                 检测电信、联通、移动三网回程线路类型（CN2 GIA / 9929 / CMIN2 等）。
               </p>
             </div>
+            <div class="detection-actions">
+              <button
+                type="button"
+                class="btn small"
+                :disabled="pollStates.back_route.starting || pollStates.back_route.detecting"
+                @click="startBackRouteDetection"
+              >
+                <Radar :size="15" />
+                {{ pollStates.back_route.detecting ? '检测中…' : pollStates.back_route.starting ? '提交中…' : '开始检测' }}
+              </button>
+            </div>
           </div>
-          <div class="placeholder-body">
-            <p class="placeholder-text">
-              暂未开放
-            </p>
-            <button
-              type="button"
-              class="btn secondary small"
-              disabled
+
+          <p
+            v-if="pollStates.back_route.detecting || pollStates.back_route.notice"
+            class="detection-notice"
+            :class="{ muted: !pollStates.back_route.detecting }"
+            role="status"
+          >
+            <LoadingSpinner
+              v-if="pollStates.back_route.detecting"
+              size="sm"
+            />
+            <span>{{ pollStates.back_route.detecting ? '检测任务执行中，每 5 秒自动刷新结果…' : pollStates.back_route.notice }}</span>
+          </p>
+          <ErrorBanner
+            :message="pollStates.back_route.error"
+            @dismiss="pollStates.back_route.error = ''"
+          />
+
+          <div
+            v-for="group in backRouteGroups"
+            :key="group.city"
+            class="backroute-group"
+          >
+            <h3 class="backroute-group-title">
+              {{ group.label }}
+            </h3>
+            <table
+              v-if="group.snapshot"
+              class="backroute-table"
             >
-              <Radar :size="15" />
-              开始检测
-            </button>
+              <tbody>
+                <tr
+                  v-for="row in group.rows"
+                  :key="row.label"
+                >
+                  <th scope="row">
+                    {{ row.label }}
+                  </th>
+                  <td>
+                    <StatusBadge v-bind="row.info" />
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <span
+              v-else
+              class="backroute-unknown"
+            >未检测</span>
           </div>
+
+          <p class="detection-footnote">
+            最后检测时间：
+            <strong>{{ backRouteLastDetectedLabel ? formatDateTime(backRouteLastDetectedLabel) : '从未' }}</strong>
+            <span
+              v-if="backRouteLastDetectedLabel"
+              class="text-secondary"
+            >
+              （{{ formatRelative(backRouteLastDetectedLabel) }}）
+            </span>
+          </p>
         </section>
       </div>
 
@@ -760,26 +862,42 @@ onUnmounted(() => {
   font-size: var(--font-size-sm);
 }
 
-.placeholder-card {
-  display: flex;
-  flex-direction: column;
+.backroute-group {
+  margin-top: var(--spacing-md);
 }
 
-.placeholder-body {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-md);
-  border: 1px dashed var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-muted);
+.backroute-group-title {
+  margin: 0 0 var(--spacing-sm);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: 650;
 }
 
-.placeholder-text {
-  margin: 0;
+.backroute-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+
+.backroute-table th,
+.backroute-table td {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+}
+
+.backroute-table tr:last-child th,
+.backroute-table tr:last-child td {
+  border-bottom: none;
+}
+
+.backroute-table th {
+  width: 64px;
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.backroute-unknown {
   color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
 }
@@ -814,11 +932,6 @@ onUnmounted(() => {
 
   .source-select {
     width: 100%;
-  }
-
-  .placeholder-body {
-    align-items: stretch;
-    flex-direction: column;
   }
 }
 </style>

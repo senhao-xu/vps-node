@@ -19,7 +19,7 @@ func (h *Handler) handleServerDetectionRun(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	typ := r.PathValue("type")
-	if typ != repo.DetectionTypeIP && typ != repo.DetectionTypeUnlock {
+	if typ != repo.DetectionTypeIP && typ != repo.DetectionTypeUnlock && typ != repo.DetectionTypeBackRoute {
 		writeErr(w, errValidation("unsupported detection type"))
 		return
 	}
@@ -43,7 +43,7 @@ func (h *Handler) handleServerDetectionRun(w http.ResponseWriter, r *http.Reques
 			}
 			paramsJSON = string(buf)
 		}
-	case repo.DetectionTypeUnlock:
+	case repo.DetectionTypeUnlock, repo.DetectionTypeBackRoute:
 		if r.ContentLength != 0 {
 			var ignored json.RawMessage
 			if err := decodeJSON(w, r, &ignored); err != nil {
@@ -107,6 +107,11 @@ func (h *Handler) handleServerDetections(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
+	backRouteResults, err := h.repo.ListBackRouteDetectionResults(ctx, serverID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	runDTOs := make([]detectionRunDTO, 0, len(runs))
 	for _, run := range runs {
 		runDTOs = append(runDTOs, toDetectionRunDTO(run))
@@ -119,11 +124,15 @@ func (h *Handler) handleServerDetections(w http.ResponseWriter, r *http.Request)
 	for _, res := range unlockResults {
 		unlockDTOs = append(unlockDTOs, toUnlockDetectionDTO(res))
 	}
+	backRouteDTOs := make([]backRouteDetectionDTO, 0, len(backRouteResults))
+	for _, res := range backRouteResults {
+		backRouteDTOs = append(backRouteDTOs, toBackRouteDetectionDTO(res))
+	}
 	httpx.WriteJSON(w, http.StatusOK, detectionsDTO{
 		Epoch:     epoch,
 		Runs:      runDTOs,
 		IP:        ipDTOs,
 		Unlock:    unlockDTOs,
-		BackRoute: []any{},
+		BackRoute: backRouteDTOs,
 	})
 }

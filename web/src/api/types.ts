@@ -533,14 +533,24 @@ export type UnlockDetectionResult = {
   detected_at: string
 }
 
+export type BackRouteDetectionResult = {
+  /** One of 'shanghai' | 'beijing' | 'guangzhou' (fixed city order). */
+  city: string
+  /** Line classification per carrier, e.g. 'CN2 GIA' | '9929' | 'CMIN2' | '检测失败' | ''. */
+  telecom: string
+  unicom: string
+  mobile: string
+  detected_at: string
+}
+
 export type DetectionsOverview = {
   epoch: number
   runs: DetectionRun[]
   ip: IPDetectionResult[]
   /** Latest snapshot per platform (ordered by platform name). */
   unlock: UnlockDetectionResult[]
-  /** Reserved for future detection types; always empty today. */
-  back_route: unknown[]
+  /** Latest snapshot per city (fixed order shanghai/beijing/guangzhou). */
+  back_route: BackRouteDetectionResult[]
 }
 
 export type RunDetectionInput = {

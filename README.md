@@ -78,6 +78,7 @@ Notes:
 - Publish one port pair per node, or use `network_mode: host` when exposing many ports.
 - TLS terminates at a reverse proxy (Caddy example commented in `docker-compose.yml`); the panel itself serves plain HTTP.
 - Back up the `panel-data` volume: it holds the SQLite DB and the `app_key` that encrypts secrets at rest.
+- Back-route detection needs `mtr`: the agent image ships it and the compose file grants `NET_RAW`; for binary/systemd installs install `mtr-tiny` (Debian) or `mtr` (RHEL) yourself — a missing binary only fails back-route runs.
 
 ### Configuration
 
@@ -169,6 +170,7 @@ docker compose -f docker-compose.ghcr.yml up -d
 - 每个节点发布一组端口；节点较多时可改用 `network_mode: host`。
 - TLS 由反向代理终止（`docker-compose.yml` 内附 Caddy 示例注释）；面板本身只提供 HTTP。
 - 备份 `panel-data` 卷：其中包含 SQLite 数据库，以及加密静态密钥的 `app_key`。
+- 回程路由检测依赖 `mtr`：Docker 形态镜像已内置（compose 已加 `NET_RAW`）；二进制/systemd 部署需自行安装 `mtr-tiny`（Debian）或 `mtr`（RHEL），缺失时仅回程检测失败，其它功能不受影响。
 
 ### 配置
 

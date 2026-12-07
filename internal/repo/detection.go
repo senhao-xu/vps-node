@@ -352,3 +352,99 @@ func (r *Repo) ListUnlockDetectionResults(ctx context.Context, serverID int64) (
 	}
 	return results, rows.Err()
 }
+
+type BackRouteResult struct {
+	ServerID   int64
+	City       string
+	Telecom    string
+	Unicom     string
+	Mobile     string
+	DetectedAt time.Time
+}
+
+func upsertBackRouteDetectionRow(ctx context.Context, db execer, serverID int64, res BackRouteResult, detectedAt time.Time) error {
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO backroute_detection_results (server_id, city, telecom, unicom, mobile, detected_at)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (server_id, city) DO UPDATE SET
+		   telecom = excluded.telecom, unicom = excluded.unicom, mobile = excluded.mobile,
+		   detected_at = excluded.detected_at`,
+		serverID, res.City, res.Telecom, res.Unicom, res.Mobile, detectedAt.Unix())
+	return mapErr(err)
+}
+
+func (r *Repo) UpsertBackRouteDetectionResults(ctx context.Context, serverID int64, results []BackRouteResult, detectedAt time.Time) error {
+	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		for _, res := range results {
+			if err := upsertBackRouteDetectionRow(ctx, tx, serverID, res, detectedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// CompleteBackRouteDetectionRun claims the run, stores the per-city snapshots
+// and moves the run to its terminal state in one transaction. It reports false
+// when the run was already terminal, in which case nothing is written.
+func (r *Repo) CompleteBackRouteDetectionRun(ctx context.Context, run DetectionRun, results []BackRouteResult, detectedAt time.Time, errMsg string, now time.Time) (bool, error) {
+	terminal := DetectionStateCompleted
+	if errMsg != "" {
+		terminal = DetectionStateFailed
+	}
+	applied := false
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		var state string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT state FROM detection_runs WHERE id = ?`, run.ID).Scan(&state); err != nil {
+			return mapErr(err)
+		}
+		if state == DetectionStateCompleted || state == DetectionStateFailed {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE detection_runs SET state = 'running', started_at = ? WHERE id = ? AND state = 'pending'`,
+			now.Unix(), run.ID); err != nil {
+			return mapErr(err)
+		}
+		if errMsg == "" {
+			for _, res := range results {
+				if err := upsertBackRouteDetectionRow(ctx, tx, run.ServerID, res, detectedAt); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE detection_runs SET state = ?, error = ?, finished_at = ? WHERE id = ? AND state IN ('pending', 'running')`,
+			terminal, errMsg, detectedAt.Unix(), run.ID); err != nil {
+			return mapErr(err)
+		}
+		applied = true
+		return nil
+	})
+	return applied, err
+}
+
+func (r *Repo) ListBackRouteDetectionResults(ctx context.Context, serverID int64) ([]BackRouteResult, error) {
+	rows, err := r.DB.QueryContext(ctx,
+		`SELECT server_id, city, telecom, unicom, mobile, detected_at
+		 FROM backroute_detection_results WHERE server_id = ?
+		 ORDER BY CASE city WHEN 'shanghai' THEN 0 WHEN 'beijing' THEN 1 WHEN 'guangzhou' THEN 2 ELSE 3 END, city`,
+		serverID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	results := []BackRouteResult{}
+	for rows.Next() {
+		var res BackRouteResult
+		var detectedAt int64
+		if err := rows.Scan(&res.ServerID, &res.City, &res.Telecom, &res.Unicom, &res.Mobile, &detectedAt); err != nil {
+			return nil, mapErr(err)
+		}
+		res.DetectedAt = toTime(detectedAt)
+		results = append(results, res)
+	}
+	return results, rows.Err()
+}

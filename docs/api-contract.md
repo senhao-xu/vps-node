@@ -327,13 +327,13 @@ Generates or resets the server's Agent Key. Response `200`: `{ "agent_key": "<pl
 
 ### POST /api/servers/:id/detections/:type/run
 
-Queues a detection run for the server's agent. `type` is `ip` or `unlock`; the `back_route` type is reserved and currently returns `422 validation` (`unsupported detection type`).
+Queues a detection run for the server's agent. `type` is `ip`, `unlock`, or `back_route`.
 
 ```json
 { "params": { "source": "ip.net.coffee" } }
 ```
 
-`params` is optional. For `ip` runs `params.source` must be one of `ip.net.coffee` (the default when omitted), `ip-api.com`, `ippure.com`, or `ip2location.io`; any other value → `422 validation`, unknown keys are ignored. For `unlock` runs there are no parameters: an empty body or `{}`/`{"params":{}}` is accepted and any extra keys inside `params` are ignored without validation.
+`params` is optional. For `ip` runs `params.source` must be one of `ip.net.coffee` (the default when omitted), `ip-api.com`, `ippure.com`, or `ip2location.io`; any other value → `422 validation`, unknown keys are ignored. For `unlock` and `back_route` runs there are no parameters: an empty body or `{}`/`{"params":{}}` is accepted and any extra keys inside `params` are ignored without validation.
 
 Response `201`: `{ "id": 42, "type": "ip", "state": "pending", "error": "", "params": { "source": "ip.net.coffee" }, "requested_at": "...", "started_at": null, "finished_at": null }`. Creating a run bumps the server's `detection_epoch` so the agent picks the run up within one heartbeat cycle; it never bumps `server_revision` (detections are not runtime config). Disabled servers may still run detections (detection is read-only probing). Errors: `404 not_found` when the server does not exist; `409 conflict` when the same type already has an unfinished (`pending`/`running`) run.
 
@@ -353,14 +353,16 @@ Detection overview for one server: the recent runs plus the latest stored snapsh
   "unlock": [
     { "platform": "netflix", "status": "true", "region": "US", "detected_at": "..." }
   ],
-  "back_route": []
+  "back_route": [
+    { "city": "shanghai", "telecom": "CN2 GIA", "unicom": "9929", "mobile": "CMIN2", "detected_at": "..." }
+  ]
 }
 ```
 
 - `runs` holds the 10 most recent runs, newest first; `state` is `pending` | `running` | `completed` | `failed`.
 - `ip` holds one snapshot per data source (ordered by source name); `ip_version` is always `v4` today and omitted from the snapshot shape.
 - `unlock` holds one snapshot per platform (ordered by platform name). `platform` is one of `netflix`, `disney`, `youtube_premium`, `chatgpt`, `claude`, `gemini`; `status` is `true` (available) | `false` (unavailable) | `reject` (restricted, e.g. original-content-only) | `unknown` (probe failed); `region` is a country code or empty (the agent uppercases it where the upstream source reports lowercase).
-- `back_route` is reserved for future detection types and is an empty array today.
+- `back_route` holds one snapshot per city in the fixed order `shanghai`, `beijing`, `guangzhou`; `city` is one of those three values, and `telecom`/`unicom`/`mobile` are the detected line types (`CN2 GIA`/`CN2 GT`/`163`, `9929`/`4837`/`169`, `CMIN2`/`CMI Basic`/`CMI`) or `检测失败` when the agent could not probe any target for that carrier.
 - `404 not_found` when the server does not exist. Requires an admin session.
 
 ## Nodes
@@ -903,11 +905,12 @@ Reports the outcome of one detection run. Body:
 Rules:
 
 - `run_id` must reference a detection run of the agent's own server → otherwise `404 not_found`.
-- `type` must be a known detection type (`ip` and `unlock` today; `back_route` is reserved) → otherwise `422 validation`.
+- `type` must be a known detection type (`ip`, `unlock`, `back_route`) → otherwise `422 validation`.
 - `started_at`/`finished_at` must be RFC3339 within an acceptance window (±24h) → otherwise `422 validation`.
 - `results` carries at most 64 snapshot items → beyond that `413 payload_too_large` (the 1 MB body cap applies as everywhere else).
   - Each `ip` result item carries `source`, `ip_version` (`v4`), `ip`, `asn`, `as_org`, `country` (uppercase code), `city`, `ip_type` (`isp` | `hosting` | `mobile` | `proxy` | empty), `native` (`native` | `broadcast` | empty), `latitude`, `longitude`.
   - Each `unlock` result item carries `platform` (`netflix` | `disney` | `youtube_premium` | `chatgpt` | `claude` | `gemini`), `status` (`true` | `false` | `reject` | `unknown`; any other value → `422 validation`), `region` (country code or empty). `unknown` means the individual platform probe failed and must never fail the whole run.
+  - Each `back_route` result item carries `city` (`shanghai` | `beijing` | `guangzhou`; any other value → `422 validation`), `telecom`, `unicom`, `mobile` — free-form line-type strings of at most 32 characters (e.g. `CN2 GIA`, `9929`, `CMIN2`, or `检测失败` when every target IP for that carrier failed; one carrier failing never fails the whole run).
 - A run already in a terminal state (`completed`/`failed`) is a no-op: the panel answers `200 { "accepted": false, "run_state": "<terminal state>" }` and changes nothing.
 - A failed report (`ok: false`) transitions the run to `failed` with `error` set and stores no snapshots.
 - Snapshots and the run state transition are written in one transaction. Detection reporting never touches `last_seen_at`, server status or `server_revisions` (heartbeat stays the only liveness source).

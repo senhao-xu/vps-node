@@ -117,10 +117,45 @@ func TestServerDetectionRunAdminMatrix(t *testing.T) {
 		t.Fatalf("unlock run must ignore params entirely, got %+v %v", storedUnlock, err)
 	}
 
+	// Back-route runs are available: same no-parameter semantics as unlock.
 	resp, body = e.do(t, "POST", runURL(serverID, "back_route"), map[string]any{}, cookie)
-	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
-		t.Fatalf("back_route run must be 422 reserved, got %d %s", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create back_route run with empty body: %d %s", resp.StatusCode, body)
 	}
+	m = jsonMap(t, body)
+	backRouteRunID := int64(m["id"].(float64))
+	if m["type"] != "back_route" || m["state"] != "pending" || m["error"] != "" {
+		t.Fatalf("unexpected back_route run DTO: %s", body)
+	}
+	if _, has := m["params"]; has {
+		t.Fatalf("back_route run must not carry params, got %s", body)
+	}
+	storedBackRoute, err := e.repo.GetDetectionRun(ctx, backRouteRunID)
+	if err != nil || storedBackRoute.ParamsJSON != "" {
+		t.Fatalf("back_route run must store empty params_json, got %+v %v", storedBackRoute, err)
+	}
+	if epoch, err := e.repo.GetDetectionEpoch(ctx, serverID); err != nil || epoch != 4 {
+		t.Fatalf("epoch must be 4 after back_route create, got %d %v", epoch, err)
+	}
+
+	resp, body = e.do(t, "POST", runURL(serverID, "back_route"), map[string]any{}, cookie)
+	if resp.StatusCode != http.StatusConflict || errorCode(t, body) != "conflict" {
+		t.Fatalf("duplicate active back_route run must be 409, got %d %s", resp.StatusCode, body)
+	}
+
+	if err := e.repo.CompleteDetectionRun(ctx, backRouteRunID, "", time.Now().UTC()); err != nil {
+		t.Fatalf("complete back_route run: %v", err)
+	}
+	resp, body = e.do(t, "POST", runURL(serverID, "back_route"),
+		map[string]any{"params": map[string]any{"junk": "x", "nested": map[string]any{"deep": 1}}}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("back_route run with junk params must be 201, got %d %s", resp.StatusCode, body)
+	}
+	storedBackRoute, err = e.repo.GetDetectionRun(ctx, int64(jsonMap(t, body)["id"].(float64)))
+	if err != nil || storedBackRoute.ParamsJSON != "" {
+		t.Fatalf("back_route run must ignore params entirely, got %+v %v", storedBackRoute, err)
+	}
+
 	resp, body = e.do(t, "POST", runURL(serverID, "mystery"), map[string]any{}, cookie)
 	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
 		t.Fatalf("unknown type must be 422, got %d %s", resp.StatusCode, body)
@@ -138,8 +173,8 @@ func TestServerDetectionRunAdminMatrix(t *testing.T) {
 	if _, has := m["params"]; has {
 		t.Fatalf("run without params must omit params, got %s", body)
 	}
-	if epoch, err := e.repo.GetDetectionEpoch(ctx, serverID); err != nil || epoch != 4 {
-		t.Fatalf("epoch must be 4 after all creates, got %d %v", epoch, err)
+	if epoch, err := e.repo.GetDetectionEpoch(ctx, serverID); err != nil || epoch != 6 {
+		t.Fatalf("epoch must be 6 after all creates, got %d %v", epoch, err)
 	}
 	if rev := e.revision(t, serverID); rev != revBefore {
 		t.Fatalf("run creation must never bump server_revision, got %d", rev)
@@ -182,6 +217,17 @@ func TestServerDetectionsOverview(t *testing.T) {
 	if err != nil || failed.State != repo.DetectionStateFailed {
 		t.Fatalf("run must be failed: %+v %v", failed, err)
 	}
+	backRouteRun, err := e.repo.CreateDetectionRun(ctx, serverA, repo.DetectionTypeBackRoute, "", now.Add(-30*time.Second))
+	if err != nil {
+		t.Fatalf("seed back_route run: %v", err)
+	}
+	if applied, err := e.repo.CompleteBackRouteDetectionRun(ctx, backRouteRun, []repo.BackRouteResult{
+		{City: "guangzhou", Telecom: "163", Unicom: "169", Mobile: "CMI"},
+		{City: "shanghai", Telecom: "CN2 GIA", Unicom: "9929", Mobile: "CMIN2"},
+		{City: "beijing", Telecom: "CN2 GT", Unicom: "4837", Mobile: "CMI Basic"},
+	}, now.Add(-30*time.Second), "", now.Add(-30*time.Second)); err != nil || !applied {
+		t.Fatalf("complete back_route run: applied=%v err=%v", applied, err)
+	}
 	unlockRun, err := e.repo.CreateDetectionRun(ctx, serverA, repo.DetectionTypeUnlock, "", now.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("seed unlock run: %v", err)
@@ -198,14 +244,14 @@ func TestServerDetectionsOverview(t *testing.T) {
 		t.Fatalf("overview: %d %s", resp.StatusCode, body)
 	}
 	m := jsonMap(t, body)
-	if m["epoch"].(float64) != 3 {
-		t.Fatalf("epoch must be 3, got %s", body)
+	if m["epoch"].(float64) != 4 {
+		t.Fatalf("epoch must be 4, got %s", body)
 	}
 	runs := m["runs"].([]any)
-	if len(runs) != 3 || runs[0].(map[string]any)["id"].(float64) != float64(unlockRun.ID) {
+	if len(runs) != 4 || runs[0].(map[string]any)["id"].(float64) != float64(unlockRun.ID) {
 		t.Fatalf("runs must be newest first, got %s", body)
 	}
-	if runs[2].(map[string]any)["state"] != "completed" || runs[1].(map[string]any)["state"] != "failed" ||
+	if runs[3].(map[string]any)["state"] != "completed" || runs[2].(map[string]any)["state"] != "completed" || runs[1].(map[string]any)["state"] != "failed" ||
 		runs[0].(map[string]any)["state"] != "completed" {
 		t.Fatalf("run states mismatch: %s", body)
 	}
@@ -256,8 +302,24 @@ func TestServerDetectionsOverview(t *testing.T) {
 	if _, has := netflixSnap["detected_at"]; !has || netflixSnap["detected_at"] == nil {
 		t.Fatalf("unlock snapshot must carry detected_at: %s", body)
 	}
-	if backRoute, ok := m["back_route"].([]any); !ok || len(backRoute) != 0 {
-		t.Fatalf("back_route must be an empty array, got %s", body)
+	backRouteSnapshots := m["back_route"].([]any)
+	if len(backRouteSnapshots) != 3 {
+		t.Fatalf("expected 3 back_route snapshots in fixed city order, got %d: %s", len(backRouteSnapshots), body)
+	}
+	shanghai := backRouteSnapshots[0].(map[string]any)
+	if shanghai["city"] != "shanghai" || shanghai["telecom"] != "CN2 GIA" || shanghai["unicom"] != "9929" || shanghai["mobile"] != "CMIN2" {
+		t.Fatalf("unexpected shanghai snapshot: %s", body)
+	}
+	beijingSnap := backRouteSnapshots[1].(map[string]any)
+	if beijingSnap["city"] != "beijing" || beijingSnap["telecom"] != "CN2 GT" || beijingSnap["unicom"] != "4837" || beijingSnap["mobile"] != "CMI Basic" {
+		t.Fatalf("unexpected beijing snapshot: %s", body)
+	}
+	guangzhou := backRouteSnapshots[2].(map[string]any)
+	if guangzhou["city"] != "guangzhou" || guangzhou["telecom"] != "163" || guangzhou["unicom"] != "169" || guangzhou["mobile"] != "CMI" {
+		t.Fatalf("unexpected guangzhou snapshot: %s", body)
+	}
+	if _, has := shanghai["detected_at"]; !has || shanghai["detected_at"] == "" {
+		t.Fatalf("back_route snapshot must carry detected_at: %s", body)
 	}
 
 	resp, body = e.do(t, "GET", fmt.Sprintf("/api/servers/%d/detections", serverB), nil, cookie)

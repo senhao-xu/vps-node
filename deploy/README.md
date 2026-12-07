@@ -12,6 +12,8 @@ The panel scratch image includes the system CA bundle for verified HTTPS upstrea
 
 The agent embeds sing-box as a Go library and runs it in-process. There is **no external sing-box install, no config file under `/etc/sing-box`, and no reload helper**: the agent forces a config re-apply at startup and rebuilds the instance on every revision change. Agent builds must use `-tags with_quic,with_utls` (hysteria2 QUIC + VLESS Reality uTLS); the resulting binary is ~38 MB. `release-agent` and the agent Dockerfile already pass these tags.
 
+Back-route detection probes carrier paths with the system `mtr` (`mtr --tcp --port 80 --report --report-cycles 5 --json <ip>`, raw sockets required). The agent Docker image bundles `mtr`/`mtr-packet` and `agent.docker-compose.yml` grants `cap_add: [NET_RAW]`; binary/systemd installs must install `mtr-tiny` (Debian) or `mtr` (RHEL) themselves. When `mtr` is missing, only back-route runs fail with an explanatory error — IP/unlock detection and node serving are unaffected.
+
 Compose files:
 
 - `docker-compose.yml` — panel only, builds the image locally (default).

@@ -85,12 +85,6 @@ func TestDetectionEndToEndFlow(t *testing.T) {
 		t.Fatalf("run params must carry the source, got %s", overview)
 	}
 
-	// Back-route detection is reserved in this task and must stay 422 without side effects.
-	code, _ := env.doStatus("POST", fmt.Sprintf("/api/servers/%d/detections/back_route/run", server1), map[string]any{}, cookie)
-	if code != http.StatusUnprocessableEntity {
-		t.Fatalf("back_route run must be 422 reserved, got %d", code)
-	}
-
 	// Agents observe the epoch through the heartbeat.
 	hb, err := agent1.Heartbeat(ctx, detectionHeartbeat())
 	if err != nil {
@@ -399,6 +393,145 @@ func TestUnlockDetectionEndToEndFlow(t *testing.T) {
 	afterDup := getDetectionsOverview(t, env, cookie, serverID)
 	if detectionsFingerprint(t, overview) != detectionsFingerprint(t, afterDup) {
 		t.Fatalf("duplicate unlock report must not change the overview")
+	}
+}
+
+func TestBackRouteDetectionEndToEndFlow(t *testing.T) {
+	env := newPanelEnv(t)
+	cookie := env.login()
+	ctx := context.Background()
+
+	serverID, key := createDetectionServer(t, env, cookie, "DET-BACKROUTE")
+	agent := newDetectionAgent(t, env, key)
+
+	resp, body := env.do("POST", fmt.Sprintf("/api/servers/%d/detections/back_route/run", serverID), map[string]any{}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create back_route run: %d %s", resp.StatusCode, body)
+	}
+	runID := int64(body["id"].(float64))
+	if body["type"] != "back_route" || body["state"] != "pending" {
+		t.Fatalf("unexpected back_route run DTO: %s", body)
+	}
+	if _, has := body["params"]; has {
+		t.Fatalf("back_route run must not carry params, got %s", body)
+	}
+
+	pending, err := agent.DetectionPending(ctx)
+	if err != nil {
+		t.Fatalf("pending: %v", err)
+	}
+	if pending.Epoch != 1 || len(pending.Runs) != 1 || pending.Runs[0].ID != runID || pending.Runs[0].Type != "back_route" {
+		t.Fatalf("unexpected pending offer: %+v", pending)
+	}
+
+	now := time.Now().UTC()
+	backRouteItems := []agentclient.BackRouteResultItem{
+		{City: "guangzhou", Telecom: "163", Unicom: "169", Mobile: "CMI"},
+		{City: "shanghai", Telecom: "CN2 GIA", Unicom: "9929", Mobile: "CMIN2"},
+		{City: "beijing", Telecom: "CN2 GT", Unicom: "4837", Mobile: "CMI Basic"},
+	}
+	rawItems := make([]agentclient.DetectionItem, 0, len(backRouteItems))
+	for _, item := range backRouteItems {
+		buf, err := json.Marshal(item)
+		if err != nil {
+			t.Fatalf("marshal back_route item: %v", err)
+		}
+		rawItems = append(rawItems, buf)
+	}
+	ack, err := agent.DetectionResults(ctx, agentclient.DetectionResultRequest{
+		RunID: runID, Type: "back_route", OK: true,
+		StartedAt:  now.Add(-15 * time.Second),
+		FinishedAt: now,
+		Results:    rawItems,
+	})
+	if err != nil {
+		t.Fatalf("back_route results: %v", err)
+	}
+	if !ack.Accepted || ack.RunState != "completed" {
+		t.Fatalf("unexpected back_route ack: %+v", ack)
+	}
+
+	overview := getDetectionsOverview(t, env, cookie, serverID)
+	snapshots := overview["back_route"].([]any)
+	if len(snapshots) != 3 {
+		t.Fatalf("expected 3 back_route snapshots in fixed city order, got %s", overview)
+	}
+	first := snapshots[0].(map[string]any)
+	if first["city"] != "shanghai" || first["telecom"] != "CN2 GIA" || first["unicom"] != "9929" || first["mobile"] != "CMIN2" || first["detected_at"] == nil {
+		t.Fatalf("unexpected shanghai snapshot: %s", overview)
+	}
+	second := snapshots[1].(map[string]any)
+	if second["city"] != "beijing" || second["telecom"] != "CN2 GT" || second["mobile"] != "CMI Basic" {
+		t.Fatalf("unexpected beijing snapshot: %s", overview)
+	}
+	third := snapshots[2].(map[string]any)
+	if third["city"] != "guangzhou" || third["unicom"] != "169" || third["mobile"] != "CMI" {
+		t.Fatalf("unexpected guangzhou snapshot: %s", overview)
+	}
+	completed := overview["runs"].([]any)
+	if len(completed) != 1 || completed[0].(map[string]any)["state"] != "completed" {
+		t.Fatalf("back_route run must be completed in the overview: %s", overview)
+	}
+
+	// A report with an invalid city is rejected and leaves the run pending; the
+	// panel stays 409-free because the run is already terminal for the retry.
+	dupRunResp, dupRunBody := env.do("POST", fmt.Sprintf("/api/servers/%d/detections/back_route/run", serverID), map[string]any{}, cookie)
+	if dupRunResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create second back_route run: %d %s", dupRunResp.StatusCode, dupRunBody)
+	}
+	secondRunID := int64(dupRunBody["id"].(float64))
+	invalidRaw, err := json.Marshal(agentclient.BackRouteResultItem{City: "tokyo", Telecom: "163", Unicom: "169", Mobile: "CMI"})
+	if err != nil {
+		t.Fatalf("marshal invalid item: %v", err)
+	}
+	_, err = agent.DetectionResults(ctx, agentclient.DetectionResultRequest{
+		RunID: secondRunID, Type: "back_route", OK: true,
+		StartedAt:  now,
+		FinishedAt: now.Add(time.Second),
+		Results:    []agentclient.DetectionItem{invalidRaw},
+	})
+	var apiErr *agentclient.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid city report must be 422, got %v", err)
+	}
+	okRaw, err := json.Marshal(agentclient.BackRouteResultItem{City: "shanghai", Telecom: "CN2 GT", Unicom: "4837", Mobile: "CMI"})
+	if err != nil {
+		t.Fatalf("marshal item: %v", err)
+	}
+	retryAck, err := agent.DetectionResults(ctx, agentclient.DetectionResultRequest{
+		RunID: secondRunID, Type: "back_route", OK: true,
+		StartedAt:  now,
+		FinishedAt: now.Add(time.Second),
+		Results:    []agentclient.DetectionItem{okRaw},
+	})
+	if err != nil || !retryAck.Accepted || retryAck.RunState != "completed" {
+		t.Fatalf("retry after invalid city: ack=%+v err=%v", retryAck, err)
+	}
+	finalOverview := getDetectionsOverview(t, env, cookie, serverID)
+	finalSnapshots := finalOverview["back_route"].([]any)
+	if len(finalSnapshots) != 3 {
+		t.Fatalf("second run must upsert snapshots idempotently, got %s", finalOverview)
+	}
+	if finalSnapshots[0].(map[string]any)["telecom"] != "CN2 GT" {
+		t.Fatalf("second run must replace the shanghai snapshot: %s", finalOverview)
+	}
+
+	// Duplicate report for the terminal second run rewrites nothing.
+	dupAck, err := agent.DetectionResults(ctx, agentclient.DetectionResultRequest{
+		RunID: secondRunID, Type: "back_route", OK: true,
+		StartedAt:  now,
+		FinishedAt: now.Add(2 * time.Second),
+		Results:    []agentclient.DetectionItem{okRaw},
+	})
+	if err != nil {
+		t.Fatalf("duplicate back_route report: %v", err)
+	}
+	if dupAck.Accepted || dupAck.RunState != "completed" {
+		t.Fatalf("duplicate back_route report must be accepted:false, got %+v", dupAck)
+	}
+	afterDup := getDetectionsOverview(t, env, cookie, serverID)
+	if detectionsFingerprint(t, finalOverview) != detectionsFingerprint(t, afterDup) {
+		t.Fatalf("duplicate back_route report must not change the overview")
 	}
 }
 
