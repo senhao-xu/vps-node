@@ -68,14 +68,25 @@ if [ -f "$TMP/$SERVICE" ]; then
     install -m 0644 "$TMP/$SERVICE" "/etc/systemd/system/$SERVICE"
 fi
 
-id panel-agent >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin panel-agent
+id panel-agent >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin panel-agent
 mkdir -p "$ETC_DIR"
 
 if [ ! -f "$ETC_DIR/agent.yaml" ]; then
+    nl='
+'
+    cr=$(printf '\r')
+    case "$PANEL_URL$AGENT_KEY" in
+        *"$nl"*|*"$cr"*)
+            echo "PANEL_URL and AGENT_KEY must not contain newline characters" >&2
+            exit 1
+            ;;
+    esac
     echo "writing $ETC_DIR/agent.yaml"
     YAML_PANEL_URL=$(printf '%s' "$PANEL_URL" | sed "s/'/''/g")
     YAML_AGENT_KEY=$(printf '%s' "$AGENT_KEY" | sed "s/'/''/g")
-    cat > "$ETC_DIR/agent.yaml" <<EOF
+    (
+        umask 077
+        cat > "$ETC_DIR/agent.yaml" <<EOF
 panel_url: '$YAML_PANEL_URL'
 agent_key: '$YAML_AGENT_KEY'
 server_id: $SERVER_ID
@@ -86,6 +97,7 @@ traffic_interval: 60
 collection:
   traffic: true
 EOF
+    )
 else
     echo "$ETC_DIR/agent.yaml already exists; keeping it"
 fi
