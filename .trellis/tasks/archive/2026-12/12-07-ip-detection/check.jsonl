@@ -1,0 +1,8 @@
+{"file": ".trellis/tasks/12-07-ip-detection/prd.md", "reason": "逐条核对验收标准"}
+{"file": ".trellis/tasks/12-07-ip-detection/design.md", "reason": "核对实现与设计一致"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "验证命令与红线（liveness 不被检测上报影响）"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "错误矩阵核对（404/409/422/幂等）"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "迁移与幂等写法核对"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端验证命令（typecheck/lint/build）"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "契约→handler→client→types.ts 四处同步核对"}
+{"file": "docs/api-contract.md", "reason": "契约与实现一致性核对"}
