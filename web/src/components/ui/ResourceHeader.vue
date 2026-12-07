@@ -27,14 +27,6 @@ defineSlots<{
 
 <template>
   <header class="resource-header">
-    <RouterLink
-      class="resource-back"
-      :to="backTo"
-    >
-      <ArrowLeft :size="15" />
-      <span>{{ backLabel }}</span>
-    </RouterLink>
-
     <div class="resource-header-main">
       <div class="resource-identity">
         <span
@@ -43,19 +35,35 @@ defineSlots<{
         >
           <component
             :is="icon"
-            :size="22"
+            :size="20"
           />
           <span v-if="monogram">{{ monogram }}</span>
         </span>
         <div class="resource-copy">
-          <span class="resource-eyebrow">{{ eyebrow }}</span>
+          <div class="resource-kicker-row">
+            <RouterLink
+              class="resource-back"
+              :to="backTo"
+            >
+              <ArrowLeft :size="13" />
+              <span>{{ backLabel }}</span>
+            </RouterLink>
+            <span
+              class="resource-kicker-sep"
+              aria-hidden="true"
+            >/</span>
+            <span class="resource-eyebrow">{{ eyebrow }}</span>
+          </div>
           <div class="resource-title-row">
             <h1>{{ title }}</h1>
             <slot name="status" />
+            <p
+              v-if="subtitle"
+              class="resource-subtitle"
+            >
+              {{ subtitle }}
+            </p>
           </div>
-          <p v-if="subtitle">
-            {{ subtitle }}
-          </p>
         </div>
       </div>
 
@@ -79,7 +87,7 @@ defineSlots<{
 <style scoped>
 .resource-header {
   position: relative;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
   overflow: hidden;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -87,19 +95,48 @@ defineSlots<{
   box-shadow: var(--shadow-card);
 }
 
-.resource-back {
-  display: inline-flex;
-  min-height: 34px;
+.resource-header::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 3px;
+  background: var(--color-brand-gradient);
+}
+
+.resource-kicker-row {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin: 14px 20px 0;
+  margin-bottom: 4px;
+}
+
+.resource-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-muted);
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
   font-weight: 600;
+  line-height: 1.4;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
 .resource-back:hover {
+  border-color: var(--color-primary-border);
+  background: var(--color-primary-soft);
   color: var(--color-primary);
+}
+
+.resource-kicker-sep {
+  color: var(--color-border-strong);
+  font-size: var(--font-size-xs);
 }
 
 .resource-header-main {
@@ -107,29 +144,30 @@ defineSlots<{
   min-width: 0;
   align-items: center;
   justify-content: space-between;
-  gap: var(--spacing-lg);
-  padding: 12px 20px 22px;
+  gap: var(--spacing-md);
+  padding: 14px 18px;
 }
 
 .resource-identity {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
 }
 
 .resource-icon {
   display: grid;
-  width: 52px;
-  height: 52px;
+  width: 44px;
+  height: 44px;
   flex: none;
   place-items: center;
   border: 1px solid var(--color-primary-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: var(--color-primary-soft);
   color: var(--color-primary);
   font-size: 12px;
   font-weight: 800;
+  box-shadow: var(--shadow-sm);
 }
 
 .resource-icon span {
@@ -141,36 +179,36 @@ defineSlots<{
 }
 
 .resource-eyebrow {
-  display: block;
-  margin-bottom: 3px;
-  color: var(--color-text-secondary);
+  color: var(--color-primary);
   font-size: var(--font-size-xs);
   font-weight: 700;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
 }
 
 .resource-title-row {
   display: flex;
   min-width: 0;
-  align-items: center;
+  align-items: baseline;
   flex-wrap: wrap;
-  gap: 9px;
+  gap: 8px;
 }
 
 .resource-title-row h1 {
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-  font-size: clamp(24px, 2.5vw, 30px);
-  font-weight: 780;
-  line-height: 1.2;
+  font-size: clamp(20px, 2vw, 24px);
+  font-weight: 760;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
 }
 
-.resource-copy p {
-  margin: 5px 0 0;
+.resource-subtitle {
+  margin: 0;
   overflow-wrap: anywhere;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
 }
 
 .resource-actions {
@@ -179,7 +217,7 @@ defineSlots<{
   align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: var(--spacing-sm);
+  gap: 6px;
 }
 
 .resource-meta {
@@ -196,11 +234,11 @@ defineSlots<{
   min-width: 150px;
   flex: 1 1 180px;
   align-items: center;
-  gap: 8px;
-  padding: 10px 18px;
+  gap: 7px;
+  padding: 7px 16px;
   border-left: 1px solid var(--color-border);
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
 }
 
 .resource-meta :deep(.resource-meta-item:first-child) {
@@ -224,12 +262,8 @@ defineSlots<{
     padding-inline: var(--spacing-md);
   }
 
-  .resource-back {
-    margin-inline: var(--spacing-md);
-  }
-
   .resource-title-row h1 {
-    font-size: 23px;
+    font-size: 21px;
   }
 
   .resource-actions {

@@ -245,21 +245,25 @@ async function save() {
 
 <style scoped>
 .auth-count {
-  padding: 4px 9px;
+  padding: 3px 10px;
+  border: 1px solid var(--color-primary-border);
   border-radius: var(--radius-full);
-  background: var(--color-surface-muted);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .saved-tip {
   color: var(--color-success);
   font-size: var(--font-size-sm);
+  font-weight: 600;
 }
 
 .tip {
-  margin: var(--spacing-xs) 0 var(--spacing-sm);
+  margin: 8px 0 14px;
   font-size: var(--font-size-sm);
 }
 

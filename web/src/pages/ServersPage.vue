@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Activity, CalendarClock, GripVertical, Pencil, Plus, Server, ServerOff, Trash2 } from 'lucide-vue-next'
+import { Activity, CalendarClock, Check, Copy, GripVertical, Pencil, Plus, Server, ServerOff, Trash2 } from 'lucide-vue-next'
 import { deleteServer, listServers, reorderServers } from '@/api/servers'
 import { errorMessage } from '@/api/http'
 import type { Paged, Server as ServerItem } from '@/api/types'
@@ -14,6 +14,7 @@ import ServerFormDialog from '@/components/ServerFormDialog.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import MetricStrip, { type MetricStripItem } from '@/components/ui/MetricStrip.vue'
+import { copyText } from '@/utils/clipboard'
 import { formatBytes, formatDate } from '@/utils/format'
 import { serverStatusInfo } from '@/utils/labels'
 import { useOverviewStore } from '@/stores/overview'
@@ -34,10 +35,12 @@ const billingTarget = ref<ServerItem | null>(null)
 const deleteTarget = ref<ServerItem | null>(null)
 const deleting = ref(false)
 const ordering = ref(false)
+const copiedIpKey = ref('')
+let copiedIpTimer: ReturnType<typeof setTimeout> | null = null
 
 const columns: Column[] = [
-  { key: 'name', label: '名称', width: '30%' },
-  { key: 'ip', label: 'IP', width: '15%' },
+  { key: 'name', label: '名称', width: '27%' },
+  { key: 'ip', label: 'IP', width: '18%' },
   { key: 'status', label: '状态', width: '9%' },
   { key: 'traffic', label: '流量', width: '16%' },
   { key: 'price', label: '价格', width: '9%' },
@@ -71,6 +74,25 @@ const metrics = computed<MetricStripItem[]>(() => {
     },
   ]
 })
+
+function primaryIpv4(row: ServerItem): string {
+  return row.ip || row.observed_ip || ''
+}
+
+function primaryIpv6(row: ServerItem): string {
+  return row.ipv6 || row.observed_ipv6 || ''
+}
+
+async function copyIp(key: string, value: string) {
+  if (!value) return
+  const ok = await copyText(value)
+  if (!ok) return
+  copiedIpKey.value = key
+  if (copiedIpTimer) clearTimeout(copiedIpTimer)
+  copiedIpTimer = setTimeout(() => {
+    if (copiedIpKey.value === key) copiedIpKey.value = ''
+  }, 1500)
+}
 
 function editServer(row: ServerItem) {
   editTarget.value = row
@@ -162,6 +184,10 @@ async function confirmDelete() {
 onMounted(() => {
   void load()
 })
+
+onBeforeUnmount(() => {
+  if (copiedIpTimer) clearTimeout(copiedIpTimer)
+})
 </script>
 
 <template>
@@ -224,12 +250,53 @@ onMounted(() => {
         </template>
         <template #cell-ip="{ row }">
           <div class="ip-cell">
-            <span class="mono">{{ row.ip || row.observed_ip || '—' }}</span>
-            <span
-              v-if="row.ipv6 || row.observed_ipv6"
-              class="mono ip-v6"
-              :title="row.ipv6 || row.observed_ipv6"
-            >{{ row.ipv6 || row.observed_ipv6 }}</span>
+            <div class="ip-line">
+              <span class="mono ip-text">{{ primaryIpv4(row) || '—' }}</span>
+              <button
+                v-if="primaryIpv4(row)"
+                type="button"
+                class="ip-copy-btn"
+                :class="{ copied: copiedIpKey === `${row.id}:v4` }"
+                :aria-label="`复制 ${row.name} 的 IPv4 地址`"
+                :title="copiedIpKey === `${row.id}:v4` ? '已复制' : '复制 IPv4'"
+                @click.stop="copyIp(`${row.id}:v4`, primaryIpv4(row))"
+              >
+                <Check
+                  v-if="copiedIpKey === `${row.id}:v4`"
+                  :size="13"
+                />
+                <Copy
+                  v-else
+                  :size="13"
+                />
+              </button>
+            </div>
+            <div
+              v-if="primaryIpv6(row)"
+              class="ip-line"
+            >
+              <span
+                class="mono ip-v6"
+                :title="primaryIpv6(row)"
+              >{{ primaryIpv6(row) }}</span>
+              <button
+                type="button"
+                class="ip-copy-btn"
+                :class="{ copied: copiedIpKey === `${row.id}:v6` }"
+                :aria-label="`复制 ${row.name} 的 IPv6 地址`"
+                :title="copiedIpKey === `${row.id}:v6` ? '已复制' : '复制 IPv6'"
+                @click.stop="copyIp(`${row.id}:v6`, primaryIpv6(row))"
+              >
+                <Check
+                  v-if="copiedIpKey === `${row.id}:v6`"
+                  :size="13"
+                />
+                <Copy
+                  v-else
+                  :size="13"
+                />
+              </button>
+            </div>
           </div>
         </template>
         <template #cell-status="{ row }">
@@ -325,19 +392,26 @@ onMounted(() => {
 .table-card { min-width: 0; }
 .server-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .drag-handle { flex: none; color: var(--color-text-secondary); cursor: grab; }
-.server-name { color: var(--color-text); font-weight: 650; overflow-wrap: anywhere; }
-.region-chip { flex: none; padding: 2px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-full); color: var(--color-text-secondary); font-size: var(--font-size-xs); }
+.server-name { color: var(--color-text); font-weight: 650; overflow-wrap: anywhere; transition: color 0.15s ease; }
+.server-name:hover { color: var(--color-primary); }
+.region-chip { flex: none; padding: 2px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-full); background: var(--color-surface-muted); color: var(--color-text-secondary); font-size: var(--font-size-xs); }
 .server-meta { color: var(--color-text-secondary); }
 .mono { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ip-cell { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
-.ip-v6 { overflow: hidden; max-width: 100%; color: var(--color-text-secondary); text-overflow: ellipsis; }
+.ip-line { display: inline-flex; max-width: 100%; min-width: 0; align-items: center; gap: 4px; }
+.ip-text { overflow: hidden; min-width: 0; text-overflow: ellipsis; }
+.ip-v6 { overflow: hidden; min-width: 0; color: var(--color-text-secondary); font-size: var(--font-size-xs); text-overflow: ellipsis; }
+.ip-copy-btn { display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--color-text-secondary); cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; }
+.ip-copy-btn:hover { background: var(--color-primary-soft); color: var(--color-primary); }
+.ip-copy-btn.copied { background: var(--color-success-soft); color: var(--color-success); }
+.ip-copy-btn:focus-visible { outline: 2px solid var(--color-focus-ring); }
 .row-actions { display: flex; justify-content: flex-end; gap: 2px; }
-.icon-action { display: inline-grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text); cursor: pointer; }
-.icon-action:hover { background: var(--color-surface-muted); }
+.icon-action { display: inline-grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; }
+.icon-action:hover { background: var(--color-primary-soft); color: var(--color-primary); }
 .icon-action.danger { color: var(--color-danger); }
+.icon-action.danger:hover { background: var(--color-danger-soft); color: var(--color-danger); }
 .icon-action:focus-visible { outline: 2px solid var(--color-focus-ring); }
 :deep(.data-table) { min-width: 1000px; }
-:deep(.badge.success) { background: var(--color-primary); color: var(--color-on-primary); }
-:deep(.data-table th) { height: 38px; padding: 0 12px; font-size: var(--font-size-sm); color: var(--color-text); }
+:deep(.data-table th) { height: 40px; padding: 0 12px; font-size: var(--font-size-xs); }
 :deep(.data-table td) { height: 52px; padding: 8px 12px; }
 </style>

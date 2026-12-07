@@ -49,30 +49,64 @@ const { copied: linkCopied, copy: copyLink } = useCopyFeedback()
 
 const usernamePattern = /^[A-Za-z0-9_.-]{1,64}$/
 
+let subscriptionSeq = 0
+let qrSeq = 0
+
 watch(
   () => props.user.id,
-  async () => {
+  async (userId) => {
+    const seq = ++subscriptionSeq
     tokenRevealed.value = null
     statusDraft.value = props.user.status === 'disabled' ? 'disabled' : 'active'
     usernameDraft.value = props.user.username
     editingUsername.value = false
+    subscription.value = { configured: false, url: null }
     loadingSubscription.value = true
-    try { subscription.value = await getUserSubscription(props.user.id) } catch (err) { error.value = errorMessage(err) } finally { loadingSubscription.value = false }
+    try {
+      const next = await getUserSubscription(userId)
+      if (seq !== subscriptionSeq) return
+      subscription.value = next
+    } catch (err) {
+      if (seq !== subscriptionSeq) return
+      error.value = errorMessage(err)
+    } finally {
+      if (seq === subscriptionSeq) loadingSubscription.value = false
+    }
   },
   { immediate: true },
 )
 
 async function provisionSubscription() {
+  const userId = props.user.id
+  const seq = ++subscriptionSeq
   loadingSubscription.value = true
-  try { subscription.value = await createUserSubscription(props.user.id) } catch (err) { error.value = errorMessage(err) } finally { loadingSubscription.value = false }
+  try {
+    const next = await createUserSubscription(userId)
+    if (seq !== subscriptionSeq) return
+    subscription.value = next
+  } catch (err) {
+    if (seq !== subscriptionSeq) return
+    error.value = errorMessage(err)
+  } finally {
+    if (seq === subscriptionSeq) loadingSubscription.value = false
+  }
 }
 
 async function rotateSubscription() {
+  const userId = props.user.id
+  const seq = ++subscriptionSeq
   rotatingSubscription.value = true
   try {
-    subscription.value = await rotateUserSubscription(props.user.id)
+    const next = await rotateUserSubscription(userId)
+    if (seq !== subscriptionSeq) return
+    subscription.value = next
     showRotateConfirm.value = false
-  } catch (err) { error.value = errorMessage(err) } finally { rotatingSubscription.value = false }
+  } catch (err) {
+    if (seq !== subscriptionSeq) return
+    error.value = errorMessage(err)
+  } finally {
+    if (seq === subscriptionSeq) rotatingSubscription.value = false
+  }
 }
 
 const subscriptionUrl = computed(() => subscription.value.url ?? '')
@@ -80,14 +114,18 @@ const subscriptionUrl = computed(() => subscription.value.url ?? '')
 watch(
   subscriptionUrl,
   async (url) => {
+    const seq = ++qrSeq
     qrError.value = ''
     if (!url) {
       qrDataUrl.value = ''
       return
     }
     try {
-      qrDataUrl.value = await toDataURL(url, { margin: 1, width: 264 })
+      const dataUrl = await toDataURL(url, { margin: 1, width: 264 })
+      if (seq !== qrSeq) return
+      qrDataUrl.value = dataUrl
     } catch {
+      if (seq !== qrSeq) return
       qrDataUrl.value = ''
       qrError.value = '二维码生成失败，请复制链接手动导入'
     }
@@ -507,11 +545,12 @@ async function expireNow() {
 .subscription-item {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
-  margin-bottom: var(--spacing-lg);
-  padding: var(--spacing-md);
+  gap: 10px;
+  margin-bottom: 20px;
+  padding: 16px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
 }
 
 .subscription-row {
@@ -527,11 +566,11 @@ async function expireNow() {
   min-width: 200px;
   overflow: hidden;
   padding: 8px 12px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  border: 1px solid var(--color-code-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-code-bg);
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -539,7 +578,7 @@ async function expireNow() {
 .sub-actions {
   display: inline-flex;
   align-items: center;
-  gap: var(--spacing-sm);
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -548,29 +587,38 @@ async function expireNow() {
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-sm);
+  margin-top: 4px;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
 }
 
 .client-grid-hint {
   font-size: var(--font-size-xs);
+  font-weight: 400;
 }
 
 .client-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: var(--spacing-sm);
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
 }
 
 .client-card {
   display: flex;
   align-items: center;
-  gap: var(--spacing-sm);
+  gap: 10px;
   min-width: 0;
-  padding: var(--spacing-sm) var(--spacing-md);
+  padding: 10px 12px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: var(--color-surface);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.client-card:hover {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-sm);
 }
 
 .client-btn {
@@ -579,13 +627,22 @@ async function expireNow() {
   align-items: center;
   justify-content: center;
   min-height: 28px;
-  padding: 3px 14px;
+  padding: 3px 12px;
   border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  border-radius: var(--radius-full);
+  font-size: var(--font-size-xs);
+  font-weight: 650;
   cursor: pointer;
   white-space: nowrap;
+  transition: filter 0.15s ease, transform 0.12s ease;
+}
+
+.client-btn:hover {
+  filter: brightness(0.95);
+}
+
+.client-btn:active {
+  transform: translateY(1px);
 }
 
 .accent-info .client-icon {
@@ -682,18 +739,18 @@ async function expireNow() {
 .basic-card .user-info-grid {
   grid-template-columns: minmax(0, 1fr);
   gap: 0 var(--spacing-xl);
-  padding: var(--spacing-md) var(--spacing-lg);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  padding: 0;
 }
 
 .user-info-heading {
   grid-column: 1 / -1;
-  margin: 0;
-  padding: 0 0 var(--spacing-xs);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  margin: 0 0 4px;
+  padding: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 
 .user-info-grid > .info-item:not(.actions-item) {
@@ -702,15 +759,15 @@ async function expireNow() {
   justify-content: space-between;
   gap: var(--spacing-md);
   min-width: 0;
-  min-height: 62px;
-  padding: var(--spacing-sm) 0;
+  min-height: 50px;
+  padding: 9px 0;
   border-bottom: 1px solid var(--color-border);
 }
 
 .user-info-grid > .info-item:not(.actions-item) > :last-child {
   min-width: 0;
   font-size: var(--font-size-sm);
-  font-weight: 500;
+  font-weight: 550;
   text-align: right;
 }
 
@@ -738,7 +795,11 @@ async function expireNow() {
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-md);
-  padding-top: var(--spacing-md);
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
 }
 
 .actions-item .actions-row {

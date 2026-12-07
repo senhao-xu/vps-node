@@ -624,36 +624,38 @@ onUnmounted(() => {
             @dismiss="pollStates.back_route.error = ''"
           />
 
-          <div
-            v-for="group in backRouteGroups"
-            :key="group.city"
-            class="backroute-group"
-          >
-            <h3 class="backroute-group-title">
-              {{ group.label }}
-            </h3>
-            <table
-              v-if="group.snapshot"
-              class="backroute-table"
+          <div class="backroute-grid">
+            <div
+              v-for="group in backRouteGroups"
+              :key="group.city"
+              class="backroute-tile"
             >
-              <tbody>
-                <tr
-                  v-for="row in group.rows"
-                  :key="row.label"
-                >
-                  <th scope="row">
-                    {{ row.label }}
-                  </th>
-                  <td>
-                    <StatusBadge v-bind="row.info" />
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-            <span
-              v-else
-              class="backroute-unknown"
-            >未检测</span>
+              <h3 class="backroute-group-title">
+                {{ group.label }}
+              </h3>
+              <table
+                v-if="group.snapshot"
+                class="backroute-table"
+              >
+                <tbody>
+                  <tr
+                    v-for="row in group.rows"
+                    :key="row.label"
+                  >
+                    <th scope="row">
+                      {{ row.label }}
+                    </th>
+                    <td>
+                      <StatusBadge v-bind="row.info" />
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              <span
+                v-else
+                class="backroute-unknown"
+              >未检测</span>
+            </div>
           </div>
 
           <p class="detection-footnote">
@@ -724,7 +726,13 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.detections-page {
+  max-width: 1480px;
+}
+
 .detections-page .card {
+  display: flex;
+  flex-direction: column;
   margin-top: 0;
 }
 
@@ -746,6 +754,8 @@ onUnmounted(() => {
 .detection-head {
   align-items: flex-start;
   margin-bottom: var(--spacing-md);
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--color-border);
 }
 
 .detection-head-copy {
@@ -791,20 +801,23 @@ onUnmounted(() => {
 }
 
 .detection-footnote {
-  margin: var(--spacing-sm) 0 0;
+  margin: auto 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-border);
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
 }
 
 .detection-footnote strong {
   color: var(--color-text);
   font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 
 .detections-row {
   display: grid;
   gap: var(--spacing-md);
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .detections-row .card + .card {
@@ -812,30 +825,38 @@ onUnmounted(() => {
 }
 
 .unlock-group {
-  margin-top: var(--spacing-md);
+  margin-bottom: var(--spacing-md);
 }
 
 .unlock-group-title {
-  margin: 0 0 var(--spacing-sm);
+  margin: 0 0 8px;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: 650;
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .unlock-grid {
   display: grid;
-  gap: var(--spacing-sm);
+  gap: 8px;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
 }
 
 .unlock-tile {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-sm) var(--spacing-md);
+  gap: 8px;
+  padding: 10px 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-muted);
+  transition: border-color 0.15s ease;
+}
+
+.unlock-tile:hover,
+.backroute-tile:hover {
+  border-color: var(--color-border-strong);
 }
 
 .unlock-platform {
@@ -862,15 +883,32 @@ onUnmounted(() => {
   font-size: var(--font-size-sm);
 }
 
-.backroute-group {
-  margin-top: var(--spacing-md);
+.backroute-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: var(--spacing-md);
+}
+
+.backroute-tile {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  transition: border-color 0.15s ease;
 }
 
 .backroute-group-title {
-  margin: 0 0 var(--spacing-sm);
-  color: var(--color-text-secondary);
+  margin: 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text);
   font-size: var(--font-size-sm);
-  font-weight: 650;
+  font-weight: 700;
 }
 
 .backroute-table {
@@ -881,9 +919,13 @@ onUnmounted(() => {
 
 .backroute-table th,
 .backroute-table td {
-  padding: 6px 0;
+  padding: 5px 0;
   border-bottom: 1px solid var(--color-border);
   text-align: left;
+}
+
+.backroute-table td {
+  text-align: right;
 }
 
 .backroute-table tr:last-child th,
@@ -892,7 +934,7 @@ onUnmounted(() => {
 }
 
 .backroute-table th {
-  width: 64px;
+  width: 48px;
   color: var(--color-text-secondary);
   font-weight: 500;
 }
@@ -923,7 +965,17 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
+@media (max-width: 1120px) {
+  .detections-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 700px) {
+  .backroute-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .detection-head,
   .detection-actions {
     align-items: stretch;

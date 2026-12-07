@@ -138,7 +138,11 @@ async function submit() {
   align-items: center;
   justify-content: center;
   padding: var(--spacing-lg);
-  background: var(--color-bg);
+  background-color: var(--color-bg);
+  background-image:
+    var(--color-surface-glow),
+    radial-gradient(var(--color-grid-dot) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px;
 }
 
 .theme-switch {
@@ -149,65 +153,83 @@ async function submit() {
 
 .login-wrap {
   display: flex;
-  width: min(390px, 100%);
+  width: min(408px, 100%);
   flex-direction: column;
-  gap: var(--spacing-md);
+  gap: 20px;
 }
 
 .login-heading {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 11px;
 }
 
 .brand-mark {
   display: grid;
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
   place-items: center;
-  border-radius: var(--radius-sm);
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  font-size: var(--font-size-xs);
-  font-weight: 800;
+  border-radius: var(--radius-md);
+  background: var(--color-shell-badge-bg);
+  color: var(--color-shell-badge-fg);
+  font-size: 13px;
+  font-weight: 850;
+  letter-spacing: 0.02em;
+  box-shadow: var(--shadow-hover);
 }
 
 .login-title {
   margin: 0;
   font-size: var(--font-size-xl);
   font-weight: 800;
-  letter-spacing: 0;
+  letter-spacing: -0.02em;
 }
 
 .login-sub {
   margin: 0;
-  padding-left: 10px;
-  border-left: 1px solid var(--color-border);
+  padding-left: 11px;
+  border-left: 1px solid var(--color-border-strong);
   font-size: var(--font-size-sm);
+  font-weight: 500;
 }
 
 .login-form {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 20px;
+  gap: 16px;
+  overflow: hidden;
+  padding: 28px 26px 26px;
+  box-shadow: var(--shadow-dialog);
+}
+
+.login-form::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 3px;
+  background: var(--color-brand-gradient);
 }
 
 .login-card-title {
   margin: 0;
-  font-size: var(--font-size-lg);
-  font-weight: 700;
-  letter-spacing: 0;
+  font-size: 19px;
+  font-weight: 750;
+  letter-spacing: -0.015em;
 }
 
 .login-card-desc {
-  margin: -8px 0 0;
+  margin: -10px 0 2px;
   font-size: var(--font-size-sm);
 }
 
 .login-form .btn {
   width: 100%;
+  margin-top: 4px;
+  min-height: 42px;
 }
 
 @media (max-width: 480px) {

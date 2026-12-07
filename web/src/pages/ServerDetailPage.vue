@@ -149,6 +149,12 @@ const serverId = computed(() => {
   return Number.isInteger(id) && id > 0 ? id : null
 })
 
+function barTone(percent: number): 'primary' | 'warning' | 'danger' {
+  if (percent >= 90) return 'danger'
+  if (percent >= 75) return 'warning'
+  return 'primary'
+}
+
 const serverMetrics = computed<MetricStripItem[]>(() => {
   const current = server.value
   if (!current) return []
@@ -158,21 +164,24 @@ const serverMetrics = computed<MetricStripItem[]>(() => {
       label: 'CPU',
       value: formatPercent(current.cpu_percent),
       icon: Cpu,
-      tone: current.cpu_percent >= 80 ? 'warning' : 'default',
+      tone: current.cpu_percent >= 90 ? 'danger' : current.cpu_percent >= 75 ? 'warning' : 'default',
+      bar: { percent: current.cpu_percent, tone: barTone(current.cpu_percent) },
     },
     {
       key: 'memory',
       label: '内存',
       value: formatPercent(current.memory_percent),
       icon: MemoryStick,
-      tone: current.memory_percent >= 80 ? 'warning' : 'default',
+      tone: current.memory_percent >= 90 ? 'danger' : current.memory_percent >= 75 ? 'warning' : 'default',
+      bar: { percent: current.memory_percent, tone: barTone(current.memory_percent) },
     },
     {
       key: 'disk',
       label: '磁盘',
       value: formatPercent(current.disk_percent),
       icon: HardDrive,
-      tone: current.disk_percent >= 80 ? 'warning' : 'default',
+      tone: current.disk_percent >= 90 ? 'danger' : current.disk_percent >= 75 ? 'warning' : 'default',
+      bar: { percent: current.disk_percent, tone: barTone(current.disk_percent) },
     },
     {
       key: 'users',
@@ -185,6 +194,7 @@ const serverMetrics = computed<MetricStripItem[]>(() => {
       key: 'uptime',
       label: '运行时间',
       value: formatDuration(current.uptime_seconds),
+      hint: current.agent ? `Agent ${current.agent.version || '已连接'}` : 'Agent 未注册',
       icon: Activity,
     },
   ]
@@ -460,191 +470,190 @@ onMounted(() => {
         <main class="detail-main">
           <section
             id="nodes"
-            class="detail-section"
+            class="detail-section card"
           >
-            <div class="section-heading">
-              <div class="section-heading-copy">
-                <h2>节点拓扑</h2>
-                <p>查看并维护该服务器承载的协议、端口和节点状态。</p>
-              </div>
-            </div>
-            <div class="card">
-              <div class="card-head">
+            <div class="card-head">
+              <div class="card-head-copy">
                 <h2 class="card-title">
-                  节点（{{ server.nodes.length }}）
+                  节点拓扑
+                  <span class="title-count">{{ server.nodes.length }}</span>
                 </h2>
-                <div class="node-head-actions">
-                  <RouterLink
-                    class="btn secondary small"
-                    :to="`/nodes?server_id=${server.id}`"
-                  >
-                    在节点页查看
-                  </RouterLink>
-                  <button
-                    type="button"
-                    class="btn small"
-                    @click="showNodeDialog = true"
-                  >
-                    添加节点
-                  </button>
-                </div>
+                <p class="card-desc">
+                  维护该服务器承载的协议、端口与运行状态
+                </p>
               </div>
-              <DataTable
-                :columns="nodeColumns"
-                :rows="server.nodes"
-                :row-key="(row) => row.id"
-                :loading="loading"
-                :bordered="false"
-                aria-label="服务器节点列表"
-              >
-                <template #cell-protocol="{ row }">
-                  {{ protocolLabel(row.protocol) }}
-                </template>
-                <template #cell-status="{ row }">
-                  <StatusBadge v-bind="nodeStatusInfo(row.status)" />
-                </template>
-                <template #cell-actions="{ row }">
-                  <OverflowMenu
-                    :items="nodeActions(row)"
-                    :label="`节点 ${row.name} 的操作`"
-                  />
-                </template>
-                <template #empty>
-                  该服务器还没有节点，点击右上角添加
-                </template>
-              </DataTable>
+              <div class="node-head-actions">
+                <RouterLink
+                  class="btn secondary small"
+                  :to="`/nodes?server_id=${server.id}`"
+                >
+                  在节点页查看
+                </RouterLink>
+                <button
+                  type="button"
+                  class="btn small"
+                  @click="showNodeDialog = true"
+                >
+                  添加节点
+                </button>
+              </div>
             </div>
+            <DataTable
+              :columns="nodeColumns"
+              :rows="server.nodes"
+              :row-key="(row) => row.id"
+              :loading="loading"
+              :bordered="false"
+              aria-label="服务器节点列表"
+            >
+              <template #cell-protocol="{ row }">
+                <span class="chip">{{ protocolLabel(row.protocol) }}</span>
+              </template>
+              <template #cell-status="{ row }">
+                <StatusBadge v-bind="nodeStatusInfo(row.status)" />
+              </template>
+              <template #cell-actions="{ row }">
+                <OverflowMenu
+                  :items="nodeActions(row)"
+                  :label="`节点 ${row.name} 的操作`"
+                />
+              </template>
+              <template #empty>
+                该服务器还没有节点，点击右上角添加
+              </template>
+            </DataTable>
           </section>
 
           <section
             id="agent"
-            class="detail-section"
+            class="detail-section card"
           >
-            <div class="section-heading">
-              <div class="section-heading-copy">
-                <h2>Agent 管理</h2>
-                <p>管理 Agent Key、安装方式和运行端连接状态。</p>
+            <div class="card-head">
+              <div class="card-head-copy">
+                <h2 class="card-title">
+                  Agent 管理
+                </h2>
+                <p class="card-desc">
+                  管理 Agent Key、安装命令与运行端连接状态
+                </p>
               </div>
             </div>
-            <div class="card">
-              <h2 class="card-title">
-                Agent
-              </h2>
-              <div
-                v-if="server.agent"
-                class="info-grid"
-              >
-                <div class="info-item">
-                  <span class="info-label">Agent ID</span>
-                  <span>{{ server.agent.id }}</span>
-                </div>
-                <div class="info-item">
-                  <span class="info-label">版本</span>
-                  <span>{{ server.agent.version || '—' }}</span>
-                </div>
-                <div class="info-item">
-                  <span class="info-label">最后心跳</span>
-                  <span>
-                    {{ server.agent.last_seen_at ? formatDateTime(server.agent.last_seen_at) : '从未' }}
-                    <span
-                      v-if="server.agent.last_seen_at"
-                      class="text-secondary"
-                    >
-                      （{{ formatRelative(server.agent.last_seen_at) }}）
-                    </span>
-                  </span>
-                </div>
-                <div class="info-item">
-                  <span class="info-label">连接时间</span>
-                  <span>{{ formatDateTime(server.agent.connected_at) }}</span>
-                </div>
+            <div
+              v-if="server.agent"
+              class="agent-meta-grid"
+            >
+              <div class="agent-meta-item">
+                <span class="info-label">Agent ID</span>
+                <strong class="mono">{{ server.agent.id }}</strong>
               </div>
-              <p
-                v-else
-                class="text-secondary agent-missing"
-              >
-                该服务器还没有 Agent 连接。生成 Agent Key 并在节点上配置后即可接入。
-              </p>
-
-              <div class="agent-key-block">
-                <div class="install-head">
-                  <span class="install-title">Agent Key</span>
-                  <div class="token-actions">
-                    <button
-                      v-if="agentKey"
-                      type="button"
-                      class="btn secondary small"
-                      :disabled="generatingAgentKey"
-                      @click="showResetKeyConfirm = true"
-                    >
-                      <RefreshCw :size="14" />
-                      重置
-                    </button>
-                    <button
-                      v-else
-                      type="button"
-                      class="btn small"
-                      :disabled="generatingAgentKey"
-                      @click="generateAgentKeyNow"
-                    >
-                      {{ generatingAgentKey ? '生成中…' : '生成 Agent Key' }}
-                    </button>
-                  </div>
-                </div>
-                <ErrorBanner
-                  :message="agentKeyError"
-                  @dismiss="agentKeyError = ''"
-                />
-                <div
-                  v-if="agentKey"
-                  class="agent-key-value"
+              <div class="agent-meta-item">
+                <span class="info-label">版本</span>
+                <strong class="mono">{{ server.agent.version || '—' }}</strong>
+              </div>
+              <div class="agent-meta-item">
+                <span class="info-label">最后心跳</span>
+                <strong>
+                  {{ server.agent.last_seen_at ? formatDateTime(server.agent.last_seen_at) : '从未' }}
+                </strong>
+                <span
+                  v-if="server.agent.last_seen_at"
+                  class="agent-meta-sub"
                 >
-                  <code class="mono">{{ agentKey }}</code>
+                  {{ formatRelative(server.agent.last_seen_at) }}
+                </span>
+              </div>
+              <div class="agent-meta-item">
+                <span class="info-label">连接时间</span>
+                <strong>{{ formatDateTime(server.agent.connected_at) }}</strong>
+              </div>
+            </div>
+            <p
+              v-else
+              class="text-secondary agent-missing"
+            >
+              该服务器还没有 Agent 连接。生成 Agent Key 并在节点上配置后即可接入。
+            </p>
+
+            <div class="agent-key-block">
+              <div class="install-head">
+                <span class="install-title">Agent Key</span>
+                <div class="token-actions">
                   <button
+                    v-if="agentKey"
                     type="button"
                     class="btn secondary small"
-                    @click="copyAgentKey"
+                    :disabled="generatingAgentKey"
+                    @click="showResetKeyConfirm = true"
                   >
-                    <Copy :size="14" />
-                    {{ keyCopied ? '已复制' : '复制' }}
+                    <RefreshCw :size="14" />
+                    重置
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="btn small"
+                    :disabled="generatingAgentKey"
+                    @click="generateAgentKeyNow"
+                  >
+                    {{ generatingAgentKey ? '生成中…' : '生成 Agent Key' }}
                   </button>
                 </div>
-                <p
-                  v-else-if="agentKeyLoading"
-                  class="install-hint"
-                >
-                  正在读取 Agent Key…
-                </p>
-                <p
-                  v-else
-                  class="install-hint"
-                >
-                  尚未生成 Agent Key。生成后请填入 Agent 的 <code class="mono">agent_key</code> 配置或 <code class="mono">AGENT_KEY</code> 环境变量；重置会立即使旧 Key 失效。
-                </p>
               </div>
+              <ErrorBanner
+                :message="agentKeyError"
+                @dismiss="agentKeyError = ''"
+              />
+              <div
+                v-if="agentKey"
+                class="agent-key-value"
+              >
+                <code class="mono">{{ agentKey }}</code>
+                <button
+                  type="button"
+                  class="btn secondary small"
+                  @click="copyAgentKey"
+                >
+                  <Copy :size="14" />
+                  {{ keyCopied ? '已复制' : '复制' }}
+                </button>
+              </div>
+              <p
+                v-else-if="agentKeyLoading"
+                class="install-hint"
+              >
+                正在读取 Agent Key…
+              </p>
+              <p
+                v-else
+                class="install-hint"
+              >
+                尚未生成 Agent Key。生成后请填入 Agent 的 <code class="mono">agent_key</code> 配置或 <code class="mono">AGENT_KEY</code> 环境变量；重置会立即使旧 Key 失效。
+              </p>
+            </div>
 
-              <div class="install-block">
-                <div class="install-head">
-                  <span class="install-title">Agent 安装</span>
-                  <SegmentedControl
-                    v-model="installTab"
-                    class="install-segmented"
-                    :items="installTabItems"
-                    aria-label="安装方式"
-                  />
-                </div>
-                <p
-                  v-if="agentKey === ''"
-                  class="install-hint"
-                >
-                  {{ agentKeyLoading ? '正在读取 Agent Key…' : '生成 Agent Key 后，安装命令会自动内嵌该 Key。' }}
-                </p>
-                <p
-                  v-else
-                  class="install-hint ok"
-                >
-                  已内嵌 Agent Key；重置后请同步更新节点配置与命令。
-                </p>
+            <div class="install-block">
+              <div class="install-head">
+                <span class="install-title">Agent 安装</span>
+                <SegmentedControl
+                  v-model="installTab"
+                  class="install-segmented"
+                  :items="installTabItems"
+                  aria-label="安装方式"
+                />
+              </div>
+              <p
+                v-if="agentKey === ''"
+                class="install-hint"
+              >
+                {{ agentKeyLoading ? '正在读取 Agent Key…' : '生成 Agent Key 后，安装命令会自动内嵌该 Key。' }}
+              </p>
+              <p
+                v-else
+                class="install-hint ok"
+              >
+                已内嵌 Agent Key；重置后请同步更新节点配置与命令。
+              </p>
+              <div class="code-panel">
                 <div class="install-code-head">
                   <span class="text-secondary">安装命令</span>
                   <button
@@ -657,77 +666,74 @@ onMounted(() => {
                   </button>
                 </div>
                 <pre class="install-code mono">{{ activeInstallCommand }}</pre>
-                <p class="install-note">
-                  {{ installNotes[installTab] }}
-                </p>
               </div>
+              <p class="install-note">
+                {{ installNotes[installTab] }}
+              </p>
             </div>
           </section>
 
           <section
             id="activity"
-            class="detail-section"
+            class="detail-section card"
           >
-            <div class="section-heading">
-              <div class="section-heading-copy">
-                <h2>访问活动</h2>
-                <p>检查用户、节点、目标地址和来源 IP 的最近访问记录。</p>
-              </div>
-            </div>
-            <div class="card">
-              <div class="card-head">
+            <div class="card-head">
+              <div class="card-head-copy">
                 <h2 class="card-title">
-                  访问站点
+                  访问活动
                 </h2>
-                <span class="text-secondary visit-count">共 {{ visitTotal }} 条</span>
+                <p class="card-desc">
+                  检查用户、节点、目标地址与来源 IP 的最近访问记录
+                </p>
               </div>
-              <ErrorBanner
-                :message="visitsError"
-                @dismiss="visitsError = ''"
-              />
-              <DataTable
-                :columns="visitColumns"
-                :rows="visits"
-                :row-key="(row) => row.id"
-                :loading="visitsLoading"
-                :bordered="false"
-                aria-label="服务器访问记录"
-              >
-                <template #cell-created_at="{ row }">
-                  {{ formatDateTime(row.created_at) }}
-                </template>
-                <template #cell-username="{ row }">
-                  <RouterLink :to="`/users/${row.user_id}`">
-                    {{ row.username }}
-                  </RouterLink>
-                </template>
-                <template #cell-node_name="{ row }">
-                  {{ row.node_name || '—' }}
-                </template>
-                <template #cell-target="{ row }">
-                  <span class="mono">{{ formatTarget(row) }}</span>
-                </template>
-                <template #cell-client_ip="{ row }">
-                  <span
-                    v-if="row.client_ip"
-                    class="mono"
-                  >{{ row.client_ip }}</span>
-                  <span
-                    v-else
-                    class="text-secondary"
-                  >—</span>
-                </template>
-                <template #empty>
-                  该服务器暂无访问记录
-                </template>
-              </DataTable>
-              <TablePaginator
-                :page="visitPage"
-                :page-size="visitPageSize"
-                :total="visitTotal"
-                @change="onVisitPageChange"
-              />
+              <span class="text-secondary visit-count">共 {{ visitTotal }} 条</span>
             </div>
+            <ErrorBanner
+              :message="visitsError"
+              @dismiss="visitsError = ''"
+            />
+            <DataTable
+              :columns="visitColumns"
+              :rows="visits"
+              :row-key="(row) => row.id"
+              :loading="visitsLoading"
+              :bordered="false"
+              aria-label="服务器访问记录"
+            >
+              <template #cell-created_at="{ row }">
+                {{ formatDateTime(row.created_at) }}
+              </template>
+              <template #cell-username="{ row }">
+                <RouterLink :to="`/users/${row.user_id}`">
+                  {{ row.username }}
+                </RouterLink>
+              </template>
+              <template #cell-node_name="{ row }">
+                {{ row.node_name || '—' }}
+              </template>
+              <template #cell-target="{ row }">
+                <span class="mono">{{ formatTarget(row) }}</span>
+              </template>
+              <template #cell-client_ip="{ row }">
+                <span
+                  v-if="row.client_ip"
+                  class="mono"
+                >{{ row.client_ip }}</span>
+                <span
+                  v-else
+                  class="text-secondary"
+                >—</span>
+              </template>
+              <template #empty>
+                该服务器暂无访问记录
+              </template>
+            </DataTable>
+            <TablePaginator
+              :page="visitPage"
+              :page-size="visitPageSize"
+              :total="visitTotal"
+              @change="onVisitPageChange"
+            />
           </section>
         </main>
 
@@ -738,8 +744,8 @@ onMounted(() => {
           <div class="detail-aside-inner">
             <section class="summary-panel">
               <div class="summary-panel-head">
-                <h2>运行摘要</h2>
-                <HeartPulse :size="17" />
+                <h2>运行概览</h2>
+                <HeartPulse :size="16" />
               </div>
               <dl class="summary-list">
                 <div class="summary-row">
@@ -748,40 +754,13 @@ onMounted(() => {
                 </div>
                 <div class="summary-row">
                   <dt>Agent 状态</dt>
-                  <dd>{{ server.agent ? '已注册' : '待注册' }}</dd>
+                  <dd>{{ server.agent ? `已注册 (${server.agent.version || '—'})` : '待注册' }}</dd>
                 </div>
-                <div class="summary-row">
-                  <dt>Agent 版本</dt>
-                  <dd class="mono">
-                    {{ server.agent?.version || '—' }}
-                  </dd>
-                </div>
-                <div class="summary-row">
-                  <dt>运行时间</dt>
-                  <dd>{{ formatDuration(server.uptime_seconds) }}</dd>
-                </div>
-                <div class="summary-row">
-                  <dt>在线用户</dt>
-                  <dd>{{ server.online_users }}</dd>
-                </div>
-              </dl>
-            </section>
-
-            <section class="summary-panel">
-              <div class="summary-panel-head">
-                <h2>资源与拓扑</h2>
-                <Waypoints :size="17" />
-              </div>
-              <dl class="summary-list">
                 <div class="summary-row">
                   <dt>资源压力</dt>
                   <dd :class="pressureClass">
-                    {{ pressureLabel }}
+                    {{ pressureLabel }} · {{ formatPercent(maxResourcePercent) }}
                   </dd>
-                </div>
-                <div class="summary-row">
-                  <dt>最高占用</dt>
-                  <dd>{{ formatPercent(maxResourcePercent) }}</dd>
                 </div>
                 <div class="summary-row">
                   <dt>节点数量</dt>
@@ -793,15 +772,19 @@ onMounted(() => {
                     r{{ server.revision }}
                   </dd>
                 </div>
+                <div class="summary-row">
+                  <dt>在线用户</dt>
+                  <dd>{{ server.online_users }}</dd>
+                </div>
               </dl>
               <div class="summary-panel-footer">
                 <div class="summary-callout">
-                  <ShieldCheck :size="16" />
+                  <ShieldCheck :size="15" />
                   <span v-if="server.agent">
-                    Agent 最近一次心跳为 {{ formatRelative(server.agent.last_seen_at) }}，配置由面板统一下发。
+                    Agent 最近心跳于 {{ formatRelative(server.agent.last_seen_at) }}，配置由面板统一下发。
                   </span>
                   <span v-else>
-                    生成 Agent Key 并完成 Agent 安装后，运行指标和节点配置才会开始同步。
+                    生成 Agent Key 并完成安装后，指标与节点配置才会开始同步。
                   </span>
                 </div>
               </div>
@@ -868,11 +851,45 @@ onMounted(() => {
 
 <style scoped>
 .detail-page {
-  max-width: 1440px;
+  max-width: 1480px;
 }
 
-.detail-main :deep(.card) {
+.detail-main > .detail-section:first-child {
   margin-top: 0;
+}
+
+.detail-main .card-head {
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.card-head-copy {
+  min-width: 0;
+}
+
+.card-desc {
+  margin: 2px 0 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.title-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
 }
 
 .text-success {
@@ -889,8 +906,46 @@ onMounted(() => {
   padding: 72px 0;
 }
 
+.agent-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.agent-meta-item {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+}
+
+.agent-meta-item .info-label {
+  font-size: var(--font-size-xs);
+}
+
+.agent-meta-item strong {
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-meta-sub {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
 .agent-missing {
   margin: 0 0 var(--spacing-md);
+  padding: 12px 14px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  font-size: var(--font-size-sm);
 }
 
 .token-actions {
@@ -900,8 +955,8 @@ onMounted(() => {
 }
 
 .agent-key-block {
-  margin-top: var(--spacing-md);
-  padding-top: var(--spacing-md);
+  margin-top: 18px;
+  padding-top: 18px;
   border-top: 1px solid var(--color-border);
 }
 
@@ -910,15 +965,15 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-sm);
-  padding: var(--spacing-sm) var(--spacing-md);
-  background: var(--color-surface-muted);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  background: var(--color-code-bg);
+  border: 1px solid var(--color-code-border);
+  border-radius: var(--radius-md);
   overflow-x: auto;
 }
 
 .agent-key-value code {
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
   white-space: nowrap;
 }
 
@@ -927,8 +982,8 @@ onMounted(() => {
 }
 
 .install-block {
-  margin-top: var(--spacing-md);
-  padding-top: var(--spacing-md);
+  margin-top: 18px;
+  padding-top: 18px;
   border-top: 1px solid var(--color-border);
 }
 
@@ -937,16 +992,16 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-md);
-  margin-bottom: var(--spacing-sm);
+  margin-bottom: 10px;
 }
 
 .install-title {
   font-size: var(--font-size-md);
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .install-hint {
-  margin: 0 0 var(--spacing-sm);
+  margin: 0 0 10px;
   font-size: var(--font-size-sm);
   color: var(--color-text-secondary);
 }
@@ -955,28 +1010,37 @@ onMounted(() => {
   color: var(--color-success);
 }
 
+.code-panel {
+  overflow: hidden;
+  border: 1px solid var(--color-code-border);
+  border-radius: var(--radius-md);
+  background: var(--color-code-bg);
+}
+
 .install-code-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-sm);
-  font-size: var(--font-size-sm);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-code-border);
+  background: var(--color-surface-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
 }
 
 .install-code {
-  margin: var(--spacing-xs) 0 0;
-  padding: var(--spacing-sm) var(--spacing-md);
-  background: var(--color-surface-muted);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font-size: var(--font-size-sm);
-  line-height: 1.6;
+  margin: 0;
+  padding: 12px 14px;
+  background: transparent;
+  font-size: var(--font-size-xs);
+  line-height: 1.65;
   overflow-x: auto;
 }
 
 .install-note {
-  margin: var(--spacing-xs) 0 0;
-  font-size: var(--font-size-sm);
+  margin: 8px 0 0;
+  font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
 }
 
@@ -987,17 +1051,32 @@ onMounted(() => {
 }
 
 .visit-count {
-  font-size: var(--font-size-sm);
+  padding: 2px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+  .agent-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 700px) {
+  .agent-meta-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .token-actions .btn,
   .node-head-actions .btn {
     flex: 1 1 auto;
   }
 
-  .install-head,
-  .install-code-head {
+  .install-head {
     align-items: stretch;
     flex-direction: column;
   }

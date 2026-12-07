@@ -450,11 +450,11 @@ onMounted(() => {
 
 .visits-panel-head {
   display: flex;
-  min-height: 54px;
+  min-height: 58px;
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-sm);
-  padding: 9px 12px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--color-border);
 }
 

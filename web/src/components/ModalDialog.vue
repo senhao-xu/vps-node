@@ -125,6 +125,7 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   padding: var(--spacing-lg) var(--spacing-md);
   background: var(--color-overlay);
+  backdrop-filter: blur(6px);
 }
 
 .dialog {
@@ -138,6 +139,18 @@ onBeforeUnmount(() => {
   background: var(--color-surface);
   box-shadow: var(--shadow-dialog);
   outline: none;
+  animation: dialog-in 0.16s ease;
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .dialog-header {
@@ -157,7 +170,8 @@ onBeforeUnmount(() => {
 .dialog-title {
   margin: 0;
   font-size: var(--font-size-lg);
-  letter-spacing: 0;
+  font-weight: 720;
+  letter-spacing: -0.015em;
   line-height: 1.35;
 }
 
@@ -169,8 +183,8 @@ onBeforeUnmount(() => {
 
 .close {
   display: inline-flex;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   flex: none;
   align-items: center;
   justify-content: center;
@@ -180,7 +194,7 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--color-text-secondary);
   cursor: pointer;
-  transition: color 0.15s ease, background 0.15s ease;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
 }
 
 .close:hover {
@@ -201,8 +215,9 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   gap: var(--spacing-sm);
   flex: none;
-  padding: 14px 22px 18px;
+  padding: 14px 22px 16px;
   border-top: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
 }
 
 @media (max-width: 560px) {

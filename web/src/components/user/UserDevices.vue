@@ -122,14 +122,20 @@ onMounted(() => {
 
 <style scoped>
 .device-count {
-  margin-left: var(--spacing-xs);
-  padding: 2px 7px;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-full);
   background: var(--color-surface-muted);
   color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
-  font-weight: 600;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
   vertical-align: middle;
+}
+
+.card-head {
+  margin-bottom: 12px;
 }
 
 .devices-empty {

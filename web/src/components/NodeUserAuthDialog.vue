@@ -55,21 +55,26 @@ function toggleUser(user: User, checked: boolean) {
   savedTip.value = false
 }
 
+let loadSeq = 0
+
 async function load() {
   const node = props.node
   if (!node) return
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
     const result = await getNodeUsers(node.id)
+    if (seq !== loadSeq) return
     users.value = result.users
     authorizedIds.value = [...result.user_ids]
     selected.value = [...result.user_ids]
     savedTip.value = false
   } catch (err) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -94,7 +99,11 @@ async function save() {
 watch(
   () => props.open,
   (open) => {
-    if (!open) return
+    if (!open) {
+      loadSeq++
+      loading.value = false
+      return
+    }
     users.value = []
     authorizedIds.value = []
     selected.value = []

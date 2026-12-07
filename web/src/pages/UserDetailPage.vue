@@ -68,6 +68,12 @@ const userMetrics = computed<MetricStripItem[]>(() => {
       hint: current.transfer_enable > 0 ? '额度 ' + formatBytes(current.transfer_enable) : '不限额',
       icon: ArrowDownUp,
       tone: current.used_percent >= 90 ? 'danger' : current.used_percent >= 70 ? 'warning' : 'default',
+      bar: current.transfer_enable > 0
+        ? {
+            percent: current.used_percent,
+            tone: current.used_percent >= 90 ? 'danger' : current.used_percent >= 70 ? 'warning' : 'primary',
+          }
+        : undefined,
     },
     {
       key: 'remaining',
@@ -237,15 +243,19 @@ onMounted(() => {
               :user="user"
               @updated="onUserUpdated"
             />
-            <div class="card compact merged-card">
-              <UserDetailTraffic
-                :user="user"
-                @updated="onUserUpdated"
-              />
-              <UserDetailExpiry
-                :user="user"
-                @updated="onUserUpdated"
-              />
+            <div class="detail-pair-grid section-stack">
+              <div class="card compact">
+                <UserDetailTraffic
+                  :user="user"
+                  @updated="onUserUpdated"
+                />
+              </div>
+              <div class="card compact">
+                <UserDetailExpiry
+                  :user="user"
+                  @updated="onUserUpdated"
+                />
+              </div>
             </div>
           </section>
 
@@ -259,11 +269,13 @@ onMounted(() => {
                 <p>限制并发设备和带宽，控制该用户可以连接的节点范围。</p>
               </div>
             </div>
-            <div class="card compact merged-card">
+            <div class="card compact">
               <UserDetailLimits
                 :user="user"
                 @updated="onUserUpdated"
               />
+            </div>
+            <div class="card compact section-stack">
               <UserDevices
                 :user-id="user.id"
                 :nodes="nodes"
@@ -271,6 +283,7 @@ onMounted(() => {
               />
             </div>
             <UserNodeAuth
+              class="section-stack"
               :user-id="user.id"
               :nodes="nodes"
               :servers="servers"
@@ -286,12 +299,6 @@ onMounted(() => {
             id="usage"
             class="detail-section"
           >
-            <div class="section-heading">
-              <div class="section-heading-copy">
-                <h2>用量趋势</h2>
-                <p>按小时或天查看上行、下行及累计流量变化。</p>
-              </div>
-            </div>
             <UserTrafficStats :user-id="user.id" />
           </section>
 
@@ -299,12 +306,6 @@ onMounted(() => {
             id="activity"
             class="detail-section"
           >
-            <div class="section-heading">
-              <div class="section-heading-copy">
-                <h2>访问活动</h2>
-                <p>核对最近访问目标、来源地址和所使用的节点。</p>
-              </div>
-            </div>
             <UserVisits :user-id="user.id" />
           </section>
         </main>
@@ -394,7 +395,7 @@ onMounted(() => {
 
 <style scoped>
 .detail-page {
-  max-width: 1540px;
+  max-width: 1480px;
 }
 
 .loading-block {
@@ -407,18 +408,8 @@ onMounted(() => {
   margin-top: 0;
 }
 
-.detail-main .merged-card {
-  margin-top: 14px;
-}
-
-.merged-card > * + * {
-  margin-top: var(--spacing-lg);
-  padding-top: var(--spacing-lg);
-  border-top: 1px solid var(--color-border);
-}
-
-.detail-main .merged-card + :deep(.card) {
-  margin-top: var(--spacing-md);
+.section-stack {
+  margin-top: 16px;
 }
 
 

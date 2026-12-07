@@ -28,6 +28,14 @@ const error = ref('')
 const showResetConfirm = ref(false)
 const resetting = ref(false)
 
+watch(
+  () => props.user.id,
+  () => {
+    editing.value = false
+    error.value = ''
+  },
+)
+
 watch(editing, (editingNow) => {
   if (!editingNow) return
   error.value = ''
@@ -41,7 +49,7 @@ async function saveQuota() {
   let transferEnable = 0
   if (!editUnlimited.value) {
     const value = editValue.value
-    if (value === null || Number.isNaN(value) || value < 0) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
       error.value = '请输入有效的流量额度'
       return
     }
@@ -219,7 +227,9 @@ async function resetTraffic() {
 
 .traffic-used {
   font-size: 24px;
-  font-weight: 700;
+  font-weight: 760;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
   line-height: 1.2;
 }
 
@@ -231,8 +241,7 @@ async function resetTraffic() {
 .traffic-breakdown {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
-  border-top: 1px solid var(--color-border);
+  gap: 8px;
 }
 
 .traffic-stat {
@@ -240,17 +249,10 @@ async function resetTraffic() {
   min-width: 0;
   flex-direction: column;
   gap: 3px;
-  padding: var(--spacing-sm) var(--spacing-md) 0 0;
-  border-right: 1px solid var(--color-border);
-}
-
-.traffic-stat:last-child {
-  border-right: 0;
-  padding-left: var(--spacing-md);
-}
-
-.traffic-stat:nth-child(2) {
-  padding-left: var(--spacing-md);
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
 }
 
 .traffic-stat span {
@@ -260,8 +262,8 @@ async function resetTraffic() {
 
 .traffic-stat strong {
   overflow: hidden;
-  font-size: var(--font-size-md);
-  font-weight: 650;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -288,19 +290,10 @@ async function resetTraffic() {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .traffic-stat,
-  .traffic-stat:nth-child(2),
-  .traffic-stat:last-child {
+  .traffic-stat {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    padding: var(--spacing-sm) 0;
-    border-right: 0;
-    border-bottom: 1px solid var(--color-border);
-  }
-
-  .traffic-stat:last-child {
-    border-bottom: 0;
   }
 }
 </style>

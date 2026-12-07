@@ -71,5 +71,6 @@ function toggle() {
 
 .toggle.on .thumb {
   transform: translateX(16px);
+  background: var(--color-on-primary);
 }
 </style>

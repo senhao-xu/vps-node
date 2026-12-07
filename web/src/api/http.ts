@@ -56,12 +56,21 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     throw new ApiError(0, 'network_error', '网络连接失败，请稍后重试')
   }
 
-  let payload: unknown
+  let text: string
   try {
-    const text = await response.text()
-    payload = text ? (JSON.parse(text) as unknown) : undefined
+    text = await response.text()
   } catch {
-    throw new ApiError(response.status, 'bad_response', '响应数据格式错误')
+    throw new ApiError(response.status, 'bad_response', '响应数据读取失败')
+  }
+
+  let payload: unknown
+  let parseFailed = false
+  if (text) {
+    try {
+      payload = JSON.parse(text) as unknown
+    } catch {
+      parseFailed = true
+    }
   }
 
   if (!response.ok) {
@@ -76,6 +85,10 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       unauthorizedHandler?.()
     }
     throw new ApiError(response.status, code, message)
+  }
+
+  if (parseFailed) {
+    throw new ApiError(response.status, 'bad_response', '响应数据格式错误')
   }
 
   return payload as T

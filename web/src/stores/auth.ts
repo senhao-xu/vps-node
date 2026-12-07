@@ -19,11 +19,12 @@ export const useAuthStore = defineStore('auth', () => {
     adminId.value = null
     username.value = ''
     authenticated.value = false
+    hydration = null
   }
 
   function hydrate(): Promise<boolean> {
     if (hydration) return hydration
-    hydration = getAdminMe()
+    const pending = getAdminMe()
       .then((admin) => {
         setSession(admin)
         return true
@@ -32,7 +33,13 @@ export const useAuthStore = defineStore('auth', () => {
         clearSession()
         return false
       })
-    return hydration
+      .finally(() => {
+        if (hydration === pending) {
+          hydration = null
+        }
+      })
+    hydration = pending
+    return pending
   }
 
   async function login(name: string, password: string): Promise<void> {
@@ -45,9 +52,8 @@ export const useAuthStore = defineStore('auth', () => {
       await logoutAdmin()
     } finally {
       clearSession()
-      hydration = Promise.resolve(false)
     }
   }
 
-  return { adminId, username, authenticated, hydrate, login, logout }
+  return { adminId, username, authenticated, hydrate, login, logout, clearSession }
 })

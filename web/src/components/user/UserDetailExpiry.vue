@@ -138,7 +138,9 @@ async function save() {
 
 .expiry-headline {
   font-size: 24px;
-  font-weight: 700;
+  font-weight: 760;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
   line-height: 1.2;
 }
 
@@ -153,8 +155,7 @@ async function save() {
 .expiry-rows {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0;
-  border-top: 1px solid var(--color-border);
+  gap: 8px;
 }
 
 .expiry-row {
@@ -162,12 +163,10 @@ async function save() {
   min-width: 0;
   flex-direction: column;
   gap: 3px;
-  padding: var(--spacing-sm) var(--spacing-md) 0 0;
-}
-
-.expiry-row + .expiry-row {
-  padding-left: var(--spacing-md);
-  border-left: 1px solid var(--color-border);
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
 }
 
 .expiry-label {
@@ -176,8 +175,9 @@ async function save() {
 
 .expiry-row strong {
   overflow: hidden;
-  font-size: var(--font-size-md);
-  font-weight: 650;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -189,15 +189,16 @@ async function save() {
   flex-wrap: wrap;
   margin-top: var(--spacing-md);
 }
+
 @media (max-width: 560px) {
   .expiry-rows {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .expiry-row + .expiry-row {
-    padding-left: 0;
-    border-top: 1px solid var(--color-border);
-    border-left: 0;
+  .expiry-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
   }
 }
 </style>

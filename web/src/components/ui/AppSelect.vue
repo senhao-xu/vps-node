@@ -256,10 +256,12 @@ watch(
 
 .option.active {
   background: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 .option.selected {
-  font-weight: 500;
+  color: var(--color-primary);
+  font-weight: 600;
 }
 
 .option:disabled {

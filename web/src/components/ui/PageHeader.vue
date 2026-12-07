@@ -83,16 +83,17 @@ defineSlots<{
   min-height: 32px;
   align-items: center;
   gap: 6px;
-  margin-bottom: 9px;
-  padding: 4px 10px;
+  margin-bottom: 10px;
+  padding: 4px 12px;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-full);
   background: var(--color-surface);
   box-shadow: var(--shadow-sm);
   color: var(--color-text);
   font-size: var(--font-size-sm);
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.35;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
 .back-command svg {
@@ -122,9 +123,9 @@ defineSlots<{
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-  font-size: clamp(24px, 2.4vw, 30px);
-  font-weight: 780;
-  letter-spacing: 0;
+  font-size: clamp(23px, 2.3vw, 28px);
+  font-weight: 760;
+  letter-spacing: -0.02em;
   line-height: 1.25;
 }
 

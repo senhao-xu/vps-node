@@ -118,7 +118,17 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.card-head {
+  margin-bottom: 12px;
+}
+
 .count {
-  font-size: var(--font-size-sm);
+  padding: 2px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 </style>

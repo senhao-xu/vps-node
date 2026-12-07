@@ -592,7 +592,10 @@ onUnmounted(() => {
             <h2>需要关注</h2>
             <p>离线优先，其次按当前负载排序</p>
           </div>
-          <span class="attention-count">{{ attentionItems.length }}</span>
+          <span
+            class="attention-count"
+            :class="{ alert: attentionItems.length > 0 }"
+          >{{ attentionItems.length }}</span>
         </div>
 
         <ErrorBanner
@@ -684,7 +687,7 @@ onUnmounted(() => {
 }
 
 .rank-title svg {
-  color: var(--color-text-secondary);
+  color: var(--color-primary);
 }
 
 @media (max-width: 900px) {
@@ -697,17 +700,18 @@ onUnmounted(() => {
 .attention-panel {
   overflow: hidden;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .workspace-toolbar {
   display: flex;
-  min-height: 54px;
+  min-height: 58px;
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-md);
-  padding: 9px 12px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -742,12 +746,13 @@ onUnmounted(() => {
 
 .workspace-footer {
   display: flex;
-  min-height: 40px;
+  min-height: 42px;
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-md);
-  padding: 0 12px;
+  padding: 0 16px;
   border-top: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
   color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
 }
@@ -839,24 +844,33 @@ onUnmounted(() => {
 
 .attention-head {
   display: flex;
-  min-height: 54px;
+  min-height: 58px;
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-sm);
-  padding: 10px 12px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--color-border);
 }
 
 .attention-count {
   display: grid;
-  min-width: 24px;
+  min-width: 26px;
   height: 24px;
+  padding: 0 7px;
   place-items: center;
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
   background: var(--color-surface-muted);
   color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+
+.attention-count.alert {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
 }
 
 .attention-item {

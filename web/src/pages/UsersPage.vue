@@ -192,9 +192,9 @@ async function batchSetStatus(status: UserStatus) {
     selectedIds.value.map((id) => updateUser(id, { status })),
   )
   const failed = results.filter((result) => result.status === 'rejected').length
-  if (failed > 0) error.value = `${failed} 个用户操作失败，请重试`
   batchBusy.value = false
   await load()
+  if (failed > 0) error.value = `${failed} 个用户操作失败，请重试`
 }
 
 async function confirmDelete() {

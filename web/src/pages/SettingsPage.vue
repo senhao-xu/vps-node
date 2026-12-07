@@ -33,6 +33,7 @@ const form = reactive({
 })
 
 const loading = ref(false)
+const loaded = ref(false)
 const saving = ref(false)
 const error = ref('')
 const saved = ref(false)
@@ -44,6 +45,7 @@ async function load() {
   try {
     const data = await getSettings()
     Object.assign(form, data)
+    loaded.value = true
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -52,6 +54,7 @@ async function load() {
 }
 
 async function save() {
+  if (!loaded.value) return
   error.value = ''
   saved.value = false
   type NumericKey =
@@ -310,7 +313,7 @@ onMounted(() => {
             type="button"
             class="btn"
             :class="{ 'is-loading': saving }"
-            :disabled="saving || loading"
+            :disabled="saving || loading || !loaded"
             @click="save"
           >
             <LoadingSpinner

@@ -57,9 +57,12 @@ export function useFloatingPanel(
     window.removeEventListener('scroll', updatePosition, true)
   }
 
+  let unmounted = false
+
   watch(open, async (isOpen) => {
     if (isOpen) {
       await updatePosition()
+      if (!open.value || unmounted) return
       window.addEventListener('resize', updatePosition)
       window.addEventListener('scroll', updatePosition, true)
     } else {
@@ -67,7 +70,10 @@ export function useFloatingPanel(
     }
   })
 
-  onBeforeUnmount(detachListeners)
+  onBeforeUnmount(() => {
+    unmounted = true
+    detachListeners()
+  })
 
   return { triggerRef, panelRef, panelStyle, updatePosition }
 }
@@ -79,16 +85,25 @@ function applyScrollLock() {
 }
 
 export function useScrollLock(locked: Ref<boolean>) {
+  let holding = false
   watch(
     locked,
     (isLocked) => {
-      scrollLockCount = Math.max(0, scrollLockCount + (isLocked ? 1 : -1))
-      applyScrollLock()
+      if (isLocked && !holding) {
+        holding = true
+        scrollLockCount++
+        applyScrollLock()
+      } else if (!isLocked && holding) {
+        holding = false
+        scrollLockCount = Math.max(0, scrollLockCount - 1)
+        applyScrollLock()
+      }
     },
     { immediate: true },
   )
   onBeforeUnmount(() => {
-    if (locked.value) {
+    if (holding) {
+      holding = false
       scrollLockCount = Math.max(0, scrollLockCount - 1)
       applyScrollLock()
     }
@@ -127,10 +142,13 @@ export function useFocusTrap(container: Ref<HTMLElement | null>, active: Ref<boo
     }
   }
 
+  let unmounted = false
+
   watch(active, async (isActive) => {
     if (isActive) {
       previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
       await nextTick()
+      if (!active.value || unmounted) return
       const el = container.value
       if (!el) return
       const nodes = focusableNodes()
@@ -146,6 +164,7 @@ export function useFocusTrap(container: Ref<HTMLElement | null>, active: Ref<boo
   })
 
   onBeforeUnmount(() => {
+    unmounted = true
     container.value?.removeEventListener('keydown', onKeydown)
     if (active.value && previousFocus && document.contains(previousFocus)) previousFocus.focus()
   })

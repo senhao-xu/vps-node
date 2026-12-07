@@ -58,9 +58,19 @@ const hasData = computed(() => props.series.some((p) => p.upload_bytes > 0 || p.
         role="img"
         aria-label="流量柱状图"
       >
+        <line
+          v-for="y in [50, 100, 150]"
+          :key="y"
+          x1="0"
+          :y1="y"
+          :x2="WIDTH"
+          :y2="y"
+          class="grid-line"
+        />
         <g
           v-for="(bar, index) in bars"
           :key="index"
+          class="bar-group"
         >
           <title>
             {{ formatDateTimeShort(bar.point.bucket_start) }}
@@ -72,6 +82,7 @@ const hasData = computed(() => props.series.some((p) => p.upload_bytes > 0 || p.
             :y="bar.downY"
             :width="bar.width"
             :height="bar.downHeight"
+            rx="1.5"
             class="rect download"
           />
           <rect
@@ -79,6 +90,7 @@ const hasData = computed(() => props.series.some((p) => p.upload_bytes > 0 || p.
             :y="bar.upY"
             :width="bar.width"
             :height="bar.upHeight"
+            rx="1.5"
             class="rect upload"
           />
         </g>
@@ -127,7 +139,7 @@ const hasData = computed(() => props.series.some((p) => p.upload_bytes > 0 || p.
 }
 
 .dot.download {
-  background: var(--color-success);
+  background: var(--color-badge-purple);
 }
 
 .svg {
@@ -136,12 +148,26 @@ const hasData = computed(() => props.series.some((p) => p.upload_bytes > 0 || p.
   display: block;
 }
 
+.grid-line {
+  stroke: var(--color-border);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+.bar-group {
+  transition: opacity 0.15s ease;
+}
+
+.bar-group:hover {
+  opacity: 0.82;
+}
+
 .rect.upload {
   fill: var(--color-primary);
 }
 
 .rect.download {
-  fill: var(--color-success);
+  fill: var(--color-badge-purple);
 }
 
 .axis {

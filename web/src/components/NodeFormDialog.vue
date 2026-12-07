@@ -1140,7 +1140,7 @@ async function submit() {
             v-if="vlessPublicKey"
             class="public-key"
           >
-            <span>{{ isEdit ? '公钥' : '公钥（仅本次显示）' }}</span>
+            <span>公钥</span>
             <CopyText
               class="mono"
               :text="vlessPublicKey"

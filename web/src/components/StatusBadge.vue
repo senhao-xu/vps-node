@@ -22,12 +22,13 @@ const toneClass = computed(() => props.tone ?? 'muted')
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 9px;
+  padding: 2px 10px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-full);
   background: var(--color-surface-muted);
   font-size: var(--font-size-xs);
   font-weight: 650;
+  line-height: 1.45;
   white-space: nowrap;
 }
 

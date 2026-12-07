@@ -111,17 +111,24 @@ function formatPercent(percent: number): string {
   display: flex;
   min-width: 0;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 0;
+  gap: 11px;
+  padding: 10px 8px;
+  margin-inline: -8px;
+  border-radius: var(--radius-md);
   border-bottom: 1px solid var(--color-border);
+  transition: background-color 0.14s ease;
+}
+
+.rank-item:hover {
+  background: var(--color-surface-muted);
 }
 
 .rank-item:first-child {
-  padding-top: 0;
+  padding-top: 8px;
 }
 
 .rank-item:last-child {
-  padding-bottom: 0;
+  padding-bottom: 8px;
   border-bottom: 0;
 }
 

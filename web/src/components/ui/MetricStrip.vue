@@ -94,8 +94,8 @@ function barWidth(bar: MetricStripBar): string {
 <style scoped>
 .metric-strip {
   display: grid;
-  gap: 12px;
-  margin-bottom: 16px;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 
 .metric-strip.count-1 { grid-template-columns: minmax(0, 1fr); max-width: 300px; }
@@ -107,13 +107,20 @@ function barWidth(bar: MetricStripBar): string {
 .metric-item {
   display: flex;
   min-width: 0;
-  min-height: 112px;
   flex-direction: column;
-  padding: 14px 16px;
+  gap: 6px;
+  padding: 12px 14px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--shadow-card);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.metric-item:hover {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-hover);
+  transform: translateY(-1px);
 }
 
 .metric-topline {
@@ -125,16 +132,21 @@ function barWidth(bar: MetricStripBar): string {
 
 .metric-icon {
   display: grid;
+  width: 26px;
+  height: 26px;
   flex: none;
   place-items: center;
   order: 2;
-  color: var(--color-text-secondary);
+  border: 1px solid var(--color-primary-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 .metric-label {
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  font-size: var(--font-size-xs);
+  font-weight: 650;
 }
 
 .metric-value-row {
@@ -143,18 +155,17 @@ function barWidth(bar: MetricStripBar): string {
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  margin-top: 8px;
 }
 
 .metric-value-row strong {
   max-width: 100%;
   overflow: hidden;
   color: var(--color-text);
-  font-size: 24px;
+  font-size: 21px;
   font-variant-numeric: tabular-nums;
   font-weight: 760;
-  letter-spacing: -0.02em;
-  line-height: 1.25;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -168,9 +179,23 @@ function barWidth(bar: MetricStripBar): string {
   white-space: nowrap;
 }
 
-.tone-success .metric-icon { color: var(--color-success); }
-.tone-warning .metric-icon { color: var(--color-warning); }
-.tone-danger .metric-icon { color: var(--color-danger); }
+.tone-success .metric-icon {
+  border-color: var(--color-success-border);
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.tone-warning .metric-icon {
+  border-color: var(--color-warning-border);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.tone-danger .metric-icon {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
 
 .metric-skeleton {
   display: block;
@@ -179,7 +204,7 @@ function barWidth(bar: MetricStripBar): string {
 }
 
 .metric-bar {
-  height: 4px;
+  height: 3px;
   margin-top: auto;
   overflow: hidden;
   border-radius: var(--radius-full);

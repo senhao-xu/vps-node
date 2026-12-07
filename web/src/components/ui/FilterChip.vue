@@ -93,9 +93,15 @@ function onKeydown(event: KeyboardEvent) {
 
 .filter-chip.active,
 .filter-chip.open {
-  border-color: var(--color-border-strong);
-  background: var(--color-muted-soft);
-  color: var(--color-text);
+  border-color: var(--color-primary-border);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.filter-chip.active .chevron,
+.filter-chip.open .chevron {
+  color: var(--color-primary);
 }
 
 .chevron {

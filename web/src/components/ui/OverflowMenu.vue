@@ -155,6 +155,7 @@ watch(open, async (isOpen) => {
 
 .menu-item.active {
   background: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 .menu-item.danger {

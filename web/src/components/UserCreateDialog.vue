@@ -76,7 +76,7 @@ async function loadRefs() {
 const quotaBytes = computed(() => {
   if (unlimited.value) return 0
   const value = quotaValue.value
-  if (value === null || Number.isNaN(value) || value < 0) return null
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
   return quotaFromInput(value, quotaUnit.value)
 })
 

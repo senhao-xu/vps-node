@@ -153,22 +153,29 @@ async function save() {
 
 <style scoped>
 .limits-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 var(--spacing-lg);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
   margin-top: var(--spacing-md);
 }
 
 .limits-grid .info-item {
-  min-height: 60px;
   justify-content: center;
-  padding: var(--spacing-sm) 0;
-  border-bottom: 1px solid var(--color-border);
+  gap: 4px;
+  padding: 11px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+}
+
+.limits-grid .info-label {
+  font-size: var(--font-size-xs);
 }
 
 .limits-grid .info-item strong {
   overflow-wrap: anywhere;
-  font-size: var(--font-size-md);
-  font-weight: 650;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .limits-editor {
@@ -181,6 +188,12 @@ async function save() {
 
 .limits-editor .field {
   flex: 1 1 160px;
+}
+
+@media (max-width: 900px) {
+  .limits-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 560px) {

@@ -328,8 +328,8 @@ function display(value: unknown): string {
   background: var(--color-surface-muted);
   color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
-  font-weight: 700;
-  letter-spacing: 0;
+  font-weight: 680;
+  letter-spacing: 0.02em;
   white-space: nowrap;
 }
 
@@ -343,7 +343,7 @@ function display(value: unknown): string {
 }
 
 .data-table tbody tr {
-  transition: background-color 0.12s ease;
+  transition: background-color 0.14s ease;
 }
 
 .data-table tbody tr:hover {
@@ -352,6 +352,10 @@ function display(value: unknown): string {
 
 .data-table tbody tr.selected {
   background: var(--color-primary-soft);
+}
+
+.data-table tbody tr.selected td:first-child {
+  box-shadow: inset 3px 0 0 var(--color-primary);
 }
 
 .data-table tbody tr:last-child td {
@@ -400,12 +404,12 @@ function display(value: unknown): string {
 
 .table-empty {
   display: flex;
-  min-height: 150px;
+  min-height: 84px;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: var(--spacing-lg);
+  gap: 6px;
+  padding: 20px var(--spacing-md);
   color: var(--color-text-secondary);
 }
 
