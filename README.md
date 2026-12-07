@@ -22,6 +22,7 @@ Browser --> Panel API + Web UI --SQLite
 - **Server** — one VPS with exactly one Agent; may host many protocol Nodes.
 - **Node** — one sing-box inbound (Shadowsocks 2022 / VLESS Reality / Hysteria2 / AnyTLS / SOCKS5) with a port and protocol settings.
 - **Agent** — stateless; polls versioned server-scoped config, runs it in an in-process embedded sing-box, reports per-user traffic, devices and visits.
+- **Detections** — per-server Agent-side probes triggered from the panel: IP (4 geo/ASN sources), service unlock (Netflix / Disney+ / YouTube Premium / ChatGPT / Claude / Gemini) and carrier back-route (mtr; CN2/9929/4837/CMIN2 classification). Back-route needs the system `mtr` binary (bundled in the agent Docker image; install `mtr-tiny`/`mtr` for binary/systemd installs).
 
 ### Docker Compose (recommended)
 
@@ -115,6 +116,7 @@ Layout: `cmd/panel`, `cmd/agent`, `internal/{web,repo,singbox,kernel,agentclient
 - **Server** — 一台 VPS 对应恰好一个 Agent，可承载多个协议节点。
 - **Node** — 一个 sing-box 入站（Shadowsocks 2022 / VLESS Reality / Hysteria2 / AnyTLS / SOCKS5），含端口与协议参数。
 - **Agent** — 无状态；轮询按服务器版本化的配置，在进程内嵌 sing-box 运行，上报各用户流量、设备与访问记录。
+- **检测** — 面板触发、Agent 侧执行的三类探测：IP 检测（4 个归属地/ASN 数据源）、服务解锁检测（Netflix / Disney+ / YouTube Premium / ChatGPT / Claude / Gemini）、回程检测（mtr；CN2/9929/4837/CMIN2 线路分类）。回程检测需要系统 `mtr`（Agent Docker 镜像已内置；二进制/systemd 安装需自行安装 `mtr-tiny`/`mtr`）。
 
 ### Docker Compose（推荐）
 
