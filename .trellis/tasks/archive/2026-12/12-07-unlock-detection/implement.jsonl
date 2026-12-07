@@ -1,0 +1,7 @@
+{"file": ".trellis/tasks/12-07-unlock-detection/prd.md", "reason": "任务需求与验收标准"}
+{"file": ".trellis/tasks/12-07-unlock-detection/design.md", "reason": "解锁检测技术设计（6 平台判定细节/落点）"}
+{"file": ".trellis/tasks/12-07-unlock-detection/implement.md", "reason": "分阶段执行清单"}
+{"file": ".trellis/tasks/12-07-detection-suite/research/reference-project.md", "reason": "解锁检测平台判定逻辑细节（§三）"}
+{"file": ".trellis/spec/backend/detection-guidelines.md", "reason": "检测框架约定（新增类型的标准步骤）"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "验证命令与红线"}
+{"file": "docs/api-contract.md", "reason": "契约文档本体（第一步必须修改）"}
