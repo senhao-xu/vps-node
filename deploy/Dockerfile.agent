@@ -26,7 +26,7 @@ RUN apt-get update \
  && mkdir -p /out/usr/bin \
  && cp /usr/bin/mtr /usr/bin/mtr-packet /out/usr/bin/ \
  && ldd /usr/bin/mtr /usr/bin/mtr-packet \
-      | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i}' \
+      | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^\//) { sub(/:$/, "", $i); print $i } }' \
       | sort -u \
       | while read -r lib; do mkdir -p "/out$(dirname "$lib")"; cp "$lib" "/out$lib"; done
 
