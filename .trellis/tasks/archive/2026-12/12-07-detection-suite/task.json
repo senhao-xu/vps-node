@@ -1,0 +1,30 @@
+{
+  "id": "detection-suite",
+  "name": "detection-suite",
+  "title": "三大检测功能：IP检测/解锁检测/回程检测",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "--help",
+  "assignee": "--help",
+  "createdAt": "2026-12-07",
+  "completedAt": "2026-12-07",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-07-ip-detection",
+    "12-07-unlock-detection",
+    "12-07-return-route-detection"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
