@@ -58,7 +58,7 @@ func TestNodeCRUDOwnershipAndSecretExposure(t *testing.T) {
 		t.Fatalf("duplicate name must be allowed (node copy), got %d %s", resp.StatusCode, body)
 	}
 	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "node.example.com", "name": "bad", "protocol": "snell", "port": 9001,
+		"server_id": serverID, "address": "node.example.com", "name": "bad", "protocol": "trojan", "port": 9001,
 	}, cookie)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("bad protocol must be 400, got %d %s", resp.StatusCode, body)
@@ -185,7 +185,7 @@ func TestNodeListFilters(t *testing.T) {
 	}
 
 	badCases := []string{
-		"?protocol=snell",
+		"?protocol=trojan",
 		"?status=paused",
 		"?server_id=abc",
 	}

@@ -28,6 +28,8 @@ func ProxyToOutbound(proxy map[string]any) (map[string]any, error) {
 		return hysteria2ProxyOutbound(proxy, server, int(port))
 	case "anytls":
 		return anytlsProxyOutbound(proxy, server, int(port))
+	case "snell":
+		return snellProxyOutbound(proxy, server, int(port))
 	case "socks5":
 		return socksProxyOutbound(proxy, server, int(port))
 	case "http":
@@ -41,7 +43,7 @@ func ProxyToOutbound(proxy map[string]any) (map[string]any, error) {
 // sing-box chain outbound. The API uses it to grey out unsupported entries.
 func OutboundSupported(clashType string) bool {
 	switch clashType {
-	case "ss", "vless", "trojan", "vmess", "hysteria2", "anytls", "socks5", "http":
+	case "ss", "vless", "trojan", "vmess", "hysteria2", "anytls", "snell", "socks5", "http":
 		return true
 	default:
 		return false
@@ -77,7 +79,11 @@ func vlessProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 	if flow := SettingString(proxy, "flow"); flow != "" {
 		outbound["flow"] = flow
 	}
-	if tls := v2rayTLS(proxy); tls != nil {
+	tls, err := v2rayTLS(proxy)
+	if err != nil {
+		return nil, err
+	}
+	if tls != nil {
 		outbound["tls"] = tls
 	}
 	if transport := v2rayTransport(proxy); transport != nil {
@@ -132,7 +138,11 @@ func vmessProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 	} else if alterID, ok := settingInt(proxy, "alter-id"); ok {
 		outbound["alter_id"] = int(alterID)
 	}
-	if tls := v2rayTLS(proxy); tls != nil {
+	tls, err := v2rayTLS(proxy)
+	if err != nil {
+		return nil, err
+	}
+	if tls != nil {
 		outbound["tls"] = tls
 	}
 	if transport := v2rayTransport(proxy); transport != nil {
@@ -189,6 +199,50 @@ func anytlsProxyOutbound(proxy map[string]any, server string, port int) (map[str
 	}, nil
 }
 
+// snellProxyOutbound converts a Clash snell proxy into a sing-box snell
+// outbound. Version 4 and 6 are accepted (missing defaults to 4, mihomo's
+// default); only v6 carries the mode field, and only v4 carries the obfs
+// options.
+func snellProxyOutbound(proxy map[string]any, server string, port int) (map[string]any, error) {
+	psk := SettingString(proxy, "psk")
+	if psk == "" {
+		return nil, fmt.Errorf("%w: snell proxy requires psk", ErrUnrenderable)
+	}
+	version := 4
+	if v, ok := settingInt(proxy, "version"); ok {
+		if v != 4 && v != 6 {
+			return nil, fmt.Errorf("%w: unsupported snell version %d", ErrUnrenderable, v)
+		}
+		version = int(v)
+	}
+	outbound := map[string]any{
+		"type":        ProtocolSnell,
+		"server":      server,
+		"server_port": port,
+		"version":     version,
+		"psk":         psk,
+	}
+	if userkey := SettingString(proxy, "userkey"); userkey != "" {
+		outbound["userkey"] = userkey
+	}
+	if proxyBool(proxy, "reuse") {
+		outbound["reuse"] = true
+	}
+	if version == 6 {
+		if mode := SettingString(proxy, "mode"); mode != "" {
+			outbound["mode"] = mode
+		}
+	} else if obfs := SettingMap(proxy, "obfs-opts"); obfs != nil {
+		if obfsMode := SettingString(obfs, "mode"); obfsMode != "" {
+			outbound["obfs_mode"] = obfsMode
+		}
+		if obfsHost := SettingString(obfs, "host"); obfsHost != "" {
+			outbound["obfs_host"] = obfsHost
+		}
+	}
+	return outbound, nil
+}
+
 func socksProxyOutbound(proxy map[string]any, server string, port int) (map[string]any, error) {
 	outbound := map[string]any{
 		"type":        ProtocolSocks,
@@ -234,9 +288,9 @@ func httpProxyOutbound(proxy map[string]any, server string, port int) (map[strin
 // v2rayTLS builds the client TLS block shared by the vless/trojan/vmess
 // outbounds. It returns nil when the proxy does not use TLS. Reality options
 // map to tls.reality; the server name comes from "servername" (vless) or "sni".
-func v2rayTLS(proxy map[string]any) map[string]any {
+func v2rayTLS(proxy map[string]any) (map[string]any, error) {
 	if !proxyBool(proxy, "tls") {
-		return nil
+		return nil, nil
 	}
 	tls := map[string]any{"enabled": true}
 	if serverName := proxyServerName(proxy); serverName != "" {
@@ -246,9 +300,13 @@ func v2rayTLS(proxy map[string]any) map[string]any {
 		tls["insecure"] = true
 	}
 	if reality := SettingMap(proxy, "reality-opts"); reality != nil {
-		realityOut := map[string]any{"enabled": true}
-		if publicKey := SettingString(reality, "public-key"); publicKey != "" {
-			realityOut["public_key"] = publicKey
+		publicKey := SettingString(reality, "public-key")
+		if publicKey == "" {
+			return nil, fmt.Errorf("%w: reality proxy requires public-key", ErrUnrenderable)
+		}
+		realityOut := map[string]any{
+			"enabled":    true,
+			"public_key": publicKey,
 		}
 		if shortID := SettingString(reality, "short-id"); shortID != "" {
 			realityOut["short_id"] = shortID
@@ -262,7 +320,7 @@ func v2rayTLS(proxy map[string]any) map[string]any {
 		}
 		tls["utls"] = map[string]any{"enabled": true, "fingerprint": fingerprint}
 	}
-	return tls
+	return tls, nil
 }
 
 // v2rayTransport maps the Clash transport options (network + ws-opts /

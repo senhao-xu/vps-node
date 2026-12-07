@@ -17,6 +17,7 @@ import type {
   Protocol,
   RealitySettingsInput,
   Server,
+  SnellMode,
   TLSSettingsInput,
 } from '@/api/types'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -27,7 +28,7 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
-import { SHADOWSOCKS_METHODS, protocolLabel } from '@/utils/labels'
+import { SHADOWSOCKS_METHODS, SNELL_MODES, protocolLabel } from '@/utils/labels'
 
 const props = withDefaults(
   defineProps<{
@@ -72,6 +73,9 @@ const hy2AllowInsecure = ref(false)
 
 const anytlsPaddingScheme = ref('')
 const anytlsAllowInsecure = ref(false)
+
+const snellPSK = ref('')
+const snellMode = ref<SnellMode>('default')
 
 const tlsServerName = ref('')
 const tlsCertificate = ref('')
@@ -159,6 +163,8 @@ watch(
     hy2AllowInsecure.value = false
     anytlsPaddingScheme.value = ''
     anytlsAllowInsecure.value = false
+    snellPSK.value = ''
+    snellMode.value = 'default'
     tlsServerName.value = ''
     tlsCertificate.value = ''
     tlsPrivateKey.value = ''
@@ -344,6 +350,8 @@ function applyNodeSettings(settings: NodeSettings) {
     anytlsAllowInsecure.value = tls?.allow_insecure ?? false
     const scheme = settings.padding_scheme
     anytlsPaddingScheme.value = Array.isArray(scheme) ? scheme.join('\n') : (scheme ?? '')
+  } else if (protocol.value === 'snell') {
+    snellMode.value = settings.mode ?? 'default'
   } else if (protocol.value === 'http') {
     const tls = typeof settings.tls === 'object' ? settings.tls : undefined
     tlsServerName.value = tls?.server_name ?? ''
@@ -392,7 +400,12 @@ const protocolOptions: Array<{ value: Protocol; label: string; dot: string }> = 
   { value: 'anytls', label: protocolLabel('anytls'), dot: 'danger' },
   { value: 'socks', label: protocolLabel('socks'), dot: 'purple' },
   { value: 'http', label: protocolLabel('http'), dot: 'info' },
+  { value: 'snell', label: protocolLabel('snell'), dot: 'purple' },
 ]
+
+const snellModeOptions: Array<{ value: SnellMode; label: string }> = SNELL_MODES.map(
+  (mode) => ({ value: mode, label: mode }),
+)
 
 const serverSelectValue = computed<number>({
   get: () => serverChoice.value ?? 0,
@@ -471,6 +484,16 @@ function normaliseServerPort(raw: string | number | null): { present: boolean; v
   return { present: true, value: Number.isInteger(value) ? value : null }
 }
 
+function normaliseOptionalNonNegativeInt(raw: number | string | null): {
+  present: boolean
+  value: number | null
+} {
+  if (raw === null || raw === '') return { present: false, value: null }
+  if (typeof raw === 'string' && raw.trim() === '') return { present: false, value: null }
+  const value = typeof raw === 'number' ? raw : Number(raw)
+  return { present: true, value: Number.isInteger(value) && value >= 0 ? value : null }
+}
+
 const tagsPayload = computed(() => parseList(tags.value))
 
 const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
@@ -485,7 +508,7 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
     const serverPort = normaliseServerPort(vlessServerPort.value)
     if (serverPort.value !== null) reality.server_port = serverPort.value
     if (vlessShortId.value.trim()) reality.short_id = vlessShortId.value.trim()
-    if (vlessPublicKey.value) reality.public_key = vlessPublicKey.value
+    if (vlessPublicKey.value && !vlessPrivateKey.value) reality.public_key = vlessPublicKey.value
     reality.allow_insecure = vlessAllowInsecure.value
     if (Object.keys(reality).length > 0) payload.reality_settings = reality
     if (vlessPrivateKey.value) payload.private_key = vlessPrivateKey.value
@@ -497,8 +520,10 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
     payload.tls = tls
 
     const bandwidth: Hysteria2BandwidthInput = {}
-    if (hy2Up.value !== null && !Number.isNaN(hy2Up.value)) bandwidth.up = hy2Up.value
-    if (hy2Down.value !== null && !Number.isNaN(hy2Down.value)) bandwidth.down = hy2Down.value
+    const up = normaliseOptionalNonNegativeInt(hy2Up.value)
+    const down = normaliseOptionalNonNegativeInt(hy2Down.value)
+    if (up.value !== null) bandwidth.up = up.value
+    if (down.value !== null) bandwidth.down = down.value
     if (Object.keys(bandwidth).length > 0) payload.bandwidth = bandwidth
 
     const obfs: Hysteria2ObfsInput = {}
@@ -520,6 +545,11 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
     if (scheme.length > 0) payload.padding_scheme = scheme
     if (tlsCertificate.value) payload.certificate = tlsCertificate.value
     if (tlsPrivateKey.value) payload.private_key = tlsPrivateKey.value
+  } else if (protocol.value === 'snell') {
+    // The psk is a secret: blank keeps the stored value on edit, required on
+    // create. Mode is always sent so switching back to default is reversible.
+    if (snellPSK.value) payload.psk = snellPSK.value
+    payload.mode = snellMode.value
   } else if (protocol.value === 'http') {
     // Optional TLS. With no TLS fields at all the node is a plaintext HTTP
     // proxy and still submits an explicit `{}` (settings are supported but
@@ -584,8 +614,9 @@ const validationMessage = computed(() => {
       return 'Short ID 必须是偶数长度且不超过 16 位的十六进制字符'
     }
   } else if (protocol.value === 'hysteria2') {
-    for (const value of [hy2Up.value, hy2Down.value]) {
-      if (value !== null && (!Number.isInteger(value) || value < 0)) {
+    for (const raw of [hy2Up.value, hy2Down.value]) {
+      const parsed = normaliseOptionalNonNegativeInt(raw)
+      if (parsed.present && parsed.value === null) {
         return '带宽必须是非负整数'
       }
     }
@@ -620,6 +651,11 @@ const validationMessage = computed(() => {
     }
     if (tlsServerName.value.trim() && !/^[A-Za-z0-9.-]+$/.test(tlsServerName.value.trim())) {
       return 'Server Name 格式不正确'
+    }
+  } else if (protocol.value === 'snell') {
+    if (needsNewSettings.value && !snellPSK.value) return '请填写 Snell PSK'
+    if (snellPSK.value && (snellPSK.value.length < 12 || snellPSK.value.length > 255)) {
+      return 'PSK 长度必须为 12-255 个字符'
     }
   } else if (protocol.value === 'http') {
     // Optional TLS: all fields empty means a plaintext HTTP proxy; otherwise
@@ -681,6 +717,8 @@ function changeProtocol(next: Protocol) {
   hy2AllowInsecure.value = false
   anytlsPaddingScheme.value = ''
   anytlsAllowInsecure.value = false
+  snellPSK.value = ''
+  snellMode.value = 'default'
   tlsServerName.value = ''
   tlsCertificate.value = ''
   tlsPrivateKey.value = ''
@@ -1348,6 +1386,36 @@ async function submit() {
           </div>
           <p class="field-hint">
             用户 UUID 直接作为认证凭据；证书和私钥必须成对替换。
+          </p>
+        </div>
+
+        <div
+          v-else-if="protocol === 'snell'"
+          class="settings-box"
+        >
+          <div class="section-label">
+            Snell · v6 多用户
+          </div>
+          <div class="field">
+            <label for="snell-psk">PSK{{ isEdit ? '（留空保持不变）' : '' }}</label>
+            <input
+              id="snell-psk"
+              v-model="snellPSK"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="isEdit ? '留空保持不变' : '12-255 个字符的共享密钥'"
+            >
+          </div>
+          <div class="field">
+            <label id="snell-mode-label">mode（模式）</label>
+            <AppSelect
+              v-model="snellMode"
+              :options="snellModeOptions"
+              label="Snell 模式"
+            />
+          </div>
+          <p class="protocol-note">
+            Snell 仅支持 v6 多用户模式：每位授权用户持有独立的 userkey，流量按用户归属。订阅兼容性：mihomo 需较新内核（支持 v6 userkey）；Surge / Stash 不支持 userkey，无法使用本面板的 Snell 节点；sing-box 系客户端完全支持。
           </p>
         </div>
 

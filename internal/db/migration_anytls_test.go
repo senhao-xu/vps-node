@@ -27,7 +27,7 @@ func TestNodesProtocolAndDeviceSchema(t *testing.T) {
 			t.Fatalf("protocol %s must be accepted: %v", protocol, err)
 		}
 	}
-	if _, err := d.ExecContext(ctx, `INSERT INTO nodes (server_id, name, protocol, port, created_at, updated_at) VALUES (1, 'bad', 'snell', 8445, 1, 1)`); err == nil {
+	if _, err := d.ExecContext(ctx, `INSERT INTO nodes (server_id, name, protocol, port, created_at, updated_at) VALUES (1, 'bad', 'trojan', 8445, 1, 1)`); err == nil {
 		t.Fatal("unknown protocol must be rejected")
 	}
 

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/node-protocol-settings.md", "reason": "Verify against executable contracts: validation matrix, DTO secret non-exposure, chain exit rules, subscription byte-stability for existing protocols"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Full validation command list incl. integration tags; embedded runtime regression gate"}

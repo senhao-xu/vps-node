@@ -280,7 +280,7 @@ func RenderClashFiltered(appKey []byte, user User, template string, nodes []Node
 func RenderClashFilteredMerged(appKey []byte, user User, template string, nodes []Node, custom []CustomSource, onSkip func(Node, error), onSkipCustom func(sourceID int64, item string, err error)) ([]byte, error) {
 	proxies := make([]map[string]any, 0, len(nodes))
 	names := map[string][]string{"all": {}}
-	usedNames := map[string]bool{}
+	usedNames := reservedClashNames(template)
 	for _, n := range expandNodes(nodes) {
 		proxy, err := renderProxy(appKey, user, n)
 		if err != nil {
@@ -289,10 +289,11 @@ func RenderClashFilteredMerged(appKey []byte, user User, template string, nodes 
 			}
 			continue
 		}
+		name := uniqueProxyName(usedNames, n.Name, n.ID)
+		proxy["name"] = name
 		proxies = append(proxies, proxy)
-		names["all"] = append(names["all"], n.Name)
-		names[n.Protocol] = append(names[n.Protocol], n.Name)
-		usedNames[n.Name] = true
+		names["all"] = append(names["all"], name)
+		names[n.Protocol] = append(names[n.Protocol], name)
 	}
 	for _, source := range custom {
 		for _, proxy := range renderCustomProxies(source, usedNames, onSkipCustom) {
@@ -302,6 +303,27 @@ func RenderClashFilteredMerged(appKey []byte, user User, template string, nodes 
 		}
 	}
 	return assembleClash(template, proxies, names)
+}
+
+func reservedClashNames(template string) map[string]bool {
+	used := map[string]bool{
+		"DIRECT": true,
+		"REJECT": true,
+		"PASS":   true,
+	}
+	var config map[string]any
+	if err := yaml.Unmarshal([]byte(template), &config); err != nil {
+		return used
+	}
+	groups, _ := config["proxy-groups"].([]any)
+	for _, rawGroup := range groups {
+		if group, ok := rawGroup.(map[string]any); ok {
+			if name, _ := group["name"].(string); name != "" {
+				used[name] = true
+			}
+		}
+	}
+	return used
 }
 
 // RenderCustomProxies converts one source's links and upstream proxies into
@@ -338,9 +360,13 @@ func renderCustomProxies(source CustomSource, usedNames map[string]bool, onSkip 
 			}
 			continue
 		}
+		cloned := make(map[string]any, len(proxy))
+		for k, v := range proxy {
+			cloned[k] = v
+		}
 		name = uniqueProxyName(usedNames, name, source.ID)
-		proxy["name"] = name
-		proxies = append(proxies, proxy)
+		cloned["name"] = name
+		proxies = append(proxies, cloned)
 	}
 	return proxies
 }
@@ -490,9 +516,28 @@ func renderURI(appKey []byte, user User, n Node) (string, error) {
 			link += "?" + query
 		}
 		return link + "#" + name, nil
+	case singbox.ProtocolSnell:
+		// Panel extension of the Potatso-style snell URI: `userkey` selects the
+		// multi-user identity on sing-box/mihomo v6 clients (no official spec).
+		psk := singbox.SettingString(n.Secret, "psk")
+		if psk == "" {
+			return "", fmt.Errorf("snell node %d has no psk", n.ID)
+		}
+		q := url.Values{"version": {"6"}, "mode": {snellMode(n)}, "userkey": {user.UUID}}
+		return "snell://" + psk + "@" + host + "?" + q.Encode() + "#" + name, nil
 	default:
 		return "", fmt.Errorf("unsupported protocol %q", n.Protocol)
 	}
+}
+
+// snellMode resolves the configured v6 mode; an unset value is sing-box's
+// default.
+func snellMode(n Node) string {
+	mode := singbox.SettingString(n.Settings, "mode")
+	if mode == "" {
+		return singbox.SnellModeDefault
+	}
+	return mode
 }
 
 var allowedTopLevel = map[string]bool{
@@ -554,6 +599,12 @@ func hasForbidden(value any) bool {
 				return true
 			}
 		}
+	case map[any]any:
+		for key, child := range v {
+			if forbiddenRecursive[strings.ToLower(fmt.Sprint(key))] || hasForbidden(child) {
+				return true
+			}
+		}
 	case []any:
 		for _, child := range v {
 			if hasForbidden(child) {
@@ -567,14 +618,17 @@ func hasForbidden(value any) bool {
 func RenderClash(appKey []byte, user User, template string, nodes []Node) ([]byte, error) {
 	proxies := make([]map[string]any, 0, len(nodes))
 	names := map[string][]string{"all": {}}
+	usedNames := reservedClashNames(template)
 	for _, n := range expandNodes(nodes) {
 		proxy, err := renderProxy(appKey, user, n)
 		if err != nil {
 			return nil, err
 		}
+		name := uniqueProxyName(usedNames, n.Name, n.ID)
+		proxy["name"] = name
 		proxies = append(proxies, proxy)
-		names["all"] = append(names["all"], n.Name)
-		names[n.Protocol] = append(names[n.Protocol], n.Name)
+		names["all"] = append(names["all"], name)
+		names[n.Protocol] = append(names[n.Protocol], name)
 	}
 	return assembleClash(template, proxies, names)
 }
@@ -671,6 +725,16 @@ func renderProxy(appKey []byte, user User, n Node) (map[string]any, error) {
 			}
 			p["skip-cert-verify"] = insecure
 		}
+	case singbox.ProtocolSnell:
+		psk := singbox.SettingString(n.Secret, "psk")
+		if psk == "" {
+			return nil, fmt.Errorf("snell node %d has no psk", n.ID)
+		}
+		p["psk"] = psk
+		p["version"] = 6
+		p["userkey"] = user.UUID
+		p["mode"] = snellMode(n)
+		p["udp"] = true
 	default:
 		return nil, fmt.Errorf("unsupported protocol %q", n.Protocol)
 	}
@@ -749,7 +813,7 @@ func expandGroups(config map[string]any, names map[string][]string, validating b
 			}
 		}
 	}
-	placeholders := map[string]string{"__ALL_PROXIES__": "all", "__SHADOWSOCKS_PROXIES__": singbox.ProtocolShadowsocks, "__VLESS_PROXIES__": singbox.ProtocolVLESS, "__HYSTERIA2_PROXIES__": singbox.ProtocolHysteria2, "__ANYTLS_PROXIES__": singbox.ProtocolAnyTLS, "__SOCKS_PROXIES__": singbox.ProtocolSocks, "__HTTP_PROXIES__": singbox.ProtocolHTTP}
+	placeholders := map[string]string{"__ALL_PROXIES__": "all", "__SHADOWSOCKS_PROXIES__": singbox.ProtocolShadowsocks, "__VLESS_PROXIES__": singbox.ProtocolVLESS, "__HYSTERIA2_PROXIES__": singbox.ProtocolHysteria2, "__ANYTLS_PROXIES__": singbox.ProtocolAnyTLS, "__SOCKS_PROXIES__": singbox.ProtocolSocks, "__HTTP_PROXIES__": singbox.ProtocolHTTP, "__SNELL_PROXIES__": singbox.ProtocolSnell}
 	for _, rawGroup := range groups {
 		group := rawGroup.(map[string]any)
 		items, ok := group["proxies"].([]any)

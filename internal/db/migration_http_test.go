@@ -83,7 +83,7 @@ func TestNodesHTTPProtocolMigrationUpgrade(t *testing.T) {
 		t.Fatalf("migrate to 0013: %v", err)
 	}
 
-	for i, protocol := range []string{"shadowsocks", "vless", "hysteria2", "anytls", "socks", "http"} {
+	for i, protocol := range []string{"shadowsocks", "vless", "hysteria2", "anytls", "socks", "http", "snell"} {
 		if _, err := d.ExecContext(ctx,
 			`INSERT INTO nodes (server_id, address, name, protocol, port, created_at, updated_at) VALUES (1, 'x', ?, ?, ?, 1, 1)`,
 			"proto-"+protocol, protocol, 9000+i); err != nil {
@@ -91,7 +91,7 @@ func TestNodesHTTPProtocolMigrationUpgrade(t *testing.T) {
 		}
 	}
 	if _, err := d.ExecContext(ctx,
-		`INSERT INTO nodes (server_id, address, name, protocol, port, created_at, updated_at) VALUES (1, 'x', 'bad', 'snell', 9446, 1, 1)`); err == nil {
+		`INSERT INTO nodes (server_id, address, name, protocol, port, created_at, updated_at) VALUES (1, 'x', 'bad', 'trojan', 9446, 1, 1)`); err == nil {
 		t.Fatal("unknown protocol must be rejected")
 	}
 
@@ -116,7 +116,7 @@ func TestNodesHTTPProtocolMigrationUpgrade(t *testing.T) {
 		t.Fatalf("external chain columns not preserved: custom=%d key=%q", chainCustomNodeID, entryKey)
 	}
 
-	for table, want := range map[string]int{"user_nodes": 1, "online_devices": 1, "nodes": 9} {
+	for table, want := range map[string]int{"user_nodes": 1, "online_devices": 1, "nodes": 10} {
 		var count int
 		if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count); err != nil {
 			t.Fatalf("count %s: %v", table, err)
@@ -168,7 +168,7 @@ func TestNodesHTTPProtocolMigrationUpgrade(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes`).Scan(&nodes); err != nil {
 		t.Fatalf("count nodes: %v", err)
 	}
-	if nodes != 10 {
+	if nodes != 11 {
 		t.Fatalf("nodes after idempotent migrate = %d", nodes)
 	}
 }

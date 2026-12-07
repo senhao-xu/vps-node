@@ -249,6 +249,7 @@ func TestProxyToOutboundRequiresFields(t *testing.T) {
 		{"vmess missing uuid", map[string]any{"type": "vmess", "server": "a.com", "port": 1}},
 		{"hysteria2 missing password", map[string]any{"type": "hysteria2", "server": "a.com", "port": 1}},
 		{"anytls missing password", map[string]any{"type": "anytls", "server": "a.com", "port": 1}},
+		{"vless reality missing public-key", map[string]any{"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true, "reality-opts": map[string]any{}}},
 	} {
 		if _, err := singbox.ProxyToOutbound(tc.proxy); err == nil {
 			t.Fatalf("%s must return an error", tc.name)
@@ -257,12 +258,12 @@ func TestProxyToOutboundRequiresFields(t *testing.T) {
 }
 
 func TestOutboundSupported(t *testing.T) {
-	for _, clashType := range []string{"ss", "vless", "trojan", "vmess", "hysteria2", "anytls", "socks5", "http"} {
+	for _, clashType := range []string{"ss", "vless", "trojan", "vmess", "hysteria2", "anytls", "snell", "socks5", "http"} {
 		if !singbox.OutboundSupported(clashType) {
 			t.Fatalf("%s must be supported", clashType)
 		}
 	}
-	for _, clashType := range []string{"", "snell", "wireguard", "ssh", "socks"} {
+	for _, clashType := range []string{"", "wireguard", "ssh", "socks"} {
 		if singbox.OutboundSupported(clashType) {
 			t.Fatalf("%s must be unsupported", clashType)
 		}

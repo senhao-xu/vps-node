@@ -85,6 +85,7 @@ const (
 	ProtocolAnyTLS      = "anytls"
 	ProtocolSocks       = "socks"
 	ProtocolHTTP        = "http"
+	ProtocolSnell       = "snell"
 )
 
 const nodeSelect = `SELECT id, server_id, address, ipv6_enabled, ipv6_address, name, protocol, port, protocol_settings, CASE WHEN json_valid(protocol_settings) AND protocol = 'vless' THEN COALESCE(json_extract(protocol_settings, '$.reality_settings.server_name'), '') WHEN json_valid(protocol_settings) THEN COALESCE(json_extract(protocol_settings, '$.tls.server_name'), '') ELSE '' END, rate, tags, secret_enc, status, chain_node_id, chain_custom_node_id, chain_custom_entry_key, created_at, updated_at FROM nodes`

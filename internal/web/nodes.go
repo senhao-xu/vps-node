@@ -28,9 +28,10 @@ var validProtocols = map[string]bool{
 	repo.ProtocolAnyTLS:      true,
 	repo.ProtocolSocks:       true,
 	repo.ProtocolHTTP:        true,
+	repo.ProtocolSnell:       true,
 }
 
-const protocolListMessage = "invalid protocol, want shadowsocks, vless, hysteria2, anytls, socks or http"
+const protocolListMessage = "invalid protocol, want shadowsocks, vless, hysteria2, anytls, socks, http or snell"
 
 func (h *Handler) handleNodeList(w http.ResponseWriter, r *http.Request) {
 	page, err := parsePageQuery(r)
@@ -242,7 +243,7 @@ func (h *Handler) handleNodeCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	n.ServerName = server.Name
+	populateServerRef(&n, server)
 	h.populateChainRef(r.Context(), &n)
 	httpx.WriteJSON(w, http.StatusCreated, toNodeDTO(n))
 }
@@ -531,7 +532,7 @@ func (h *Handler) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	n.ServerName = server.Name
+	populateServerRef(&n, server)
 	h.populateChainRef(r.Context(), &n)
 	httpx.WriteJSON(w, http.StatusOK, toNodeDTO(n))
 }
@@ -633,8 +634,16 @@ func (h *Handler) handleNodeCopy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	n.ServerName = server.Name
+	populateServerRef(&n, server)
 	httpx.WriteJSON(w, http.StatusCreated, toNodeDTO(n))
+}
+
+func populateServerRef(n *repo.Node, server repo.Server) {
+	n.ServerName = server.Name
+	n.ServerIP = server.IP
+	n.ServerIPv6 = server.IPv6
+	n.ServerObservedIP = server.ObservedIP
+	n.ServerObservedIPv6 = server.ObservedIPv6
 }
 
 // handleNodeShare renders one node's share link(s) for a chosen user, using

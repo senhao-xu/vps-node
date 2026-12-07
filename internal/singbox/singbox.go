@@ -34,11 +34,26 @@ const (
 	ProtocolAnyTLS      = "anytls"
 	ProtocolSocks       = "socks"
 	ProtocolHTTP        = "http"
+	ProtocolSnell       = "snell"
 
 	SSMethod2022Aes128Gcm = "2022-blake3-aes-128-gcm"
 	SSMethod2022Aes256Gcm = "2022-blake3-aes-256-gcm"
 	SSMethod2022Chacha20  = "2022-blake3-chacha20-poly1305"
+
+	SnellModeDefault   = "default"
+	SnellModeUnshaped  = "unshaped"
+	SnellModeUnsafeRaw = "unsafe-raw"
 )
+
+// SnellModeSupported reports whether a Snell v6 mode enum value is valid.
+func SnellModeSupported(mode string) bool {
+	switch mode {
+	case "", SnellModeDefault, SnellModeUnshaped, SnellModeUnsafeRaw:
+		return true
+	default:
+		return false
+	}
+}
 
 var ssKeyLens = map[string]int{
 	SSMethod2022Aes128Gcm: 16,
@@ -140,6 +155,14 @@ func DeriveRelayUUID(appKey []byte, exitNodeID, entryServerID int64) string {
 // nodes.
 func DeriveRelayPassword(appKey []byte, exitNodeID, entryServerID int64) string {
 	sum := hmacSum(appKey, fmt.Sprintf("%s:password:%d:%d", RelayCredDomain, exitNodeID, entryServerID))
+	return hex.EncodeToString(sum[:16])
+}
+
+// DeriveRelayUserkey derives the relay user key for a Snell v6 exit node in
+// the same domain as the other relay credentials but with a distinct subject,
+// so a snell userkey never collides with a password or UUID derivation.
+func DeriveRelayUserkey(appKey []byte, exitNodeID, entryServerID int64) string {
+	sum := hmacSum(appKey, fmt.Sprintf("%s:userkey:%d:%d", RelayCredDomain, exitNodeID, entryServerID))
 	return hex.EncodeToString(sum[:16])
 }
 
@@ -258,6 +281,8 @@ func renderInbound(appKey []byte, n Node) (map[string]any, error) {
 		return renderSOCKS(appKey, n)
 	case ProtocolHTTP:
 		return renderHTTP(appKey, n)
+	case ProtocolSnell:
+		return renderSnell(appKey, n)
 	default:
 		return nil, fmt.Errorf("%w: node %d: unknown protocol %q", ErrUnrenderable, n.ID, n.Protocol)
 	}
@@ -520,7 +545,48 @@ func httpServerTLS(n Node) map[string]any {
 	}
 }
 
+// renderSnell renders a Snell v6 multi-user inbound. Every eligible user and
+// relay entry becomes a named user so the tracker can attribute traffic via
+// metadata.User; with no users at all sing-box degrades to shared-psk mode.
+func renderSnell(appKey []byte, n Node) (map[string]any, error) {
+	psk := SettingString(n.Secret, "psk")
+	if psk == "" {
+		return nil, fmt.Errorf("%w: node %d: missing snell psk", ErrUnrenderable, n.ID)
+	}
+	inbound := map[string]any{
+		"type":        ProtocolSnell,
+		"tag":         inboundTag(n),
+		"listen":      "::",
+		"listen_port": n.Port,
+		"version":     6,
+		"psk":         psk,
+	}
+	users := make([]map[string]any, 0, len(n.Users)+len(n.Relays))
+	for _, u := range n.Users {
+		users = append(users, map[string]any{
+			"name":    NameForUser(u.ID),
+			"userkey": u.UUID,
+		})
+	}
+	for _, relay := range n.Relays {
+		users = append(users, map[string]any{
+			"name":    RelayUserName(relay.EntryServerID),
+			"userkey": DeriveRelayUserkey(appKey, n.ID, relay.EntryServerID),
+		})
+	}
+	if len(users) > 0 {
+		inbound["users"] = users
+	}
+	if mode := SettingString(n.Settings, "mode"); mode != "" && mode != SnellModeDefault {
+		inbound["mode"] = mode
+	}
+	return inbound, nil
+}
+
 func renderChainOutbound(appKey []byte, c ChainExit) (map[string]any, error) {
+	if strings.TrimSpace(c.DialAddress) == "" {
+		return nil, fmt.Errorf("%w: node %d: missing chain dial address", ErrUnrenderable, c.Exit.ID)
+	}
 	tag := chainOutboundTag(c.EntryNodeID)
 	switch c.Exit.Protocol {
 	case ProtocolShadowsocks:
@@ -535,6 +601,8 @@ func renderChainOutbound(appKey []byte, c ChainExit) (map[string]any, error) {
 		return renderSOCKSOutbound(appKey, c, tag)
 	case ProtocolHTTP:
 		return renderHTTPOutbound(appKey, c, tag)
+	case ProtocolSnell:
+		return renderSnellOutbound(appKey, c, tag)
 	default:
 		return nil, fmt.Errorf("%w: node %d: unknown protocol %q", ErrUnrenderable, c.Exit.ID, c.Exit.Protocol)
 	}
@@ -699,6 +767,30 @@ func renderHTTPOutbound(appKey []byte, c ChainExit, tag string) (map[string]any,
 	}
 	if tls := httpChainTLS(c.Exit); tls != nil {
 		outbound["tls"] = tls
+	}
+	return outbound, nil
+}
+
+// renderSnellOutbound builds the Snell v6 client outbound for a managed snell
+// chain exit. Snell has no TLS layer, so the outbound must never go through
+// chainTLS; the exit's mode is mirrored because v6 requires both ends to
+// agree on it.
+func renderSnellOutbound(appKey []byte, c ChainExit, tag string) (map[string]any, error) {
+	psk := SettingString(c.Exit.Secret, "psk")
+	if psk == "" {
+		return nil, fmt.Errorf("%w: node %d: missing snell psk", ErrUnrenderable, c.Exit.ID)
+	}
+	outbound := map[string]any{
+		"type":        ProtocolSnell,
+		"tag":         tag,
+		"server":      c.DialAddress,
+		"server_port": c.Exit.Port,
+		"version":     6,
+		"psk":         psk,
+		"userkey":     DeriveRelayUserkey(appKey, c.Exit.ID, c.EntryServerID),
+	}
+	if mode := SettingString(c.Exit.Settings, "mode"); mode != "" && mode != SnellModeDefault {
+		outbound["mode"] = mode
 	}
 	return outbound, nil
 }

@@ -67,7 +67,7 @@ CREATE TABLE nodes_new (
     server_id INTEGER NOT NULL REFERENCES servers (id) ON DELETE CASCADE,
     address TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
-    protocol TEXT NOT NULL CHECK (protocol IN ('shadowsocks', 'vless', 'hysteria2', 'anytls', 'socks', 'http')),
+    protocol TEXT NOT NULL CHECK (protocol IN ('shadowsocks', 'vless', 'hysteria2', 'anytls', 'socks', 'http', 'snell')),
     port INTEGER NOT NULL CHECK (port > 0 AND port <= 65535),
     protocol_settings TEXT NOT NULL DEFAULT '{}',
     rate REAL NOT NULL DEFAULT 1,

@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/node-protocol-settings.md", "reason": "Protocol onboarding contract: settings allowlist, section-wise patch, CHECK migration pattern, chain exit rendering, subscription shapes"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Validation commands, forbidden patterns, embedded sing-box upgrade/runtime gotchas, review gates"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "Where renderer/validation/subscription code lives per layer"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Migration editing conventions for the in-place CHECK change"}

@@ -72,6 +72,8 @@ export function protocolLabel(protocol: Protocol): string {
       return 'SOCKS5'
     case 'http':
       return 'HTTP'
+    case 'snell':
+      return 'Snell'
     default:
       return protocol
   }
@@ -216,3 +218,5 @@ export const SHADOWSOCKS_METHODS = [
   '2022-blake3-aes-128-gcm',
   '2022-blake3-aes-256-gcm',
 ] as const
+
+export const SNELL_MODES = ['default', 'unshaped', 'unsafe-raw'] as const

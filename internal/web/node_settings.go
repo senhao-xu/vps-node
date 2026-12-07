@@ -81,6 +81,10 @@ var nodeSettingsSchemas = map[string]map[string]settingField{
 		"certificate":        {secret: true, validate: pemField("settings.certificate")},
 		"private_key":        {secret: true, validate: pemField("settings.private_key")},
 	},
+	repo.ProtocolSnell: {
+		"psk":  {secret: true, validate: snellPSKField},
+		"mode": {validate: snellModeField},
+	},
 }
 
 func (h *Handler) buildNodeSettings(protocol string, raw json.RawMessage, currentSettings string, currentSecret []byte) (string, []byte, error) {
@@ -274,6 +278,16 @@ func validateProtocolSettings(protocol string, plain, secretFields map[string]an
 		return validateTLSMaterial(protocol, plain, secretFields)
 	case repo.ProtocolSocks:
 		return nil
+	case repo.ProtocolSnell:
+		psk, _ := secretFields["psk"].(string)
+		if len(psk) < 12 || len(psk) > 255 {
+			return errValidation("settings.psk must be a string of 12-255 characters")
+		}
+		mode, _ := plain["mode"].(string)
+		if !singbox.SnellModeSupported(mode) {
+			return errValidation("settings.mode must be one of default, unshaped or unsafe-raw")
+		}
+		return nil
 	default:
 		return errInvalid("invalid protocol")
 	}
@@ -385,7 +399,7 @@ func boolField(field string) func(any) (any, error) {
 func nonNegativeIntField(field string) func(any) (any, error) {
 	return func(value any) (any, error) {
 		f, ok := value.(float64)
-		if !ok || f < 0 || f > math.MaxInt64 || f != math.Trunc(f) {
+		if !ok || f < 0 || f >= float64(1<<63) || f != math.Trunc(f) {
 			return nil, errValidation(field + " must be a non-negative integer")
 		}
 		return int64(f), nil
@@ -505,4 +519,20 @@ func validateHopPorts(s string) error {
 		return errValidation("settings.hop_interval ports must be within 1-65535 with start not greater than end")
 	}
 	return nil
+}
+
+func snellPSKField(value any) (any, error) {
+	s, ok := value.(string)
+	if !ok || len(s) < 12 || len(s) > 255 {
+		return nil, errValidation("settings.psk must be a string of 12-255 characters")
+	}
+	return s, nil
+}
+
+func snellModeField(value any) (any, error) {
+	s, ok := value.(string)
+	if !ok || !singbox.SnellModeSupported(s) {
+		return nil, errValidation("settings.mode must be one of default, unshaped or unsafe-raw")
+	}
+	return s, nil
 }

@@ -80,7 +80,7 @@ func TestNodesSocksProtocolMigrationUpgrade(t *testing.T) {
 		}
 	}
 	if _, err := d.ExecContext(ctx,
-		`INSERT INTO nodes (server_id, address, name, protocol, port, created_at, updated_at) VALUES (1, 'x', 'bad', 'snell', 9445, 1, 1)`); err == nil {
+		`INSERT INTO nodes (server_id, address, name, protocol, port, created_at, updated_at) VALUES (1, 'x', 'bad', 'trojan', 9445, 1, 1)`); err == nil {
 		t.Fatal("unknown protocol must be rejected")
 	}
 

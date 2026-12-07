@@ -65,6 +65,7 @@ const protocolOptions: Array<{ value: Protocol | ''; label: string }> = [
   { value: 'anytls', label: protocolLabel('anytls') },
   { value: 'socks', label: protocolLabel('socks') },
   { value: 'http', label: protocolLabel('http') },
+  { value: 'snell', label: protocolLabel('snell') },
 ]
 
 const statusOptions: Array<{ value: NodeStatus | ''; label: string }> = [
@@ -270,7 +271,8 @@ function restoreFromQuery() {
     protocol === 'hysteria2' ||
     protocol === 'anytls' ||
     protocol === 'socks' ||
-    protocol === 'http'
+    protocol === 'http' ||
+    protocol === 'snell'
   ) {
     protocolFilter.value = protocol
   }

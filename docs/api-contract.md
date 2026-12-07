@@ -54,7 +54,7 @@ List endpoints accept `?page=` (default 1) and `?page_size=` (default 20, max 10
 - User status: `active`, `disabled`, `expired`.
 - Server status: `active`, `disabled`, `offline` (`offline` is computed from heartbeat, not stored by admins).
 - Node status: `active`, `disabled`.
-- Protocols: `shadowsocks`, `vless`, `hysteria2`, `anytls`, `socks`, `http`.
+- Protocols: `shadowsocks`, `vless`, `hysteria2`, `anytls`, `socks`, `http`, `snell`.
 
 A user is **eligible** for a node iff `status = active` AND `expires_at > now` AND (`transfer_enable = 0` OR (`u` + `d`) < `transfer_enable`). Only eligible users authorized on the node's server are included in agent payloads.
 
@@ -369,7 +369,7 @@ Detection overview for one server: the recent runs plus the latest stored snapsh
 
 ### GET /api/nodes
 
-Query (all optional, combinable): `server_id` (exact match), `protocol` (`shadowsocks|vless|hysteria2|anytls|socks|http`), `status` (`active|disabled`), `q` (case-insensitive substring match on node name), plus `page` / `page_size`. Invalid enum values return `400 invalid_request`. Paginated node DTOs:
+Query (all optional, combinable): `server_id` (exact match), `protocol` (`shadowsocks|vless|hysteria2|anytls|socks|http|snell`), `status` (`active|disabled`), `q` (case-insensitive substring match on node name), plus `page` / `page_size`. Invalid enum values return `400 invalid_request`. Paginated node DTOs:
 
 ```json
 { "id": 1, "server_id": 1, "address": "hk01.example.com", "ipv6_enabled": false, "ipv6_address": "", "name": "HK-SS", "protocol": "shadowsocks", "sni": "", "port": 8388, "rate": 1, "tags": [], "status": "active", "server": { "id": 1, "name": "HK-1", "ip": "103.21.244.18", "ipv6": "2001:db8::1", "observed_ip": "103.21.244.18" }, "chain_node_id": null, "chain_node": null, "chain_custom_node_id": null, "chain_custom_entry_key": "", "chain_custom_node_name": "", "created_at": "..." }
@@ -399,6 +399,7 @@ Protocol secrets are never exposed.
 - `anytls`: required secret `certificate`/`private_key` (matching PEM pair covering `tls.server_name`) and `tls.server_name`; optional secret `password`, `tls.allow_insecure`, and `padding_scheme` (string or array of strings).
 - `socks`: no protocol settings — `settings` must be `{}` (or omitted) and any supplied key returns `422 validation`. Each authorized user authenticates on the inbound with `username = u-<user id>` and `password = <user uuid>`; the sing-box inbound type is `socks` and the shared link scheme/Clash type are `socks` / `socks5`.
 - `http`: optional TLS — a plaintext HTTP proxy accepts `{}` (or omitted); supplying TLS requires `tls.server_name` together with the secret `certificate`/`private_key` (matching PEM pair covering `tls.server_name`, validated exactly like hysteria2/anytls), plus optional `tls.allow_insecure` (client-side only). Supplying only a server name, only part of the pair, or a mismatched pair returns `422 validation`. Each authorized user authenticates with `username = u-<user id>` and `password = <user uuid>`; the sing-box inbound / Clash proxy type are both `http`, and the sing-box outbound type for chain exits is `http`. Once TLS is enabled it cannot be reverted to plaintext through the UI (blank secret fields keep the stored value).
+- `snell`: Snell **v6 only, multi-user always on**. Required secret `psk` (12-255 characters, AES-GCM encrypted at rest, never echoed); optional plain `mode` (`default|unshaped|unsafe-raw`, default `default`, only rendered when non-default). No TLS/obfs fields. The sing-box inbound renders `version: 6`, the `psk`, and a named `users` array — each authorized user as `{name: "u-<user id>", userkey: "<user uuid>"}` and one relay pseudo user `{name: "relay-<entry server id>", userkey: <derived>}` per chaining entry server (traffic attribution uses `users[].name`; an inbound with no users at all degrades to shared-psk mode). The chain-exit outbound mirrors `psk`/`mode` with the derived `userkey` and carries no TLS. Client compatibility: mihomo needs a recent core (v6 `userkey`); Surge/Stash cannot use multi-user snell; sing-box-family clients work. Subscriptions render `snell://<psk>@host:port?version=6&mode=<mode>&userkey=<user uuid>#<name>` (`userkey` is a panel extension, not a standard parameter) and Clash `{type: snell, psk, version: 6, userkey, mode, udp: true}`; template placeholder `__SNELL_PROXIES__`.
 
 Response `201`: node DTO.
 
@@ -432,7 +433,7 @@ Duplicates a node verbatim onto the same server: name, address, `ipv6_enabled`, 
 
 ### GET /api/nodes/:id/share
 
-Read-only preview of one node's share link(s) for a chosen user. Query: `user_id` (required, an existing user id; missing or unknown → `422 validation`). Response `200`: `{ "node_id": 1, "user_id": 2, "authorized": true, "links": ["ss://...", "vless://..."] }`. `links` are built with the user's credentials exactly as the general subscription renderer does (per-user SS password derivation, user UUID for vless/hysteria2/anytls, `u-<id>` + UUID for socks/http), and include the IPv6 variant when the node advertises one. `authorized` reports whether the user is currently authorized on the node, so the UI can warn about a link that would not connect (the preview is still returned). A node missing required TLS settings (hysteria2/anytls) or using an unsupported protocol returns `422 validation`. This endpoint never echoes stored secret material beyond the derived credentials.
+Read-only preview of one node's share link(s) for a chosen user. Query: `user_id` (required, an existing user id; missing or unknown → `422 validation`). Response `200`: `{ "node_id": 1, "user_id": 2, "authorized": true, "links": ["ss://...", "vless://..."] }`. `links` are built with the user's credentials exactly as the general subscription renderer does (per-user SS password derivation, user UUID for vless/hysteria2/anytls, `u-<id>` + UUID for socks/http, psk + user UUID userkey for snell), and include the IPv6 variant when the node advertises one. `authorized` reports whether the user is currently authorized on the node, so the UI can warn about a link that would not connect (the preview is still returned). A node missing required TLS settings (hysteria2/anytls) or using an unsupported protocol returns `422 validation`. This endpoint never echoes stored secret material beyond the derived credentials.
 
 ### DELETE /api/nodes/:id
 
@@ -491,9 +492,9 @@ list with `has_cache=false` rather than fetching upstream. Unknown id → `404 n
 { "source_type": "subscription", "has_cache": true, "fetched_at": "2026-09-28T10:00:00Z", "entries": [ { "key": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "name": "HK-1", "type": "vless", "server": "1.2.3.4", "port": 443, "chain_supported": true } ], "skipped": ["foo://unsupported"] }
 ```
 
-`type` is the Clash proxy type (`ss`/`vless`/`hysteria2`/`anytls`/`http`/`trojan`/`vmess`). `chain_supported`
+`type` is the Clash proxy type (`ss`/`vless`/`hysteria2`/`anytls`/`http`/`trojan`/`vmess`/`snell`). `chain_supported`
 reports whether the type can be converted into a sing-box chain outbound (`ss`/`vless`/`trojan`/
-`vmess`/`hysteria2`/`anytls`/`socks5`/`http`); unsupported entries are still renderable in subscriptions
+`vmess`/`hysteria2`/`anytls`/`snell`/`socks5`/`http`); unsupported entries are still renderable in subscriptions
 but cannot be chosen as an external chain exit and are greyed out by the node form. Entries
 that cannot be parsed or lack `name`/`type`/`server`/`port` are listed in `skipped` (the raw
 link line, or the proxy name / `proxy #i`) without affecting the others. For `links` sources
@@ -700,9 +701,11 @@ under `flag=general` and `{ type: socks5, username: "u-<user id>", password: "<u
 under `flag=clash-meta`. An `http` node renders `http://u-<user id>:<user uuid>@host:port#<name>` (plain
 userinfo, optionally `?tls=1&sni=...&allowInsecure=1` when TLS is configured) under `flag=general` and
 `{ type: http, username: "u-<user id>", password: "<user uuid>", udp: true, tls?: true, sni?, skip-cert-verify? }`
-under `flag=clash-meta`. Clash Meta templates may group managed proxies with the placeholders
+under `flag=clash-meta`. A `snell` node renders `snell://<psk>@host:port?version=6&mode=<mode>&userkey=<user uuid>#<name>`
+(`userkey` is a panel extension, not a standard snell URI parameter) under `flag=general` and
+`{ type: snell, psk, version: 6, userkey: "<user uuid>", mode, udp: true }` under `flag=clash-meta`. Clash Meta templates may group managed proxies with the placeholders
 `__ALL_PROXIES__`, `__SHADOWSOCKS_PROXIES__`, `__VLESS_PROXIES__`, `__HYSTERIA2_PROXIES__`,
-`__ANYTLS_PROXIES__`, `__SOCKS_PROXIES__` and `__HTTP_PROXIES__`, each expanding to that protocol's proxy names for the
+`__ANYTLS_PROXIES__`, `__SOCKS_PROXIES__`, `__HTTP_PROXIES__` and `__SNELL_PROXIES__`, each expanding to that protocol's proxy names for the
 current user.
 
 After all managed nodes, the output appends the user's authorized active custom nodes in
@@ -779,13 +782,13 @@ Returns the server-scoped rendered configuration. Before comparing revisions, th
 }
 ```
 
-`config.singbox` is the complete, rendered sing-box configuration for the server. `renderer_version` identifies the rendering contract (see `internal/singbox.ContractVersion`) so agents can detect renderer changes. `credential` contains protocol-derived secrets (already generated/decrypted by Panel). For `socks` nodes the credential is `{ "contract": "socks-v1", "username": "u-<user id>", "password": "<user uuid>" }` and for `http` nodes `{ "contract": "http-v1", "username": "u-<user id>", "password": "<user uuid>" }`, matching the inbound user the agent must authenticate. `device_limit` and `speed_limit` are copied from the user row so the embedded runtime can enforce them. Only eligible users on the server's nodes are included; expired/disabled/over-transfer users are absent, which instructs the agent to remove them locally.
+`config.singbox` is the complete, rendered sing-box configuration for the server. `renderer_version` identifies the rendering contract (see `internal/singbox.ContractVersion`) so agents can detect renderer changes. `credential` contains protocol-derived secrets (already generated/decrypted by Panel). For `socks` nodes the credential is `{ "contract": "socks-v1", "username": "u-<user id>", "password": "<user uuid>" }`, for `http` nodes `{ "contract": "http-v1", "username": "u-<user id>", "password": "<user uuid>" }`, and for `snell` nodes `{ "contract": "snell-v1", "userkey": "<user uuid>" }`, matching the inbound user the agent must authenticate. `device_limit` and `speed_limit` are copied from the user row so the embedded runtime can enforce them. Only eligible users on the server's nodes are included; expired/disabled/over-transfer users are absent, which instructs the agent to remove them locally.
 
 HTTP/SOCKS nodes with no eligible users and no relay credentials omit their inbound and corresponding chain route/outbound, preventing anonymous access. Relay-only entry points still require relay authentication.
 
 Chained nodes (see `POST /api/nodes` `chain_node_id`) render one extra outbound per chained entry node (`tag: chain-<node id>`, a full protocol client of the exit node, credentials derived from the panel app key) plus a `route.rules` entry mapping the entry inbound tag to that outbound; `route.final` stays `direct`. Exit-side inbounds carry an additional pseudo user named `relay-<entry server id>` with the same derived credential; agents never map that name to a panel user, so relay traffic is neither attributed nor reported.
 
-External chain exits (`chain_custom_node_id` + `chain_custom_entry_key`) render the same `tag: chain-<node id>` outbound and `route.rules` entry, but the outbound is a protocol client built from the selected custom-node line's own credentials (`ss`/`vless`/`trojan`/`vmess`/`hysteria2`/`anytls`/`socks5`/`http`) — no relay user exists on the external server. Config building performs no network IO: `subscription` sources are read from the stored fetch cache, and any unresolvable entry (missing/changed key, disabled source, empty cache, unsupported type) simply renders no chain outbound for that node, leaving it direct. A node whose `chain_node_id` is set ignores `chain_custom_node_id` (they cannot both be set through the API).
+External chain exits (`chain_custom_node_id` + `chain_custom_entry_key`) render the same `tag: chain-<node id>` outbound and `route.rules` entry, but the outbound is a protocol client built from the selected custom-node line's own credentials (`ss`/`vless`/`trojan`/`vmess`/`hysteria2`/`anytls`/`snell`/`socks5`/`http`) — no relay user exists on the external server. Config building performs no network IO: `subscription` sources are read from the stored fetch cache, and any unresolvable entry (missing/changed key, disabled source, empty cache, unsupported type) simply renders no chain outbound for that node, leaving it direct. A node whose `chain_node_id` is set ignores `chain_custom_node_id` (they cannot both be set through the API).
 
 Agent applies the config by loading it into the embedded sing-box instance. On a failed replacement start it rebuilds the last successful service with its immutable config and credentials, preserving traffic and visit counters. Existing connections can be interrupted during restoration; restoration failures are reported alongside the apply error. It keeps polling with its applied `version` on failure, reporting via heartbeat extension field `last_apply_error`.
 

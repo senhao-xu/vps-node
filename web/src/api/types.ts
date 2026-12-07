@@ -1,7 +1,8 @@
 export type UserStatus = 'active' | 'disabled' | 'expired'
 export type ServerStatus = 'active' | 'disabled' | 'offline'
 export type NodeStatus = 'active' | 'disabled'
-export type Protocol = 'shadowsocks' | 'vless' | 'hysteria2' | 'anytls' | 'socks' | 'http'
+export type Protocol = 'shadowsocks' | 'vless' | 'hysteria2' | 'anytls' | 'socks' | 'http' | 'snell'
+export type SnellMode = 'default' | 'unshaped' | 'unsafe-raw'
 export type TrafficBucket = 'hour' | 'day'
 export type UserExpiryFilter = 'valid' | 'expired'
 
@@ -322,6 +323,8 @@ export type NodeSettings = {
   hop_interval?: string
   // anytls
   padding_scheme?: string | string[]
+  // snell (psk is secret material and is never echoed; only the plain mode is)
+  mode?: SnellMode
 }
 
 /**
@@ -334,6 +337,8 @@ export type NodeSettingsInput = NodeSettings & {
   password?: string
   certificate?: string
   private_key?: string
+  // snell shared psk (secret, never echoed back)
+  psk?: string
 }
 
 export type CreateUserInput = {
