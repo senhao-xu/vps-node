@@ -79,51 +79,15 @@ func (h *Handler) handleUserTraffic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	from, err := parseTimeParam(r, "from")
+	from, to, bucketSeconds, err := parseTrafficQuery(r)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	to, err := parseTimeParam(r, "to")
+	dto, err := h.buildTrafficSeries(r.Context(), repo.TrafficFilter{UserID: id, From: from, To: to}, from, to, bucketSeconds)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	bucket := r.URL.Query().Get("bucket")
-	if bucket == "" {
-		bucket = "day"
-	}
-	if bucket != "hour" && bucket != "day" {
-		writeErr(w, errInvalid("invalid bucket, want hour or day"))
-		return
-	}
-	bucketSeconds := int64(86400)
-	if bucket == "hour" {
-		bucketSeconds = 3600
-	}
-
-	filter := repo.TrafficFilter{UserID: id, From: from, To: to}
-	upload, download, err := h.repo.SumTraffic(r.Context(), filter)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	buckets, err := h.repo.SumTrafficBuckets(r.Context(), filter, bucketSeconds)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	series := make([]trafficBucketDTO, 0, len(buckets))
-	for _, b := range buckets {
-		series = append(series, trafficBucketDTO{
-			BucketStart:   rfc3339(b.BucketStart),
-			UploadBytes:   b.U,
-			DownloadBytes: b.D,
-		})
-	}
-	httpx.WriteJSON(w, http.StatusOK, trafficSeriesDTO{
-		TotalUploadBytes:   upload,
-		TotalDownloadBytes: download,
-		Series:             series,
-	})
+	httpx.WriteJSON(w, http.StatusOK, dto)
 }

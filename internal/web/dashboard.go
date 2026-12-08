@@ -55,6 +55,20 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) handleDashboardTraffic(w http.ResponseWriter, r *http.Request) {
+	from, to, bucketSeconds, err := parseTrafficQuery(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	dto, err := h.buildTrafficSeries(r.Context(), repo.TrafficFilter{From: from, To: to}, from, to, bucketSeconds)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, dto)
+}
+
 func (h *Handler) handleDashboardUserTraffic(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 

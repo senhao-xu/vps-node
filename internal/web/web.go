@@ -177,6 +177,7 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/servers/{id}/agent-key", h.requireAdmin(h.handleServerAgentKeyGet))
 	mux.HandleFunc("POST /api/servers/{id}/agent-key", h.requireAdmin(h.handleServerAgentKeyGenerate))
 	mux.HandleFunc("GET /api/servers/{id}/visits", h.requireAdmin(h.handleServerVisits))
+	mux.HandleFunc("GET /api/servers/{id}/traffic", h.requireAdmin(h.handleServerTraffic))
 	mux.HandleFunc("GET /api/servers/{id}/detections", h.requireAdmin(h.handleServerDetections))
 	mux.HandleFunc("POST /api/servers/{id}/detections/{type}/run", h.requireAdmin(h.handleServerDetectionRun))
 
@@ -206,6 +207,7 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/users/{id}/custom-nodes", h.requireAdmin(h.handleUserCustomNodesPut))
 
 	mux.HandleFunc("GET /api/dashboard", h.requireAdmin(h.handleDashboard))
+	mux.HandleFunc("GET /api/dashboard/traffic", h.requireAdmin(h.handleDashboardTraffic))
 	mux.HandleFunc("GET /api/dashboard/user-traffic", h.requireAdmin(h.handleDashboardUserTraffic))
 	mux.HandleFunc("GET /api/settings", h.requireAdmin(h.handleSettingsGet))
 	mux.HandleFunc("PUT /api/settings", h.requireAdmin(h.handleSettingsPut))

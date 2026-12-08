@@ -226,6 +226,29 @@ func (h *Handler) handleServerVisits(w http.ResponseWriter, r *http.Request) {
 	writePage(w, visitDTOs(visits), total, page)
 }
 
+func (h *Handler) handleServerTraffic(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if _, err := h.repo.GetServer(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	from, to, bucketSeconds, err := parseTrafficQuery(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	dto, err := h.buildTrafficSeries(r.Context(), repo.TrafficFilter{ServerID: id, From: from, To: to}, from, to, bucketSeconds)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, dto)
+}
+
 func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {

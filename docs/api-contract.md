@@ -201,7 +201,7 @@ Rows are the current source IPs a user is connected from per `(user, node)`, as 
 
 ### GET /api/users/:id/traffic
 
-Query: `from`, `to`, `bucket` (`hour`|`day`, default `day`).
+Query: `from`, `to`, `bucket` (`hour`|`day`, default `day`). When `from` and `to` are both provided (span ≤ 2928 buckets), missing buckets inside the range are zero-filled — see [GET /api/dashboard/traffic](#get-apidashboardtraffic).
 
 Response `200`:
 
@@ -302,6 +302,10 @@ Response `200`: server DTO plus `revision`, `agent: { id, version, last_seen_at,
 ### GET /api/servers/:id/visits
 
 Paginated visited-sites records for all nodes of one server. Query: `user_id`, `node_id`, `host`, `from`, `to`, `page`, `page_size`. Response `200`: pagination envelope of visit DTOs. `404 not_found` when the server does not exist.
+
+### GET /api/servers/:id/traffic
+
+Traffic totals and bucketed series for one server (same shape and query as [GET /api/users/:id/traffic](#get-apiusersidtraffic), restricted to records reported by that server's agent). `404 not_found` when the server does not exist.
 
 ### PUT /api/servers/:id
 
@@ -638,6 +642,12 @@ Response `200`:
 
 - `range=today`: user totals and node details both come from `traffic_records` with `created_at >=` today 00:00 UTC (same basis as `traffic_today_bytes`).
 - `range=total`: user `total_bytes` is `users.u + users.d` (same basis as the user list, reset together with traffic reset), while `upload_bytes`/`download_bytes` and node details come from all retained `traffic_records`. Node details are bounded by retention and unaffected by traffic reset, so their sum may differ from `total_bytes` — this is an accepted discrepancy.
+
+### GET /api/dashboard/traffic
+
+Site-wide traffic totals and bucketed series. Query: `from`, `to` (RFC3339, optional), `bucket` (`hour`|`day`, default `day`). Response `200`: the same `traffic_series` shape as [GET /api/users/:id/traffic](#get-apiusersidtraffic), aggregated over all servers.
+
+When `from` and `to` are both provided and the aligned span fits within 2928 buckets, missing buckets inside `from..to` are zero-filled (RFC3339 UTC `bucket_start`, aligned to the epoch) so charts render a continuous baseline even without data; otherwise only observed buckets are returned. Totals are always the plain sum of matching records and are unaffected by zero-filling.
 
 ## Settings
 
