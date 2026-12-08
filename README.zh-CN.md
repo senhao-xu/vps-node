@@ -1,0 +1,52 @@
+# vps-node
+
+[English](README.md) | 简体中文
+
+轻量级自托管多节点代理管理面板，由 **Go**、**SQLite**、**Vue 3** 与进程内嵌 **sing-box** 的无状态 Agent 构成。
+
+```text
+Browser ──▶ Panel（Web 控制台 + REST API + SQLite）
+                  ▲
+                  │ REST 轮询 + Agent Bearer Token
+                  ▼
+            Agent（每台 VPS 一个）──▶ 内嵌 sing-box（多协议入站）
+```
+
+## 核心特性
+
+- **控制面与数据面分离** — Panel 作为唯一业务数据源；每台 VPS 仅运行一个无状态 Agent，进程内嵌 `sing-box` 执行配置热重建，无需额外安装或手工维护 sing-box 配置文件。
+- **多协议与链式出口** — 支持 Shadowsocks 2022、VLESS Reality、Hysteria2、AnyTLS、Snell v6（多用户）、SOCKS5、HTTP(S)，并支持自定义节点/订阅源及链式代理转发。
+- **用户与订阅分发** — 支持流量配额、有效期、限速、设备数限制、细粒度节点授权，以及 Clash Meta、Sing-box、Shadowrocket、v2rayN 一键订阅导出。
+- **监控统计与账单** — 实时 CPU/内存/磁盘心跳、全局/单服务器/用户流量趋势图、在线设备与访问记录，以及服务器费用周期与月流量统计。
+- **线路质量检测** — 由面板按需触发 Agent 侧探测：IP 质量（4 数据源归属地与 ASN）、流媒体与 AI 服务解锁（Netflix / Disney+ / YouTube Premium / ChatGPT / Claude / Gemini）、三网回程路由识别（`mtr`：CN2 / 9929 / 4837 / CMIN2）。
+
+## 快速开始
+
+需要 Docker 与 Docker Compose v2：
+
+```sh
+cd deploy
+cp .env.example .env                             # 设置 PANEL_ADMIN_PASSWORD（必填）
+docker compose -f docker-compose.ghcr.yml up -d  # 或本地构建：docker compose up -d --build
+```
+
+启动面板后按步骤接入节点服务器：
+
+1. 访问 `http://localhost:8080` 登录控制台。
+2. 点击 **添加服务器**，创建后自动生成 **Agent Key** 并跳转至 **Agent** 标签页。
+3. 复制生成的 `docker run` 或二进制一键安装命令，在目标 VPS 上执行即可上线。
+4. 在服务器下添加协议节点并为用户分配授权。
+
+## 本地开发
+
+```sh
+make build              # vet + test + 构建 panel 与 panel-agent
+make ui                 # 构建 Vue 前端（web/dist）
+make build-embed        # 将前端静态资源内嵌进 panel 二进制
+make test               # 运行 Go 单元测试
+```
+
+## 更多文档
+
+- 部署方式、systemd 服务、配置文件与环境变量说明：[`deploy/README.md`](deploy/README.md)
+- HTTP 与 Agent API 契约文档：[`docs/api-contract.md`](docs/api-contract.md)
