@@ -4,7 +4,7 @@ import type {
   OnlineDevices,
   Paged,
   Subscription,
-  TrafficBucket,
+  TrafficQueryParams,
   TrafficSeries,
   UpdateUserInput,
   User,
@@ -35,11 +35,7 @@ export function rotateUserSubscription(userId: number): Promise<Subscription> {
   return request<Subscription>(`/api/users/${userId}/subscription/rotate`, { method: 'POST' })
 }
 
-export interface UserTrafficParams {
-  from?: string | null
-  to?: string | null
-  bucket?: TrafficBucket
-}
+export type UserTrafficParams = TrafficQueryParams
 
 export function listUsers(params: UserListParams = {}): Promise<Paged<User>> {
   return request<Paged<User>>('/api/users', {

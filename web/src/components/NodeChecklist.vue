@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { NodeBrief, Server } from '@/api/types'
-import { protocolLabel, nodeStatusInfo } from '@/utils/labels'
+import { protocolClass, protocolShortLabel, regionCode } from '@/utils/avatar'
+import { nodeStatusInfo, serverStatusInfo } from '@/utils/labels'
 
 const props = defineProps<{
   nodes: NodeBrief[]
@@ -15,14 +16,20 @@ const emit = defineEmits<{
 }>()
 
 const groups = computed(() => {
-  const serverName = new Map(props.servers.map((s) => [s.id, s.name]))
-  const map = new Map<number, { serverId: number; serverName: string; nodes: NodeBrief[] }>()
+  const serverMap = new Map(props.servers.map((s) => [s.id, s]))
+  const map = new Map<
+    number,
+    { serverId: number; serverName: string; region: string; status: Server['status']; nodes: NodeBrief[] }
+  >()
   for (const node of props.nodes) {
     let group = map.get(node.server_id)
     if (!group) {
+      const srv = serverMap.get(node.server_id)
       group = {
         serverId: node.server_id,
-        serverName: serverName.get(node.server_id) ?? `Server #${node.server_id}`,
+        serverName: srv?.name ?? `Server #${node.server_id}`,
+        region: srv?.region ?? '',
+        status: srv?.status ?? 'active',
         nodes: [],
       }
       map.set(node.server_id, group)
@@ -47,13 +54,14 @@ function toggle(node: NodeBrief, checked: boolean) {
     : props.modelValue.filter((id) => id !== node.id)
   emit('update:modelValue', next)
 }
+
+function groupSelectedCount(nodes: NodeBrief[]): number {
+  return nodes.filter((n) => props.modelValue.includes(n.id)).length
+}
 </script>
 
 <template>
-  <div
-    class="node-checklist"
-    :class="{ list: props.variant === 'list' }"
-  >
+  <div class="node-checklist">
     <div
       v-if="groups.length === 0"
       class="empty-tip"
@@ -63,30 +71,46 @@ function toggle(node: NodeBrief, checked: boolean) {
     <div
       v-for="group in groups"
       :key="group.serverId"
-      class="group"
+      class="auth-group"
     >
-      <div class="group-title">
-        {{ group.serverName }}
-        <span class="group-count">{{ group.nodes.length }} 个节点</span>
+      <div class="auth-group-head">
+        <span class="flag-badge">{{ regionCode(group.region, group.serverName) }}</span>
+        <span class="group-name">{{ group.serverName }}</span>
+        <i
+          class="status-dot"
+          :class="serverStatusInfo(group.status).tone"
+        />
+        <span class="group-count mono">{{ groupSelectedCount(group.nodes) }} / {{ group.nodes.length }}</span>
       </div>
-      <label
-        v-for="node in group.nodes"
-        :key="node.id"
-        class="node-item"
-        :class="{ disabled: !selectable(node) && !isSelected(node), checked: isSelected(node) }"
-      >
-        <input
-          type="checkbox"
-          :checked="isSelected(node)"
-          :disabled="!selectable(node) && !isSelected(node)"
-          @change="toggle(node, ($event.target as HTMLInputElement).checked)"
+      <div class="auth-items">
+        <label
+          v-for="node in group.nodes"
+          :key="node.id"
+          class="nchip"
+          :class="{
+            on: isSelected(node),
+            dis: !selectable(node) && !isSelected(node),
+          }"
         >
-        <span class="name">{{ node.name }}</span>
-        <span class="meta chip">
-          {{ protocolLabel(node.protocol) }} · {{ node.port }}
-          <template v-if="!selectable(node)">（{{ nodeStatusInfo(node.status).label }}）</template>
-        </span>
-      </label>
+          <input
+            type="checkbox"
+            class="nchip-input"
+            :checked="isSelected(node)"
+            :disabled="!selectable(node) && !isSelected(node)"
+            @change="toggle(node, ($event.target as HTMLInputElement).checked)"
+          >
+          <span
+            class="nchip-box"
+            aria-hidden="true"
+          />
+          <span class="nchip-name">{{ node.name }}</span>
+          <span :class="protocolClass(node.protocol)">{{ protocolShortLabel(node.protocol) }}</span>
+          <span
+            v-if="!selectable(node)"
+            class="dis-note"
+          >{{ nodeStatusInfo(node.status).label }}</span>
+        </label>
+      </div>
     </div>
   </div>
 </template>
@@ -95,122 +119,115 @@ function toggle(node: NodeBrief, checked: boolean) {
 .node-checklist {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
-  max-height: 280px;
-  overflow-y: auto;
+  gap: 10px;
+}
+
+.auth-group {
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  padding: var(--spacing-sm) var(--spacing-md);
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.auth-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
   background: var(--color-surface-muted);
-}
-
-
-.node-checklist.list {
-  gap: 0;
-  max-height: 320px;
-  padding: 0;
-  background: var(--color-surface);
-}
-
-.node-checklist.list .group {
-  display: block;
-  padding: 0 var(--spacing-md);
-  border-bottom: 1px solid var(--color-border);
-}
-
-.node-checklist.list .group:last-child {
-  border-bottom: 0;
-}
-
-.node-checklist.list .group-title {
-  margin: 0;
-  padding: 10px 0;
-  color: var(--color-text-secondary);
+  font-size: 12.5px;
   font-weight: 600;
 }
 
-.node-checklist.list .node-item {
-  width: 100%;
-  min-height: 48px;
-  padding: 10px 0;
-  border: 0;
-  border-top: 1px solid var(--color-border);
-  border-radius: 0;
-  background: transparent;
-}
-
-.node-checklist.list .node-item.checked {
-  background: transparent;
-  color: var(--color-primary);
-}
-
-.group {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: var(--spacing-sm);
-}
-
-.group-title {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: baseline;
-  gap: var(--spacing-sm);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  margin: var(--spacing-xs) 0 2px;
-}
-
-.group-count {
-  font-weight: 400;
-  color: var(--color-text-secondary);
-}
-
-.node-item {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-sm) var(--spacing-md);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.node-item:hover:not(.disabled) {
-  border-color: var(--color-border-strong);
-}
-
-.node-item.checked {
-  border-color: var(--color-primary);
-  background: var(--color-primary-soft);
-}
-
-.node-item.checked .meta {
-  background: var(--color-surface);
-}
-
-.node-item.disabled {
-  cursor: not-allowed;
-  color: var(--color-text-secondary);
-}
-
-.node-item .name {
-  flex: 1;
+.group-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.group-count {
+  margin-left: auto;
+  font-size: 11.5px;
   font-weight: 500;
+  color: var(--color-text-secondary);
 }
 
-.node-item .meta {
-  white-space: nowrap;
+.auth-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--color-surface);
 }
 
-@media (max-width: 560px) {
-  .group {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.nchip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px 6px 8px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.nchip:hover:not(.dis) {
+  border-color: var(--color-text-faint);
+}
+
+.nchip.on {
+  border-color: var(--color-primary);
+  background: var(--color-surface-muted);
+}
+
+.nchip.dis {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.nchip-input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.nchip-box {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border-radius: 4px;
+  border: 1.5px solid var(--color-border-strong);
+  display: grid;
+  place-items: center;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.nchip.on .nchip-box {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+.nchip.on .nchip-box::after {
+  content: '';
+  width: 7px;
+  height: 4px;
+  border: 2px solid var(--color-on-primary);
+  border-top: 0;
+  border-right: 0;
+  transform: rotate(-45deg) translate(1px, -1px);
+}
+
+.nchip-name {
+  font-weight: 540;
+}
+
+.dis-note {
+  font-size: 11px;
+  color: var(--color-text-secondary);
 }
 </style>

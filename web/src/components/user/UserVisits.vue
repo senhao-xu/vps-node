@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { RefreshCw } from 'lucide-vue-next'
 import { getUserVisits } from '@/api/visits'
 import { errorMessage } from '@/api/http'
 import type { Visit } from '@/api/types'
@@ -58,27 +59,33 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="card">
-    <div class="card-head">
-      <h2 class="card-title">
-        访问站点
-      </h2>
-      <div class="card-head-actions">
-        <span class="text-secondary count">共 {{ total }} 条</span>
-        <button
-          type="button"
-          class="btn secondary small"
-          :disabled="loading"
-          @click="load"
-        >
-          刷新
-        </button>
+  <section class="card card-flush">
+    <div class="card-flush-head">
+      <div class="head-title">
+        <h2 class="card-title">
+          访问站点
+        </h2>
+        <span class="count-badge">{{ total }}</span>
       </div>
+      <button
+        type="button"
+        class="btn ghost small"
+        :disabled="loading"
+        @click="load"
+      >
+        <RefreshCw :size="13" />
+        刷新
+      </button>
     </div>
-    <ErrorBanner
-      :message="error"
-      @dismiss="error = ''"
-    />
+    <div
+      v-if="error"
+      class="flush-pad"
+    >
+      <ErrorBanner
+        :message="error"
+        @dismiss="error = ''"
+      />
+    </div>
     <DataTable
       :columns="columns"
       :rows="items"
@@ -88,7 +95,7 @@ onMounted(() => {
       aria-label="用户访问记录"
     >
       <template #cell-created_at="{ row }">
-        {{ formatDateTime(row.created_at) }}
+        <span class="mono">{{ formatDateTime(row.created_at) }}</span>
         <span class="text-secondary">（{{ formatRelative(row.created_at) }}）</span>
       </template>
       <template #cell-node_name="{ row }">
@@ -98,7 +105,10 @@ onMounted(() => {
         <span class="mono">{{ formatTarget(row) }}</span>
       </template>
       <template #cell-network="{ row }">
-        {{ row.network || '—' }}
+        <span
+          class="net-pill"
+          :class="row.network?.toLowerCase()"
+        >{{ row.network || '—' }}</span>
       </template>
       <template #cell-client_ip="{ row }">
         <span
@@ -114,21 +124,17 @@ onMounted(() => {
         该用户暂无访问记录
       </template>
     </DataTable>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-.card-head {
-  margin-bottom: 12px;
+.head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.count {
-  padding: 2px 9px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-full);
-  background: var(--color-surface-muted);
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+.flush-pad {
+  padding: 14px 18px 0;
 }
 </style>

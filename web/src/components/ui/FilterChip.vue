@@ -75,33 +75,35 @@ function onKeydown(event: KeyboardEvent) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 4px 12px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-full);
   background: var(--color-surface);
-  color: var(--color-text);
-  font-size: var(--font-size-sm);
+  color: var(--color-text-ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 
 .filter-chip:hover {
-  border-color: var(--color-border-strong);
+  border-color: var(--color-text-faint);
+  color: var(--color-text);
 }
 
 .filter-chip.active,
 .filter-chip.open {
-  border-color: var(--color-primary-border);
-  background: var(--color-primary-soft);
-  color: var(--color-primary);
-  font-weight: 600;
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-weight: 560;
 }
 
 .filter-chip.active .chevron,
 .filter-chip.open .chevron {
-  color: var(--color-primary);
+  color: var(--color-on-primary);
 }
 
 .chevron {

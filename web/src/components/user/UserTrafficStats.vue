@@ -74,11 +74,17 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="card">
+  <section class="card">
     <div class="card-head">
-      <h2 class="card-title">
-        流量统计
-      </h2>
+      <div class="title-inline">
+        <h2 class="card-title">
+          流量统计
+        </h2>
+        <span
+          v-if="data"
+          class="card-sub"
+        >合计 <strong class="num">{{ formatBytes(data.total_upload_bytes + data.total_download_bytes) }}</strong></span>
+      </div>
       <div class="controls">
         <SegmentedControl
           v-model="range"
@@ -96,34 +102,10 @@ onMounted(() => {
       :message="error"
       @dismiss="error = ''"
     />
-    <div
-      v-if="data"
-      class="totals"
-    >
-      <div class="total-item">
-        <span class="total-label">
-          <i class="status-dot primary" />
-          上行合计
-        </span>
-        <strong>{{ formatBytes(data.total_upload_bytes) }}</strong>
-      </div>
-      <div class="total-item">
-        <span class="total-label">
-          <i class="status-dot purple" />
-          下行合计
-        </span>
-        <strong>{{ formatBytes(data.total_download_bytes) }}</strong>
-      </div>
-      <div class="total-item">
-        <span class="total-label">
-          总计
-        </span>
-        <strong>{{ formatBytes(data.total_upload_bytes + data.total_download_bytes) }}</strong>
-      </div>
-    </div>
     <TrafficChart
       v-if="data"
       :series="data.series"
+      :bucket="bucket"
     />
     <div
       v-else-if="loading"
@@ -131,12 +113,25 @@ onMounted(() => {
     >
       <LoadingSpinner />
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
 .card-head {
-  margin-bottom: var(--spacing-md);
+  margin-bottom: 14px;
+}
+
+.title-inline {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.title-inline strong {
+  color: var(--color-text);
+  font-weight: 600;
 }
 
 .controls {
@@ -148,50 +143,6 @@ onMounted(() => {
 .loading-block {
   display: flex;
   justify-content: center;
-  padding: var(--spacing-lg) 0;
-}
-
-.totals {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: var(--spacing-md);
-}
-
-.total-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 11px 14px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-muted);
-}
-
-.total-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-}
-
-.total-item strong {
-  font-size: 16px;
-  font-weight: 720;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.01em;
-}
-
-@media (max-width: 560px) {
-  .totals {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .total-item {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-  }
+  padding: 56px 0;
 }
 </style>

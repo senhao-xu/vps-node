@@ -122,16 +122,16 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow-y: auto;
-  padding: var(--spacing-lg) var(--spacing-md);
+  overflow: hidden;
+  padding: 24px var(--spacing-md);
   background: var(--color-overlay);
-  backdrop-filter: blur(6px);
+  backdrop-filter: blur(2px);
 }
 
 .dialog {
   display: flex;
   max-width: 100%;
-  max-height: calc(100dvh - 48px);
+  max-height: min(88dvh, calc(100dvh - 48px));
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--color-border);
@@ -159,7 +159,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: var(--spacing-md);
   flex: none;
-  padding: 20px 22px 14px;
+  padding: 16px 18px;
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -169,16 +169,16 @@ onBeforeUnmount(() => {
 
 .dialog-title {
   margin: 0;
-  font-size: var(--font-size-lg);
-  font-weight: 720;
-  letter-spacing: -0.015em;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
   line-height: 1.35;
 }
 
 .dialog-subtitle {
-  margin: 3px 0 0;
+  margin: 2px 0 0;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  font-size: 12px;
 }
 
 .close {
@@ -207,15 +207,15 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 18px 22px;
+  padding: 18px;
 }
 
 .dialog-footer {
   display: flex;
   justify-content: flex-end;
-  gap: var(--spacing-sm);
+  gap: 8px;
   flex: none;
-  padding: 14px 22px 16px;
+  padding: 12px 18px;
   border-top: 1px solid var(--color-border);
   background: var(--color-surface-muted);
 }

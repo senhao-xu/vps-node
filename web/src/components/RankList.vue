@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import ProgressBar from '@/components/ProgressBar.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 
 export interface RankListItem {
@@ -8,6 +7,10 @@ export interface RankListItem {
   sub?: string
   value: string
   percent: number
+  uploadRatio?: number
+  to?: string
+  avatarText?: string
+  avatarBg?: string
 }
 
 const props = withDefaults(
@@ -16,18 +19,23 @@ const props = withDefaults(
     loading?: boolean
     emptyText?: string
     skeletonRows?: number
+    barTone?: 'accent' | 'split'
   }>(),
   {
     loading: false,
     emptyText: '暂无数据',
     skeletonRows: 5,
+    barTone: 'split',
   },
 )
 
-function formatPercent(percent: number): string {
-  if (!Number.isFinite(percent)) return '0%'
-  const clamped = Math.min(100, Math.max(0, percent))
-  return clamped.toFixed(clamped % 1 === 0 ? 0 : 1) + '%'
+const emit = defineEmits<{
+  (e: 'select', item: RankListItem): void
+}>()
+
+function clamp(v: number): number {
+  if (!Number.isFinite(v)) return 0
+  return Math.min(100, Math.max(0, v))
 }
 </script>
 
@@ -44,10 +52,12 @@ function formatPercent(percent: number): string {
       class="skeleton rank-skeleton"
     />
   </div>
-  <EmptyState
+  <div
     v-else-if="props.items.length === 0"
-    :title="props.emptyText"
-  />
+    class="rank-empty"
+  >
+    <EmptyState :title="props.emptyText" />
+  </div>
   <ol
     v-else
     class="rank-list"
@@ -56,31 +66,49 @@ function formatPercent(percent: number): string {
       v-for="(item, index) in props.items"
       :key="item.key"
       class="rank-item"
+      :class="{ clickable: Boolean(item.to) }"
+      @click="emit('select', item)"
     >
       <span
-        class="rank-badge"
-        :class="{ top: index < 3 }"
+        class="rank-idx mono"
         aria-hidden="true"
-      >{{ index + 1 }}</span>
+      >{{ String(index + 1).padStart(2, '0') }}</span>
       <div class="rank-body">
-        <div class="rank-row">
-          <div class="rank-name">
-            <span class="rank-name-text">{{ item.name }}</span>
-            <span
-              v-if="item.sub"
-              class="rank-sub"
-            >{{ item.sub }}</span>
-          </div>
-          <div class="rank-metric">
-            <span class="rank-value">{{ item.value }}</span>
-            <span class="rank-percent">{{ formatPercent(item.percent) }}</span>
-          </div>
+        <div class="rank-head">
+          <span
+            v-if="item.avatarText"
+            class="rank-avatar"
+            :style="item.avatarBg ? { background: item.avatarBg } : undefined"
+          >{{ item.avatarText }}</span>
+          <span class="rank-name">{{ item.name }}</span>
+          <span
+            v-if="item.sub"
+            class="rank-sub"
+          >{{ item.sub }}</span>
         </div>
-        <ProgressBar
-          :percent="item.percent"
-          compact
-        />
+        <div class="rank-track">
+          <div
+            v-if="props.barTone === 'split' && item.uploadRatio !== undefined"
+            class="rank-split"
+            :style="{ width: `${Math.max(4, clamp(item.percent))}%` }"
+          >
+            <i
+              class="split-down"
+              :style="{ width: `${100 - clamp(item.uploadRatio)}%` }"
+            />
+            <i
+              class="split-up"
+              :style="{ width: `${clamp(item.uploadRatio)}%` }"
+            />
+          </div>
+          <div
+            v-else
+            class="rank-fill"
+            :style="{ width: `${Math.max(4, clamp(item.percent))}%` }"
+          />
+        </div>
       </div>
+      <span class="rank-value mono">{{ item.value }}</span>
     </li>
   </ol>
 </template>
@@ -89,127 +117,139 @@ function formatPercent(percent: number): string {
 .rank-loading {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .rank-skeleton {
   display: block;
   width: 100%;
-  height: 44px;
+  height: 36px;
+}
+
+.rank-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 120px;
 }
 
 .rank-list {
   display: flex;
   flex-direction: column;
-  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .rank-item {
-  display: flex;
-  min-width: 0;
-  align-items: flex-start;
-  gap: 11px;
-  padding: 10px 8px;
-  margin-inline: -8px;
-  border-radius: var(--radius-md);
-  border-bottom: 1px solid var(--color-border);
-  transition: background-color 0.14s ease;
-}
-
-.rank-item:hover {
-  background: var(--color-surface-muted);
-}
-
-.rank-item:first-child {
-  padding-top: 8px;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 4px;
+  border-bottom: 1px dashed var(--color-border);
+  transition: background-color 0.12s ease;
 }
 
 .rank-item:last-child {
-  padding-bottom: 8px;
   border-bottom: 0;
 }
 
-.rank-badge {
-  display: grid;
-  width: 22px;
-  height: 22px;
-  flex-shrink: 0;
-  place-items: center;
-  margin-top: 1px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-muted);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+.rank-item.clickable {
+  cursor: pointer;
+  border-radius: var(--radius-sm);
 }
 
-.rank-badge.top {
-  background: var(--color-primary);
-  color: var(--color-on-primary);
+.rank-item.clickable:hover {
+  background: var(--color-surface-muted);
+}
+
+.rank-idx {
+  font-size: 11px;
+  color: var(--color-text-faint);
 }
 
 .rank-body {
-  display: flex;
   min-width: 0;
-  flex: 1;
+  display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
-.rank-row {
+.rank-head {
   display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--spacing-sm);
+}
+
+.rank-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  background: var(--color-primary);
+  color: var(--color-on-accent);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .rank-name {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: var(--spacing-xs);
-}
-
-.rank-name-text {
   overflow: hidden;
-  min-width: 0;
-  font-size: var(--font-size-sm);
-  font-weight: 650;
+  font-size: 12.5px;
+  font-weight: 560;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .rank-sub {
   overflow: hidden;
-  min-width: 0;
+  font-size: 11px;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.rank-metric {
+.rank-track {
+  height: 5px;
+  border-radius: var(--radius-full);
+  background: var(--color-sunken);
+  overflow: hidden;
+}
+
+.rank-split {
   display: flex;
-  flex-shrink: 0;
-  align-items: baseline;
-  gap: var(--spacing-sm);
-  font-variant-numeric: tabular-nums;
+  height: 100%;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.split-down {
+  display: block;
+  height: 100%;
+  background: var(--color-chart-down);
+}
+
+.split-up {
+  display: block;
+  height: 100%;
+  background: var(--color-chart-up);
+}
+
+.rank-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
 }
 
 .rank-value {
-  font-size: var(--font-size-sm);
-  font-weight: 650;
-}
-
-.rank-percent {
-  min-width: 44px;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--color-text);
   text-align: right;
+  white-space: nowrap;
 }
 </style>

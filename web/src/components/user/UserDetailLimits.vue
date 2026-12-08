@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { Pencil } from 'lucide-vue-next'
 import { updateUser } from '@/api/users'
 import { errorMessage } from '@/api/http'
 import type { UserDetail } from '@/api/types'
@@ -70,17 +71,18 @@ async function save() {
 </script>
 
 <template>
-  <div>
+  <section class="card">
     <div class="card-head">
       <h2 class="card-title">
         连接概况
       </h2>
       <button
         type="button"
-        class="btn secondary small"
+        class="btn ghost small"
         @click="editing = !editing"
       >
-        {{ editing ? '取消编辑' : '修改限制' }}
+        <Pencil :size="13" />
+        {{ editing ? '取消' : '编辑' }}
       </button>
     </div>
     <ErrorBanner
@@ -88,27 +90,27 @@ async function save() {
       @dismiss="error = ''"
     />
 
-    <div
+    <dl
       v-if="!editing"
-      class="info-grid limits-grid"
+      class="kv-compact limits-kv"
     >
-      <div class="info-item">
-        <span class="info-label">限速</span>
-        <strong>{{ speedText }}</strong>
-      </div>
-      <div class="info-item">
-        <span class="info-label">设备数限制</span>
-        <strong>{{ deviceText }}</strong>
-      </div>
-      <div class="info-item">
-        <span class="info-label">在线设备</span>
-        <strong>{{ props.user.online_count }} 台</strong>
-      </div>
-      <div class="info-item">
-        <span class="info-label">最后在线</span>
-        <strong>{{ props.user.last_online_at ? formatDateTime(props.user.last_online_at) : '—' }}</strong>
-      </div>
-    </div>
+      <dt>限速</dt>
+      <dd class="num">
+        {{ speedText }}
+      </dd>
+      <dt>设备数限制</dt>
+      <dd class="num">
+        {{ deviceText }}
+      </dd>
+      <dt>在线设备</dt>
+      <dd class="num">
+        {{ props.user.online_count }} 台
+      </dd>
+      <dt>最后在线</dt>
+      <dd class="mono text-secondary">
+        {{ props.user.last_online_at ? formatDateTime(props.user.last_online_at) : '—' }}
+      </dd>
+    </dl>
 
     <div
       v-else
@@ -119,6 +121,7 @@ async function save() {
         <input
           id="user-speed-limit"
           v-model.number="speedLimit"
+          class="num"
           type="number"
           min="0"
           step="1"
@@ -129,6 +132,7 @@ async function save() {
         <input
           id="user-device-limit"
           v-model.number="deviceLimit"
+          class="num"
           type="number"
           min="0"
           step="1"
@@ -148,34 +152,12 @@ async function save() {
         {{ saving ? '保存中…' : '保存' }}
       </button>
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-.limits-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: var(--spacing-md);
-}
-
-.limits-grid .info-item {
-  justify-content: center;
-  gap: 4px;
-  padding: 11px 14px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-muted);
-}
-
-.limits-grid .info-label {
-  font-size: var(--font-size-xs);
-}
-
-.limits-grid .info-item strong {
-  overflow-wrap: anywhere;
-  font-size: var(--font-size-sm);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+.limits-kv {
+  margin-top: 14px;
 }
 
 .limits-editor {
@@ -183,26 +165,16 @@ async function save() {
   align-items: flex-end;
   gap: var(--spacing-sm);
   flex-wrap: wrap;
-  margin-top: var(--spacing-md);
+  margin-top: 14px;
 }
 
 .limits-editor .field {
-  flex: 1 1 160px;
-}
-
-@media (max-width: 900px) {
-  .limits-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  flex: 1 1 140px;
 }
 
 @media (max-width: 560px) {
   .limits-editor .btn {
     width: 100%;
-  }
-
-  .limits-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

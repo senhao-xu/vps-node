@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Plus, X } from 'lucide-vue-next'
+import {
+  Eye,
+  Link2,
+  Pencil,
+  Plus,
+  QrCode,
+  RefreshCw,
+  Trash2,
+  Waypoints,
+  X,
+} from 'lucide-vue-next'
 import { deleteCustomNode, listCustomNodes, updateCustomNode } from '@/api/customNodes'
 import { errorMessage } from '@/api/http'
 import type { CustomNode, NodeStatus } from '@/api/types'
@@ -8,15 +18,15 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CustomNodeFormDialog from '@/components/CustomNodeFormDialog.vue'
 import CustomNodeNodesDialog from '@/components/CustomNodeNodesDialog.vue'
 import CustomNodeShareDialog from '@/components/CustomNodeShareDialog.vue'
-import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
-import FilterChip from '@/components/ui/FilterChip.vue'
-import OverflowMenu, { type OverflowMenuItem } from '@/components/ui/OverflowMenu.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
-import { formatDateTime } from '@/utils/format'
+import { useToastStore } from '@/stores/toast'
+import { formatDateTime, formatRelative } from '@/utils/format'
 import { customNodeSourceLabel } from '@/utils/labels'
+
+const toast = useToastStore()
 
 const items = ref<CustomNode[]>([])
 const loading = ref(false)
@@ -35,22 +45,16 @@ const viewTarget = ref<CustomNode | null>(null)
 const viewRefreshOnOpen = ref(false)
 const shareTarget = ref<CustomNode | null>(null)
 
-const columns: Column[] = [
-  { key: 'name', label: '自定义节点', width: '290px' },
-  { key: 'cache', label: '上游缓存', width: '210px' },
-  { key: 'enabled', label: '状态', width: '100px' },
-  { key: 'actions', label: '', width: '48px', divider: true },
-]
-
 const statusOptions: Array<{ value: NodeStatus | ''; label: string }> = [
-  { value: '', label: '全部状态' },
+  { value: '', label: '全部' },
   { value: 'active', label: '启用' },
   { value: 'disabled', label: '停用' },
 ]
 
-const statusChipLabel = computed(
-  () => statusOptions.find((option) => option.value === statusFilter.value)?.label ?? '全部状态',
-)
+function statusCount(val: NodeStatus | ''): number {
+  if (!val) return items.value.length
+  return items.value.filter((i) => i.status === val).length
+}
 
 const filteredItems = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -64,25 +68,6 @@ const filteredItems = computed(() => {
 function openNodes(row: CustomNode, refresh: boolean) {
   viewRefreshOnOpen.value = refresh
   viewTarget.value = row
-}
-
-function rowActions(row: CustomNode): OverflowMenuItem[] {
-  const actions: OverflowMenuItem[] = [
-    { label: '查看节点', onSelect: () => openNodes(row, false) },
-  ]
-  if (row.source_type === 'subscription') {
-    actions.push({ label: '更新订阅', onSelect: () => openNodes(row, true) })
-  }
-  actions.push(
-    { label: '分享', onSelect: () => (shareTarget.value = row) },
-    { label: '编辑', onSelect: () => (editTarget.value = row) },
-    {
-      label: row.status === 'active' ? '禁用' : '启用',
-      onSelect: () => void toggleStatus(row),
-    },
-    { label: '删除', danger: true, onSelect: () => (deleteTarget.value = row) },
-  )
-  return actions
 }
 
 async function load() {
@@ -104,6 +89,7 @@ async function toggleStatus(node: CustomNode) {
   error.value = ''
   try {
     await updateCustomNode(node.id, { status: next })
+    toast.show(`${node.name} 已${next === 'active' ? '启用' : '停用'}`)
     await load()
   } catch (err) {
     error.value = errorMessage(err)
@@ -120,6 +106,7 @@ async function confirmDelete() {
   try {
     await deleteCustomNode(target.id)
     deleteTarget.value = null
+    toast.show('自定义节点已删除')
     await load()
   } catch (err) {
     error.value = errorMessage(err)
@@ -137,7 +124,7 @@ onMounted(() => {
   <section class="page">
     <PageHeader
       title="自定义节点"
-      :subtitle="`共 ${items.length} 个自定义节点 · 按用户授权后并入订阅输出`"
+      :subtitle="`共 ${items.length} 个来源 · 引入外部订阅或单个节点，可作为链式出口或直接分发给用户`"
     >
       <template #actions>
         <button
@@ -145,11 +132,12 @@ onMounted(() => {
           class="btn"
           @click="showCreate = true"
         >
-          <Plus :size="15" />
-          新建自定义节点
+          <Plus :size="14" />
+          添加
         </button>
       </template>
     </PageHeader>
+
     <ErrorBanner
       :message="error"
       @dismiss="error = ''"
@@ -158,27 +146,25 @@ onMounted(() => {
     <div class="table-toolbar">
       <SearchInput
         v-model="query"
-        placeholder="按名称搜索"
+        placeholder="按名称搜索…"
       />
-      <FilterChip
-        :label="statusChipLabel"
-        :active="statusFilter !== ''"
+      <div
+        class="pill-group"
+        role="group"
+        aria-label="状态筛选"
       >
-        <template #default="{ close }">
-          <div class="menu-list">
-            <button
-              v-for="option in statusOptions"
-              :key="option.value"
-              type="button"
-              class="menu-list-item"
-              :class="{ selected: statusFilter === option.value }"
-              @click="statusFilter = option.value; close()"
-            >
-              {{ option.label }}
-            </button>
-          </div>
-        </template>
-      </FilterChip>
+        <button
+          v-for="opt in statusOptions"
+          :key="opt.value"
+          type="button"
+          class="pill-btn"
+          :class="{ active: statusFilter === opt.value }"
+          @click="statusFilter = opt.value"
+        >
+          <span>{{ opt.label }}</span>
+          <span class="pill-count">{{ statusCount(opt.value) }}</span>
+        </button>
+      </div>
       <button
         v-if="statusFilter || query"
         type="button"
@@ -190,58 +176,146 @@ onMounted(() => {
       </button>
     </div>
 
-    <div class="table-card">
-      <DataTable
-        :columns="columns"
-        :rows="filteredItems"
-        :row-key="(row) => row.id"
-        :loading="loading"
-        :total-count="filteredItems.length"
-        aria-label="自定义节点列表"
+    <div
+      v-if="loading && items.length === 0"
+      class="cn-grid"
+    >
+      <div
+        v-for="n in 3"
+        :key="n"
+        class="card cn-card"
       >
-        <template #cell-name="{ row }">
-          <div class="node-identity">
+        <span class="skeleton cn-skel" />
+      </div>
+    </div>
+
+    <div
+      v-else
+      class="cn-grid"
+    >
+      <article
+        v-for="item in filteredItems"
+        :key="item.id"
+        class="card cn-card"
+        :class="{ muted: item.status !== 'active' }"
+      >
+        <div class="cn-hd">
+          <div class="cn-ic">
+            <Link2
+              v-if="item.source_type === 'subscription'"
+              :size="16"
+            />
+            <Waypoints
+              v-else
+              :size="16"
+            />
+          </div>
+          <div class="cn-copy">
             <button
               type="button"
-              class="node-name"
-              @click="openNodes(row, false)"
+              class="cn-name"
+              @click="openNodes(item, false)"
             >
-              {{ row.name }}
+              {{ item.name }}
             </button>
-            <span class="node-meta">{{ customNodeSourceLabel(row.source_type) }} · 创建于 {{ formatDateTime(row.created_at) }}</span>
+            <p class="cn-sub">
+              {{ customNodeSourceLabel(item.source_type) }} · 创建于 {{ formatDateTime(item.created_at) }}
+            </p>
           </div>
-        </template>
-        <template #cell-cache="{ row }">
-          <template v-if="row.source_type === 'subscription'">
-            <span v-if="row.has_cache">已缓存 · {{ formatDateTime(row.fetched_at) }}</span>
-            <span
-              v-else
-              class="text-secondary"
-            >未拉取</span>
-          </template>
+          <ToggleSwitch
+            :model-value="item.status === 'active'"
+            :disabled="statusUpdatingId === item.id"
+            :label="`${item.status === 'active' ? '禁用' : '启用'}自定义节点 ${item.name}`"
+            @update:model-value="toggleStatus(item)"
+          />
+        </div>
+
+        <div class="cn-meta-row">
+          <span
+            v-if="item.source_type === 'subscription'"
+            class="chip"
+          >
+            {{ item.has_cache ? `已缓存 · ${formatRelative(item.fetched_at)}` : '尚未拉取' }}
+          </span>
           <span
             v-else
-            class="text-secondary"
-          >—</span>
-        </template>
-        <template #cell-enabled="{ row }">
-          <ToggleSwitch
-            :model-value="row.status === 'active'"
-            :disabled="statusUpdatingId === row.id"
-            :label="`${row.status === 'active' ? '禁用' : '启用'}自定义节点 ${row.name}`"
-            @update:model-value="toggleStatus(row)"
-          />
-        </template>
-        <template #cell-actions="{ row }">
-          <OverflowMenu
-            :items="rowActions(row)"
-            :label="`自定义节点 ${row.name} 的操作`"
-          />
-        </template>
-        <template #empty>
-          还没有自定义节点，点击右上角新建
-        </template>
-      </DataTable>
+            class="chip"
+          >
+            静态配置
+          </span>
+          <span
+            v-if="item.user_agent"
+            class="chip mono"
+          >
+            UA: {{ item.user_agent }}
+          </span>
+        </div>
+
+        <div class="cn-ft">
+          <button
+            type="button"
+            class="btn ghost small"
+            @click="openNodes(item, false)"
+          >
+            <Eye :size="13" />
+            查看线路
+          </button>
+          <button
+            v-if="item.source_type === 'subscription'"
+            type="button"
+            class="btn ghost small"
+            @click="openNodes(item, true)"
+          >
+            <RefreshCw :size="13" />
+            刷新
+          </button>
+          <div class="cn-ft-right">
+            <button
+              type="button"
+              class="icon-btn"
+              title="分享"
+              :aria-label="`分享 ${item.name}`"
+              @click="shareTarget = item"
+            >
+              <QrCode :size="14" />
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              title="编辑"
+              :aria-label="`编辑 ${item.name}`"
+              @click="editTarget = item"
+            >
+              <Pencil :size="14" />
+            </button>
+            <button
+              type="button"
+              class="icon-btn danger"
+              title="删除"
+              :aria-label="`删除 ${item.name}`"
+              @click="deleteTarget = item"
+            >
+              <Trash2 :size="14" />
+            </button>
+          </div>
+        </div>
+      </article>
+
+      <div
+        v-if="filteredItems.length === 0 && (query || statusFilter)"
+        class="card cn-card cn-empty"
+      >
+        <span>没有符合筛选条件的自定义节点</span>
+      </div>
+
+      <button
+        type="button"
+        class="card cn-card cn-add"
+        @click="showCreate = true"
+      >
+        <Plus :size="20" />
+        <span>添加订阅或单节点</span>
+      </button>
     </div>
 
     <CustomNodeFormDialog
@@ -255,7 +329,6 @@ onMounted(() => {
       @close="editTarget = null"
       @saved="load"
     />
-
     <CustomNodeNodesDialog
       :open="viewTarget !== null"
       :node="viewTarget"
@@ -263,13 +336,11 @@ onMounted(() => {
       @close="viewTarget = null"
       @refreshed="load"
     />
-
     <CustomNodeShareDialog
       :open="shareTarget !== null"
       :node="shareTarget"
       @close="shareTarget = null"
     />
-
     <ConfirmDialog
       :open="deleteTarget !== null"
       title="删除自定义节点"
@@ -284,32 +355,148 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.node-identity {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
+.cn-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 14px;
 }
 
-.node-name {
+.cn-grid > .card + .card {
+  margin-top: 0;
+}
+
+.cn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cn-card.muted {
+  opacity: 0.62;
+}
+
+.cn-skel {
+  display: block;
+  height: 120px;
+}
+
+.cn-hd {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.cn-ic {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--color-sunken);
+  color: var(--color-text-ink-2);
+}
+
+.cn-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.cn-name {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--color-primary);
-  font: inherit;
-  font-weight: 700;
+  color: var(--color-text);
+  font-size: 14px;
+  font-weight: 630;
   text-align: left;
-  overflow-wrap: anywhere;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  display: block;
+}
+
+.cn-name:hover {
+  color: var(--color-accent);
+}
+
+.cn-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cn-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cn-ft {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px dashed var(--color-border);
+}
+
+.cn-ft-right {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.icon-btn {
+  display: inline-grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
   cursor: pointer;
 }
 
-.node-name:hover {
-  text-decoration: underline;
+.icon-btn:hover {
+  background: var(--color-sunken);
+  color: var(--color-text);
 }
 
-.node-meta {
+.icon-btn.danger:hover {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.cn-empty {
+  align-items: center;
+  justify-content: center;
+  min-height: 158px;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: 13px;
+}
+
+.cn-add {
+  align-items: center;
+  justify-content: center;
+  min-height: 158px;
+  border-style: dashed;
+  background: transparent;
+  color: var(--color-text-secondary);
+  box-shadow: none;
+  cursor: pointer;
+  font-weight: 550;
+}
+
+.cn-add:hover {
+  border-color: var(--color-text-faint);
+  color: var(--color-text);
+  background: var(--color-surface);
 }
 </style>

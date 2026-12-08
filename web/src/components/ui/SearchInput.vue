@@ -86,7 +86,9 @@ onBeforeUnmount(() => {
 
 .search-input input {
   width: 100%;
-  padding-left: 30px;
+  min-height: 32px;
+  padding: 5px 10px 5px 30px;
+  border-radius: var(--radius-md);
   background: var(--color-surface);
 }
 

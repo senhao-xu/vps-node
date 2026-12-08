@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Monitor, Moon, Sun } from 'lucide-vue-next'
+import { ArrowRight, Monitor, Moon, Sun, type LucideIcon } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
 import { errorMessage } from '@/api/http'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
-import type { LucideIcon } from 'lucide-vue-next'
 
 const route = useRoute()
 const router = useRouter()
@@ -18,11 +17,39 @@ const username = ref('')
 const password = ref('')
 const submitting = ref(false)
 const error = ref('')
+const appVersion = __APP_VERSION__
 
 const themeOptions: Array<{ mode: ThemeMode; label: string; icon: LucideIcon }> = [
   { mode: 'light', label: '浅色', icon: Sun },
   { mode: 'dark', label: '深色', icon: Moon },
   { mode: 'system', label: '跟随系统', icon: Monitor },
+]
+
+const topoNodes: Array<[number, number]> = [
+  [120, 140],
+  [300, 90],
+  [460, 200],
+  [200, 300],
+  [380, 360],
+  [560, 320],
+  [120, 460],
+  [320, 520],
+  [520, 480],
+]
+
+const topoEdges: Array<[number, number]> = [
+  [0, 1],
+  [1, 2],
+  [0, 3],
+  [3, 4],
+  [2, 5],
+  [4, 5],
+  [3, 6],
+  [6, 7],
+  [4, 7],
+  [7, 8],
+  [5, 8],
+  [1, 4],
 ]
 
 async function submit() {
@@ -46,53 +73,123 @@ async function submit() {
 </script>
 
 <template>
-  <section class="login-page">
-    <div
-      class="theme-switch"
-      role="group"
-      aria-label="主题"
+  <section class="login-split">
+    <aside
+      class="login-art"
+      aria-hidden="true"
     >
-      <button
-        v-for="option in themeOptions"
-        :key="option.mode"
-        type="button"
-        class="theme-option"
-        :class="{ active: theme.mode === option.mode }"
-        :title="option.label"
-        :aria-label="option.label"
-        :aria-pressed="theme.mode === option.mode"
-        @click="theme.setMode(option.mode)"
+      <svg
+        class="topo-svg"
+        viewBox="0 0 700 700"
+        preserveAspectRatio="xMidYMid slice"
       >
-        <component
-          :is="option.icon"
-          :size="15"
+        <line
+          v-for="([a, b], idx) in topoEdges"
+          :key="`e-${idx}`"
+          :x1="topoNodes[a]?.[0]"
+          :y1="topoNodes[a]?.[1]"
+          :x2="topoNodes[b]?.[0]"
+          :y2="topoNodes[b]?.[1]"
+          class="topo-line"
         />
-      </button>
-    </div>
-    <div class="login-wrap">
-      <div class="login-heading">
-        <span class="brand-mark">VN</span>
-        <h1 class="login-title">
-          VPS Node
-        </h1>
-        <p class="login-sub text-secondary">
-          管理面板
+        <g
+          v-for="([cx, cy], idx) in topoNodes"
+          :key="`n-${idx}`"
+        >
+          <circle
+            v-if="idx === 4"
+            :cx="cx"
+            :cy="cy"
+            r="20"
+            class="topo-halo"
+          />
+          <circle
+            :cx="cx"
+            :cy="cy"
+            :r="idx === 4 ? 7 : 4"
+            :class="idx === 4 ? 'topo-center' : 'topo-node'"
+          />
+        </g>
+      </svg>
+
+      <div class="art-brand">
+        <span class="art-logo" />
+        <div>
+          <strong>VPS Node</strong>
+          <small class="mono">multi-node panel · {{ appVersion }}</small>
+        </div>
+      </div>
+
+      <div class="art-copy">
+        <h2>
+          一个面板，<br>掌控所有节点与用户。
+        </h2>
+        <p>
+          Panel 是唯一业务数据源；Agent 内嵌 sing-box，按版本拉取配置、上报流量、在线设备与线路检测。
         </p>
       </div>
+
+      <div class="art-pillars mono">
+        <div>
+          <strong>Panel</strong>
+          <span>唯一数据源</span>
+        </div>
+        <div>
+          <strong>Agent</strong>
+          <span>内嵌 sing-box</span>
+        </div>
+        <div>
+          <strong>Probes</strong>
+          <span>IP / 解锁 / 回程</span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="login-main">
+      <div
+        class="theme-switch login-theme"
+        role="group"
+        aria-label="主题"
+      >
+        <button
+          v-for="option in themeOptions"
+          :key="option.mode"
+          type="button"
+          class="theme-option"
+          :class="{ active: theme.mode === option.mode }"
+          :title="option.label"
+          :aria-label="option.label"
+          :aria-pressed="theme.mode === option.mode"
+          @click="theme.setMode(option.mode)"
+        >
+          <component
+            :is="option.icon"
+            :size="14"
+          />
+        </button>
+      </div>
+
       <form
-        class="card login-form"
+        class="login-form"
         @submit.prevent="submit"
       >
-        <h2 class="login-card-title">
-          登录
-        </h2>
-        <p class="login-card-desc text-secondary">
-          请使用管理员账号登录
+        <div class="mobile-brand">
+          <span class="mobile-logo" />
+          <strong>VPS Node</strong>
+        </div>
+
+        <h1 class="login-heading">
+          登录控制台
+        </h1>
+        <p class="login-desc text-secondary">
+          使用管理员账户继续
         </p>
+
         <ErrorBanner
           :message="error"
           @dismiss="error = ''"
         />
+
         <div class="field">
           <label for="login-username">用户名</label>
           <input
@@ -100,9 +197,10 @@ async function submit() {
             v-model="username"
             type="text"
             autocomplete="username"
-            placeholder="用户名"
+            placeholder="admin"
           >
         </div>
+
         <div class="field">
           <label for="login-password">密码</label>
           <input
@@ -110,12 +208,13 @@ async function submit() {
             v-model="password"
             type="password"
             autocomplete="current-password"
-            placeholder="密码"
+            placeholder="••••••••"
           >
         </div>
+
         <button
           type="submit"
-          class="btn"
+          class="btn submit-btn"
           :class="{ 'is-loading': submitting }"
           :disabled="submitting"
         >
@@ -123,7 +222,12 @@ async function submit() {
             v-if="submitting"
             size="sm"
           />
-          {{ submitting ? '登录中…' : '登录' }}
+          <span>{{ submitting ? '登录中…' : '登录' }}</span>
+          <ArrowRight
+            v-if="!submitting"
+            :size="15"
+            aria-hidden="true"
+          />
         </button>
       </form>
     </div>
@@ -131,111 +235,199 @@ async function submit() {
 </template>
 
 <style scoped>
-.login-page {
+.login-split {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  min-height: 100vh;
+  background: var(--color-bg);
+}
+
+.login-art {
   position: relative;
   display: flex;
-  min-height: 100vh;
-  align-items: center;
-  justify-content: center;
-  padding: var(--spacing-lg);
-  background-color: var(--color-bg);
-  background-image:
-    var(--color-surface-glow),
-    radial-gradient(var(--color-grid-dot) 1px, transparent 1px);
-  background-size: 100% 100%, 24px 24px;
-}
-
-.theme-switch {
-  position: absolute;
-  top: var(--spacing-md);
-  right: var(--spacing-md);
-}
-
-.login-wrap {
-  display: flex;
-  width: min(408px, 100%);
   flex-direction: column;
-  gap: 20px;
+  padding: 40px 44px;
+  background: var(--color-login-art-bg);
+  color: var(--color-login-art-ink);
+  overflow: hidden;
 }
 
-.login-heading {
+.login-art > *:not(.topo-svg) {
+  position: relative;
+  z-index: 1;
+}
+
+.topo-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.9;
+}
+
+.topo-line {
+  stroke: var(--color-login-art-line);
+  stroke-width: 1;
+}
+
+.topo-node {
+  fill: var(--color-login-art-node);
+}
+
+.topo-center {
+  fill: var(--color-accent);
+}
+
+.topo-halo {
+  fill: none;
+  stroke: var(--color-accent);
+  stroke-opacity: 0.35;
+}
+
+.art-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.art-logo {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--color-login-art-ink);
+}
+
+.art-logo::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+}
+
+.art-brand strong {
+  display: block;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+}
+
+.art-brand small {
+  font-size: 11px;
+  color: var(--color-login-art-muted);
+}
+
+.art-copy {
+  margin: auto 0 28px;
+}
+
+.art-copy h2 {
+  margin: 0 0 12px;
+  max-width: 440px;
+  font-size: 34px;
+  font-weight: 660;
+  letter-spacing: -0.03em;
+  line-height: 1.18;
+}
+
+.art-copy p {
+  margin: 0;
+  max-width: 420px;
+  color: var(--color-login-art-muted);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.art-pillars {
+  display: flex;
+  gap: 32px;
+  font-size: 12px;
+  color: var(--color-login-art-muted);
+}
+
+.art-pillars strong {
+  display: block;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--color-login-art-ink);
+  margin-bottom: 2px;
+}
+
+.login-main {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 11px;
+  padding: 40px 24px;
 }
 
-.brand-mark {
-  display: grid;
-  width: 38px;
-  height: 38px;
-  place-items: center;
-  border-radius: var(--radius-md);
-  background: var(--color-shell-badge-bg);
-  color: var(--color-shell-badge-fg);
-  font-size: 13px;
-  font-weight: 850;
-  letter-spacing: 0.02em;
-  box-shadow: var(--shadow-hover);
-}
-
-.login-title {
-  margin: 0;
-  font-size: var(--font-size-xl);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-}
-
-.login-sub {
-  margin: 0;
-  padding-left: 11px;
-  border-left: 1px solid var(--color-border-strong);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
+.login-theme {
+  position: absolute;
+  top: 20px;
+  right: 20px;
 }
 
 .login-form {
-  position: relative;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  overflow: hidden;
-  padding: 28px 26px 26px;
-  box-shadow: var(--shadow-dialog);
+  width: min(350px, 100%);
 }
 
-.login-form::before {
+.mobile-brand {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.mobile-logo {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--color-primary);
+}
+
+.mobile-logo::after {
   content: '';
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  height: 3px;
-  background: var(--color-brand-gradient);
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
 }
 
-.login-card-title {
+.login-heading {
   margin: 0;
-  font-size: 19px;
-  font-weight: 750;
-  letter-spacing: -0.015em;
+  font-size: 23px;
+  font-weight: 660;
+  letter-spacing: -0.02em;
 }
 
-.login-card-desc {
-  margin: -10px 0 2px;
-  font-size: var(--font-size-sm);
+.login-desc {
+  margin: -10px 0 6px;
+  font-size: 13.5px;
 }
 
-.login-form .btn {
+.submit-btn {
   width: 100%;
+  min-height: 38px;
   margin-top: 4px;
-  min-height: 42px;
 }
 
-@media (max-width: 480px) {
-  .login-page {
-    align-items: flex-start;
-    padding: 76px 12px 24px;
+@media (max-width: 899px) {
+  .login-split {
+    grid-template-columns: 1fr;
+  }
+
+  .login-art {
+    display: none;
+  }
+
+  .mobile-brand {
+    display: inline-flex;
   }
 }
 </style>

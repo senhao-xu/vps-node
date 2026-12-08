@@ -86,8 +86,9 @@ async function submit() {
 <template>
   <ModalDialog
     :open="props.open"
-    :title="props.server?.name ?? '费用与到期'"
-    :width="620"
+    :title="props.server ? `账单与到期 · ${props.server.name}` : '账单与到期'"
+    subtitle="配置续费价格、付款周期与到期日期"
+    :width="520"
     @close="emit('close')"
   >
     <ErrorBanner
@@ -100,6 +101,7 @@ async function submit() {
         <input
           :id="`${fieldPrefix}-price`"
           v-model.number="price"
+          class="num"
           type="number"
           min="0"
           step="0.01"
@@ -128,6 +130,7 @@ async function submit() {
         <input
           :id="`${fieldPrefix}-expiry`"
           v-model="expiry"
+          class="mono"
           type="date"
         >
       </div>

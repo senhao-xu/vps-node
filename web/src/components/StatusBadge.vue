@@ -2,68 +2,97 @@
 import { computed } from 'vue'
 import type { Tone } from '@/utils/labels'
 
-const props = defineProps<{
-  label: string
-  tone?: Tone
-}>()
+const props = withDefaults(
+  defineProps<{
+    label: string
+    tone?: Tone
+    variant?: 'dot' | 'tag'
+  }>(),
+  {
+    tone: 'muted',
+    variant: 'dot',
+  },
+)
 
 const toneClass = computed(() => props.tone ?? 'muted')
 </script>
 
 <template>
   <span
-    class="badge"
+    v-if="props.variant === 'dot'"
+    class="status-inline"
+    :class="toneClass"
+  >
+    <i
+      class="status-dot"
+      :class="toneClass"
+      aria-hidden="true"
+    />
+    <span>{{ props.label }}</span>
+  </span>
+  <span
+    v-else
+    class="badge-tag"
     :class="toneClass"
   >{{ props.label }}</span>
 </template>
 
 <style scoped>
-.badge {
+.status-inline {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-full);
-  background: var(--color-surface-muted);
-  font-size: var(--font-size-xs);
-  font-weight: 650;
-  line-height: 1.45;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--color-text);
   white-space: nowrap;
 }
 
-.badge.success {
-  border-color: transparent;
-  background: var(--color-success-solid);
-  color: var(--color-on-accent);
+.status-inline.muted {
+  color: var(--color-text-secondary);
 }
 
-.badge.warning {
-  border-color: var(--color-warning-border);
+.badge-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--color-sunken);
+  color: var(--color-text-ink-2);
+  font-size: 11.5px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.badge-tag.success {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.badge-tag.warning {
   background: var(--color-warning-soft);
   color: var(--color-warning);
 }
 
-.badge.danger {
-  border-color: var(--color-danger-border);
+.badge-tag.danger {
   background: var(--color-danger-soft);
   color: var(--color-danger);
 }
 
-.badge.primary {
-  border-color: var(--color-primary-border);
-  background: var(--color-primary-soft);
-  color: var(--color-primary);
+.badge-tag.primary {
+  background: var(--color-info-soft);
+  color: var(--color-info);
 }
 
-.badge.purple {
-  border-color: transparent;
-  background: var(--color-badge-purple-solid);
-  color: var(--color-on-accent);
+.badge-tag.purple {
+  background: var(--color-badge-purple-soft);
+  color: var(--color-badge-purple);
 }
 
-.badge.muted {
-  border-color: var(--color-border);
+.badge-tag.muted {
+  background: var(--color-sunken);
   color: var(--color-text-secondary);
 }
 </style>

@@ -91,6 +91,11 @@ function onSelectionChange(value: number[]) {
   refreshDirty()
 }
 
+function selectAllActive(on: boolean) {
+  selected.value = on ? props.nodes.filter((n) => n.status === 'active').map((n) => n.id) : []
+  refreshDirty()
+}
+
 function toggleCustom(customNode: CustomNode, checked: boolean) {
   if (checked && customNode.status !== 'active') return
   selectedCustom.value = checked
@@ -160,15 +165,31 @@ async function save() {
 <template>
   <div class="card">
     <div class="card-head">
-      <h2 class="card-title">
-        节点授权
-      </h2>
-      <span class="auth-count">已选 {{ selected.length }} / {{ nodes.length }}</span>
+      <div class="head-title">
+        <h2 class="card-title">
+          节点授权
+        </h2>
+        <span class="count-badge">{{ selected.length }} / {{ nodes.length }}</span>
+      </div>
       <div class="card-head-actions">
         <span
           v-if="savedTip"
           class="saved-tip"
         >已保存</span>
+        <button
+          type="button"
+          class="btn ghost small"
+          @click="selectAllActive(true)"
+        >
+          全选
+        </button>
+        <button
+          type="button"
+          class="btn ghost small"
+          @click="selectAllActive(false)"
+        >
+          清空
+        </button>
         <button
           type="button"
           class="btn small"
@@ -244,33 +265,27 @@ async function save() {
 </template>
 
 <style scoped>
-.auth-count {
-  padding: 3px 10px;
-  border: 1px solid var(--color-primary-border);
-  border-radius: var(--radius-full);
-  background: var(--color-primary-soft);
-  color: var(--color-primary);
-  font-size: var(--font-size-xs);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+.head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .saved-tip {
   color: var(--color-success);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
   font-weight: 600;
 }
 
 .tip {
   margin: 8px 0 14px;
-  font-size: var(--font-size-sm);
+  font-size: 12px;
 }
 
 .custom-title {
   margin: var(--spacing-md) 0 var(--spacing-sm);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 620;
   color: var(--color-text-secondary);
 }
 
@@ -285,11 +300,11 @@ async function save() {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-sm);
-  padding: var(--spacing-sm) var(--spacing-md);
+  padding: 9px 12px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--color-surface);
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 
 .custom-node-item:hover:not(.disabled) {
@@ -298,7 +313,7 @@ async function save() {
 
 .custom-node-item.checked {
   border-color: var(--color-primary);
-  background: var(--color-primary-soft);
+  background: var(--color-surface-muted);
 }
 
 .custom-node-item.disabled {

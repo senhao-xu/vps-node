@@ -25,6 +25,7 @@ const props = withDefaults(
     skeletonRows?: number
     totalCount?: number
     bordered?: boolean
+    clickable?: boolean
     ariaLabel?: string
   }>(),
   {
@@ -37,6 +38,7 @@ const props = withDefaults(
     skeletonRows: 5,
     totalCount: undefined,
     bordered: true,
+    clickable: false,
     ariaLabel: '数据表格',
   },
 )
@@ -75,9 +77,6 @@ const allSelected = computed(
 const someSelected = computed(
   () => !allSelected.value && rowKeys.value.some((key) => selectedSet.value.has(key)),
 )
-
-const total = computed(() => props.totalCount ?? props.rows.length)
-const showFooter = computed(() => props.selectable)
 
 function toggleAll(checked: boolean) {
   const next = new Set(props.selected)
@@ -205,7 +204,7 @@ function display(value: unknown): string {
             >
               <div class="table-empty">
                 <Inbox
-                  :size="24"
+                  :size="22"
                   aria-hidden="true"
                 />
                 <p>
@@ -223,7 +222,10 @@ function display(value: unknown): string {
             :key="props.rowKey(row)"
           >
             <tr
-              :class="{ selected: props.selectable && selectedSet.has(props.rowKey(row)) }"
+              :class="{
+                selected: props.selectable && selectedSet.has(props.rowKey(row)),
+                clickable: props.clickable,
+              }"
               :draggable="props.draggable"
               @dragstart="props.draggable && startDrag(row, $event)"
               @dragover="props.draggable && $event.preventDefault()"
@@ -269,12 +271,6 @@ function display(value: unknown): string {
       </tbody>
     </table>
   </div>
-  <div
-    v-if="showFooter"
-    class="table-footer"
-  >
-    已选择 {{ props.selected.length }} 项，共 {{ total }} 项
-  </div>
 </template>
 
 <style scoped>
@@ -301,7 +297,8 @@ function display(value: unknown): string {
 .data-table {
   width: 100%;
   min-width: 720px;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: var(--font-size-md);
   font-variant-numeric: tabular-nums;
 }
@@ -323,19 +320,17 @@ function display(value: unknown): string {
 }
 
 .data-table th {
-  height: 42px;
+  height: 36px;
   padding: 0 14px;
   background: var(--color-surface-muted);
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-  font-weight: 680;
-  letter-spacing: 0.02em;
+  font-size: 11.5px;
+  font-weight: 560;
   white-space: nowrap;
 }
 
 .data-table td {
-  height: 52px;
-  padding: 11px 14px;
+  padding: 10px 14px;
 }
 
 .data-table .col-divider {
@@ -343,7 +338,11 @@ function display(value: unknown): string {
 }
 
 .data-table tbody tr {
-  transition: background-color 0.14s ease;
+  transition: background-color 0.12s ease;
+}
+
+.data-table tbody tr.clickable {
+  cursor: pointer;
 }
 
 .data-table tbody tr:hover {
@@ -351,11 +350,11 @@ function display(value: unknown): string {
 }
 
 .data-table tbody tr.selected {
-  background: var(--color-primary-soft);
+  background: var(--color-sunken);
 }
 
 .data-table tbody tr.selected td:first-child {
-  box-shadow: inset 3px 0 0 var(--color-primary);
+  box-shadow: inset 3px 0 0 var(--color-accent);
 }
 
 .data-table tbody tr:last-child td {
@@ -363,7 +362,7 @@ function display(value: unknown): string {
 }
 
 .select-cell {
-  width: 42px;
+  width: 40px;
   padding-right: 0;
 }
 
@@ -377,15 +376,14 @@ function display(value: unknown): string {
 
 .th-sort {
   display: inline-flex;
-  min-height: 42px;
+  min-height: 36px;
   align-items: center;
-  gap: var(--spacing-xs);
+  gap: 4px;
   padding: 0;
   border: none;
   background: none;
   color: inherit;
   font: inherit;
-  letter-spacing: inherit;
   cursor: pointer;
 }
 
@@ -409,18 +407,17 @@ function display(value: unknown): string {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 20px var(--spacing-md);
+  padding: 24px var(--spacing-md);
   color: var(--color-text-secondary);
 }
 
 .table-empty svg {
-  color: var(--color-text-secondary);
-  opacity: 0.7;
+  color: var(--color-text-faint);
 }
 
 .table-empty p {
   margin: 0;
-  color: var(--color-text);
+  color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
 }
 
@@ -441,12 +438,6 @@ function display(value: unknown): string {
   height: 15px;
 }
 
-.table-footer {
-  padding: 9px 12px;
-  border-top: 1px solid var(--color-border);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-}
 @media (max-width: 700px) {
   .table-scroll-hint {
     display: block;

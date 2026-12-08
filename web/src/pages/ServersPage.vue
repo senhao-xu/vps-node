@@ -1,26 +1,40 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Activity, CalendarClock, Check, Copy, GripVertical, Pencil, Plus, Server, ServerOff, Trash2 } from 'lucide-vue-next'
+import {
+  CalendarClock,
+  Check,
+  Copy,
+  GripVertical,
+  LayoutGrid,
+  List,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-vue-next'
 import { deleteServer, listServers, reorderServers } from '@/api/servers'
 import { errorMessage } from '@/api/http'
-import type { Paged, Server as ServerItem } from '@/api/types'
+import type { Paged, Server as ServerItem, ServerStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
+import ProgressBar from '@/components/ProgressBar.vue'
 import ServerBillingDialog from '@/components/ServerBillingDialog.vue'
-import TablePaginator from '@/components/TablePaginator.vue'
 import ServerFormDialog from '@/components/ServerFormDialog.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import TablePaginator from '@/components/TablePaginator.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
-import MetricStrip, { type MetricStripItem } from '@/components/ui/MetricStrip.vue'
-import { copyText } from '@/utils/clipboard'
-import { formatBytes, formatDate } from '@/utils/format'
-import { serverStatusInfo } from '@/utils/labels'
+import SearchInput from '@/components/ui/SearchInput.vue'
 import { useOverviewStore } from '@/stores/overview'
+import { useToastStore } from '@/stores/toast'
+import { regionCode } from '@/utils/avatar'
+import { copyText } from '@/utils/clipboard'
+import { formatBytes, formatDate, formatRelative } from '@/utils/format'
+import { serverStatusInfo } from '@/utils/labels'
 
 const router = useRouter()
 const overview = useOverviewStore()
+const toast = useToastStore()
 
 const items = ref<ServerItem[]>([])
 const total = ref(0)
@@ -28,6 +42,31 @@ const page = ref(1)
 const pageSize = ref(20)
 const loading = ref(false)
 const error = ref('')
+
+const SERVERS_VIEW_KEY = 'vps-node-servers-view'
+
+function readSavedViewMode(): 'table' | 'grid' {
+  try {
+    const saved = localStorage.getItem(SERVERS_VIEW_KEY)
+    if (saved === 'grid' || saved === 'table') return saved
+  } catch {
+    // ignore storage errors
+  }
+  return 'table'
+}
+
+const query = ref('')
+const statusFilter = ref<'all' | ServerStatus>('all')
+const viewMode = ref<'grid' | 'table'>(readSavedViewMode())
+
+function setViewMode(mode: 'grid' | 'table') {
+  viewMode.value = mode
+  try {
+    localStorage.setItem(SERVERS_VIEW_KEY, mode)
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const showCreate = ref(false)
 const editTarget = ref<ServerItem | null>(null)
@@ -39,40 +78,38 @@ const copiedIpKey = ref('')
 let copiedIpTimer: ReturnType<typeof setTimeout> | null = null
 
 const columns: Column[] = [
-  { key: 'name', label: '名称', width: '27%' },
-  { key: 'ip', label: 'IP', width: '18%' },
-  { key: 'status', label: '状态', width: '9%' },
-  { key: 'traffic', label: '流量', width: '16%' },
-  { key: 'price', label: '价格', width: '9%' },
-  { key: 'expiry', label: '到期', width: '11%' },
-  { key: 'actions', label: '操作', width: '10%', align: 'right' },
+  { key: 'name', label: '服务器', width: '21%' },
+  { key: 'status', label: '状态', width: '8%' },
+  { key: 'ip', label: 'IP', width: '16%' },
+  { key: 'cpu', label: 'CPU', width: '9%' },
+  { key: 'mem', label: '内存', width: '9%' },
+  { key: 'traffic', label: '月流量', width: '14%' },
+  { key: 'nodes', label: '节点', align: 'right', width: '6%' },
+  { key: 'online', label: '在线', align: 'right', width: '6%' },
+  { key: 'expiry', label: '续费', width: '10%' },
+  { key: 'actions', label: '', align: 'right', width: '96px' },
 ]
 
-const metrics = computed<MetricStripItem[]>(() => {
-  const stats = overview.stats
-  const offline = stats ? Math.max(0, stats.servers_total - stats.servers_online) : null
-  return [
-    {
-      key: 'total',
-      label: '服务器总数',
-      value: stats?.servers_total ?? '—',
-      icon: Server,
-    },
-    {
-      key: 'online',
-      label: '在线',
-      value: stats?.servers_online ?? '—',
-      icon: Activity,
-      tone: stats ? 'success' : 'default',
-    },
-    {
-      key: 'offline',
-      label: '离线',
-      value: offline ?? '—',
-      icon: ServerOff,
-      tone: offline && offline > 0 ? 'danger' : 'default',
-    },
-  ]
+const statusFilters: Array<{ value: 'all' | ServerStatus; label: string }> = [
+  { value: 'all', label: '全部' },
+  { value: 'active', label: '在线' },
+  { value: 'offline', label: '离线' },
+  { value: 'disabled', label: '已禁用' },
+]
+
+function statusCount(key: 'all' | ServerStatus): number {
+  if (key === 'all') return items.value.length
+  return items.value.filter((s) => s.status === key).length
+}
+
+const filteredItems = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  return items.value.filter((s) => {
+    if (statusFilter.value !== 'all' && s.status !== statusFilter.value) return false
+    if (!q) return true
+    const hay = `${s.name} ${s.region} ${s.notes} ${s.ip} ${s.observed_ip} ${s.ipv6}`.toLowerCase()
+    return hay.includes(q)
+  })
 })
 
 function primaryIpv4(row: ServerItem): string {
@@ -83,25 +120,44 @@ function primaryIpv6(row: ServerItem): string {
   return row.ipv6 || row.observed_ipv6 || ''
 }
 
+function trafficPercent(row: ServerItem): number {
+  if (row.traffic_limit_bytes <= 0) return 0
+  return Math.min(100, (row.monthly_used_bytes / row.traffic_limit_bytes) * 100)
+}
+
+function accountingLabel(row: ServerItem): string {
+  return row.traffic_accounting === 'max' ? '取最大' : '双向'
+}
+
+function daysUntilExpiry(iso: string | null): number | null {
+  if (!iso) return null
+  const ms = new Date(iso).getTime()
+  if (Number.isNaN(ms)) return null
+  return Math.ceil((ms - Date.now()) / 86_400_000)
+}
+
+function priceLabel(row: ServerItem): string {
+  if (row.price_cents === 0) return '—'
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: row.price_currency,
+    }).format(row.price_cents / 100)
+  } catch {
+    return `${row.price_currency} ${(row.price_cents / 100).toFixed(2)}`
+  }
+}
+
 async function copyIp(key: string, value: string) {
   if (!value) return
   const ok = await copyText(value)
   if (!ok) return
   copiedIpKey.value = key
+  toast.show('已复制 IP 地址')
   if (copiedIpTimer) clearTimeout(copiedIpTimer)
   copiedIpTimer = setTimeout(() => {
     if (copiedIpKey.value === key) copiedIpKey.value = ''
   }, 1500)
-}
-
-function editServer(row: ServerItem) {
-  editTarget.value = row
-}
-
-function priceLabel(row: ServerItem): string {
-  if (row.price_cents === 0) return '—'
-  try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: row.price_currency }).format(row.price_cents / 100) }
-  catch { return `${row.price_currency} ${(row.price_cents / 100).toFixed(2)}` }
 }
 
 async function onRowDrop(from: ServerItem, to: ServerItem) {
@@ -124,6 +180,7 @@ async function onRowDrop(from: ServerItem, to: ServerItem) {
     all.splice(toIndex, 0, moved)
     await reorderServers(all.map((row) => row.id))
     await load()
+    toast.show('排序已更新')
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -161,9 +218,9 @@ function onPageChange(nextPage: number, nextSize: number) {
 }
 
 function onServerCreated(id: number) {
-  void router.push(`/servers/${id}`)
+  toast.show('服务器已创建，前往 Agent 页安装', 'success')
+  void router.push({ path: `/servers/${id}`, query: { tab: 'agent' } })
 }
-
 
 async function confirmDelete() {
   const target = deleteTarget.value
@@ -173,6 +230,7 @@ async function confirmDelete() {
   try {
     await deleteServer(target.id)
     deleteTarget.value = null
+    toast.show('服务器已删除')
     await reload()
   } catch (err) {
     error.value = errorMessage(err)
@@ -194,7 +252,7 @@ onBeforeUnmount(() => {
   <section class="page">
     <PageHeader
       title="服务器"
-      :subtitle="`共 ${total} 台服务器`"
+      :subtitle="`共 ${total} 台服务器 · 每台 VPS 运行一个 Agent，可承载多个协议节点`"
     >
       <template #actions>
         <button
@@ -202,54 +260,272 @@ onBeforeUnmount(() => {
           class="btn"
           @click="showCreate = true"
         >
-          <Plus :size="15" />
-          创建服务器
+          <Plus :size="14" />
+          添加服务器
         </button>
       </template>
     </PageHeader>
+
     <ErrorBanner
       :message="error"
       @dismiss="error = ''"
     />
 
-    <MetricStrip
-      :items="metrics"
-      :loading="overview.loading && !overview.stats"
-      aria-label="服务器状态汇总"
-    />
+    <div class="table-toolbar">
+      <SearchInput
+        v-model="query"
+        placeholder="搜索名称、IP、地区…"
+      />
+      <div
+        class="pill-group"
+        role="group"
+        aria-label="状态筛选"
+      >
+        <button
+          v-for="f in statusFilters"
+          :key="f.value"
+          type="button"
+          class="pill-btn"
+          :class="{ active: statusFilter === f.value }"
+          @click="statusFilter = f.value"
+        >
+          <span>{{ f.label }}</span>
+          <span class="pill-count">{{ statusCount(f.value) }}</span>
+        </button>
+      </div>
+      <div class="toolbar-spacer" />
+      <div
+        class="view-switch"
+        role="group"
+        aria-label="视图切换"
+      >
+        <button
+          type="button"
+          class="view-btn"
+          :class="{ active: viewMode === 'table' }"
+          title="列表视图（支持拖拽排序）"
+          aria-label="列表视图"
+          @click="setViewMode('table')"
+        >
+          <List :size="14" />
+        </button>
+        <button
+          type="button"
+          class="view-btn"
+          :class="{ active: viewMode === 'grid' }"
+          title="卡片视图"
+          aria-label="卡片视图"
+          @click="setViewMode('grid')"
+        >
+          <LayoutGrid :size="14" />
+        </button>
+      </div>
+    </div>
 
-    <div class="table-card">
+    <!-- Grid View -->
+    <template v-if="viewMode === 'grid'">
+      <div
+        v-if="loading && items.length === 0"
+        class="srv-grid"
+      >
+        <div
+          v-for="n in 6"
+          :key="n"
+          class="card srv-card"
+        >
+          <span class="skeleton srv-skel" />
+        </div>
+      </div>
+
+      <div
+        v-else-if="filteredItems.length === 0"
+        class="card empty-tip"
+      >
+        {{ items.length === 0 ? '还没有服务器，点击右上角添加' : '没有符合筛选条件的服务器' }}
+      </div>
+
+      <div
+        v-else
+        class="srv-grid"
+      >
+        <article
+          v-for="srv in filteredItems"
+          :key="srv.id"
+          class="card srv-card"
+          :class="{ muted: srv.status !== 'active' }"
+          @click="router.push(`/servers/${srv.id}`)"
+        >
+          <div class="srv-hd">
+            <span class="flag-badge">{{ regionCode(srv.region, srv.name) }}</span>
+            <div class="srv-title-wrap">
+              <h3>{{ srv.name }}</h3>
+              <p>{{ srv.region || srv.notes || `Server #${srv.id}` }}</p>
+            </div>
+            <StatusBadge
+              class="srv-st"
+              v-bind="serverStatusInfo(srv.status)"
+            />
+          </div>
+
+          <div class="srv-gauges">
+            <div class="gauge">
+              <div class="gauge-l">
+                <span>CPU</span>
+                <span class="num">{{ srv.status === 'offline' ? '—' : `${Math.round(srv.cpu_percent)}%` }}</span>
+              </div>
+              <ProgressBar
+                :percent="srv.status === 'offline' ? 0 : srv.cpu_percent"
+                compact
+              />
+            </div>
+            <div class="gauge">
+              <div class="gauge-l">
+                <span>内存</span>
+                <span class="num">{{ srv.status === 'offline' ? '—' : `${Math.round(srv.memory_percent)}%` }}</span>
+              </div>
+              <ProgressBar
+                :percent="srv.status === 'offline' ? 0 : srv.memory_percent"
+                compact
+              />
+            </div>
+            <div class="gauge">
+              <div class="gauge-l">
+                <span>磁盘</span>
+                <span class="num">{{ `${Math.round(srv.disk_percent)}%` }}</span>
+              </div>
+              <ProgressBar
+                :percent="srv.disk_percent"
+                compact
+              />
+            </div>
+          </div>
+
+          <div class="srv-traffic">
+            <div class="gauge-l">
+              <span>本月流量 · {{ accountingLabel(srv) }}</span>
+              <span class="num">
+                {{ formatBytes(srv.monthly_used_bytes) }}
+                <template v-if="srv.traffic_limit_bytes > 0">
+                  / {{ formatBytes(srv.traffic_limit_bytes) }}
+                </template>
+                <template v-else> / 不限</template>
+              </span>
+            </div>
+            <ProgressBar
+              :percent="trafficPercent(srv)"
+              compact
+            />
+          </div>
+
+          <div
+            class="srv-ft"
+            @click.stop
+          >
+            <span>节点 <strong class="num">{{ srv.node_count }}</strong></span>
+            <span>在线 <strong class="num">{{ srv.online_users }}</strong></span>
+            <button
+              v-if="primaryIpv4(srv)"
+              type="button"
+              class="ip-chip mono"
+              :title="copiedIpKey === `${srv.id}:v4` ? '已复制' : '复制 IPv4'"
+              @click="copyIp(`${srv.id}:v4`, primaryIpv4(srv))"
+            >
+              <span>{{ primaryIpv4(srv) }}</span>
+              <Check
+                v-if="copiedIpKey === `${srv.id}:v4`"
+                :size="11"
+              />
+              <Copy
+                v-else
+                :size="11"
+              />
+            </button>
+            <div class="srv-ft-right">
+              <span
+                v-if="daysUntilExpiry(srv.expires_at) !== null"
+                class="exp-label"
+                :class="{ warn: (daysUntilExpiry(srv.expires_at) ?? 99) <= 10 }"
+              >
+                {{ (daysUntilExpiry(srv.expires_at) ?? 0) <= 0 ? '已到期' : `${daysUntilExpiry(srv.expires_at)} 天` }}
+              </span>
+              <button
+                type="button"
+                class="icon-action"
+                title="编辑"
+                :aria-label="`编辑 ${srv.name}`"
+                @click="editTarget = srv"
+              >
+                <Pencil :size="14" />
+              </button>
+              <button
+                type="button"
+                class="icon-action"
+                title="账单与到期"
+                :aria-label="`设置 ${srv.name} 的账单`"
+                @click="billingTarget = srv"
+              >
+                <CalendarClock :size="14" />
+              </button>
+              <button
+                type="button"
+                class="icon-action danger"
+                title="删除"
+                :aria-label="`删除 ${srv.name}`"
+                @click="deleteTarget = srv"
+              >
+                <Trash2 :size="14" />
+              </button>
+            </div>
+          </div>
+        </article>
+      </div>
+    </template>
+
+    <!-- Table View -->
+    <div
+      v-else
+      class="table-card"
+    >
       <DataTable
         :columns="columns"
-        :rows="items"
+        :rows="filteredItems"
         :row-key="(row) => row.id"
         :loading="loading"
         :total-count="total"
         draggable
+        clickable
         aria-label="服务器列表"
         @row-drop="onRowDrop"
+        @row-click="(row) => router.push(`/servers/${row.id}`)"
       >
         <template #cell-name="{ row }">
           <div class="server-identity">
             <GripVertical
-              :size="17"
+              :size="15"
               class="drag-handle"
               aria-hidden="true"
             />
-            <RouterLink
-              :to="'/servers/' + row.id"
-              class="server-name"
-            >
-              {{ row.name }}
-            </RouterLink>
-            <span
-              v-if="row.region"
-              class="region-chip"
-            >{{ row.region }}</span>
+            <span class="flag-badge">{{ regionCode(row.region, row.name) }}</span>
+            <div class="server-name-col">
+              <RouterLink
+                :to="`/servers/${row.id}`"
+                class="server-name"
+                @click.stop
+              >
+                {{ row.name }}
+              </RouterLink>
+              <small class="text-secondary">{{ row.region || `v${row.agent_version || '—'}` }} · {{ formatRelative(row.last_seen_at) }}</small>
+            </div>
           </div>
         </template>
+        <template #cell-status="{ row }">
+          <StatusBadge v-bind="serverStatusInfo(row.status)" />
+        </template>
         <template #cell-ip="{ row }">
-          <div class="ip-cell">
+          <div
+            class="ip-cell"
+            @click.stop
+          >
             <div class="ip-line">
               <span class="mono ip-text">{{ primaryIpv4(row) || '—' }}</span>
               <button
@@ -257,17 +533,16 @@ onBeforeUnmount(() => {
                 type="button"
                 class="ip-copy-btn"
                 :class="{ copied: copiedIpKey === `${row.id}:v4` }"
-                :aria-label="`复制 ${row.name} 的 IPv4 地址`"
-                :title="copiedIpKey === `${row.id}:v4` ? '已复制' : '复制 IPv4'"
-                @click.stop="copyIp(`${row.id}:v4`, primaryIpv4(row))"
+                :aria-label="`复制 ${row.name} 的 IPv4`"
+                @click="copyIp(`${row.id}:v4`, primaryIpv4(row))"
               >
                 <Check
                   v-if="copiedIpKey === `${row.id}:v4`"
-                  :size="13"
+                  :size="12"
                 />
                 <Copy
                   v-else
-                  :size="13"
+                  :size="12"
                 />
               </button>
             </div>
@@ -283,78 +558,108 @@ onBeforeUnmount(() => {
                 type="button"
                 class="ip-copy-btn"
                 :class="{ copied: copiedIpKey === `${row.id}:v6` }"
-                :aria-label="`复制 ${row.name} 的 IPv6 地址`"
-                :title="copiedIpKey === `${row.id}:v6` ? '已复制' : '复制 IPv6'"
-                @click.stop="copyIp(`${row.id}:v6`, primaryIpv6(row))"
+                :aria-label="`复制 ${row.name} 的 IPv6`"
+                @click="copyIp(`${row.id}:v6`, primaryIpv6(row))"
               >
                 <Check
                   v-if="copiedIpKey === `${row.id}:v6`"
-                  :size="13"
+                  :size="12"
                 />
                 <Copy
                   v-else
-                  :size="13"
+                  :size="12"
                 />
               </button>
             </div>
           </div>
         </template>
-        <template #cell-status="{ row }">
-          <StatusBadge v-bind="serverStatusInfo(row.status)" />
+        <template #cell-cpu="{ row }">
+          <div class="mini-bar-cell">
+            <ProgressBar
+              :percent="row.status === 'offline' ? 0 : row.cpu_percent"
+              compact
+            />
+            <small class="num text-secondary">{{ row.status === 'offline' ? '—' : `${Math.round(row.cpu_percent)}%` }}</small>
+          </div>
+        </template>
+        <template #cell-mem="{ row }">
+          <div class="mini-bar-cell">
+            <ProgressBar
+              :percent="row.status === 'offline' ? 0 : row.memory_percent"
+              compact
+            />
+            <small class="num text-secondary">{{ row.status === 'offline' ? '—' : `${Math.round(row.memory_percent)}%` }}</small>
+          </div>
         </template>
         <template #cell-traffic="{ row }">
-          <span class="mono">{{ formatBytes(row.monthly_used_bytes) }}</span>
-          <span class="server-meta"> / {{ row.traffic_limit_bytes ? formatBytes(row.traffic_limit_bytes) : '不限' }}</span>
+          <div class="mini-bar-cell">
+            <ProgressBar
+              :percent="trafficPercent(row)"
+              compact
+            />
+            <small class="num text-secondary">
+              {{ formatBytes(row.monthly_used_bytes) }} / {{ row.traffic_limit_bytes ? formatBytes(row.traffic_limit_bytes) : '不限' }}
+            </small>
+          </div>
         </template>
-        <template #cell-price="{ row }">
-          <span class="mono">{{ priceLabel(row) }}</span>
+        <template #cell-nodes="{ row }">
+          <span class="num">{{ row.node_count }}</span>
+        </template>
+        <template #cell-online="{ row }">
+          <span class="num">{{ row.online_users }}</span>
         </template>
         <template #cell-expiry="{ row }">
-          <span class="mono">{{ row.expires_at ? formatDate(row.expires_at) : '—' }}</span>
+          <div class="exp-col">
+            <span class="num">{{ priceLabel(row) }}</span>
+            <small class="text-secondary mono">{{ row.expires_at ? formatDate(row.expires_at) : '—' }}</small>
+          </div>
         </template>
         <template #cell-actions="{ row }">
-          <div class="row-actions">
+          <div
+            class="row-actions"
+            @click.stop
+          >
             <button
               type="button"
               class="icon-action"
-              :aria-label="`编辑 ${row.name}`"
               title="编辑"
-              @click="editServer(row)"
+              :aria-label="`编辑 ${row.name}`"
+              @click="editTarget = row"
             >
-              <Pencil :size="17" />
+              <Pencil :size="15" />
             </button>
             <button
               type="button"
               class="icon-action"
-              :aria-label="`设置 ${row.name} 的到期时间`"
               title="设置到期时间"
+              :aria-label="`设置 ${row.name} 的到期时间`"
               @click="billingTarget = row"
             >
-              <CalendarClock :size="17" />
+              <CalendarClock :size="15" />
             </button>
             <button
               type="button"
               class="icon-action danger"
-              :aria-label="`删除 ${row.name}`"
               title="删除"
+              :aria-label="`删除 ${row.name}`"
               @click="deleteTarget = row"
             >
-              <Trash2 :size="17" />
+              <Trash2 :size="15" />
             </button>
           </div>
         </template>
         <template #empty>
-          还没有服务器，点击右上角创建
+          还没有服务器，点击右上角添加
         </template>
       </DataTable>
-
-      <TablePaginator
-        :page="page"
-        :page-size="pageSize"
-        :total="total"
-        @change="onPageChange"
-      />
     </div>
+
+    <TablePaginator
+      :page="page"
+      :page-size="pageSize"
+      :total="total"
+      @change="onPageChange"
+    />
 
     <ServerFormDialog
       :open="showCreate"
@@ -389,29 +694,293 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.table-card { min-width: 0; }
-.server-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.drag-handle { flex: none; color: var(--color-text-secondary); cursor: grab; }
-.server-name { color: var(--color-text); font-weight: 650; overflow-wrap: anywhere; transition: color 0.15s ease; }
-.server-name:hover { color: var(--color-primary); }
-.region-chip { flex: none; padding: 2px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-full); background: var(--color-surface-muted); color: var(--color-text-secondary); font-size: var(--font-size-xs); }
-.server-meta { color: var(--color-text-secondary); }
-.mono { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ip-cell { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
-.ip-line { display: inline-flex; max-width: 100%; min-width: 0; align-items: center; gap: 4px; }
-.ip-text { overflow: hidden; min-width: 0; text-overflow: ellipsis; }
-.ip-v6 { overflow: hidden; min-width: 0; color: var(--color-text-secondary); font-size: var(--font-size-xs); text-overflow: ellipsis; }
-.ip-copy-btn { display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--color-text-secondary); cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; }
-.ip-copy-btn:hover { background: var(--color-primary-soft); color: var(--color-primary); }
-.ip-copy-btn.copied { background: var(--color-success-soft); color: var(--color-success); }
-.ip-copy-btn:focus-visible { outline: 2px solid var(--color-focus-ring); }
-.row-actions { display: flex; justify-content: flex-end; gap: 2px; }
-.icon-action { display: inline-grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; }
-.icon-action:hover { background: var(--color-primary-soft); color: var(--color-primary); }
-.icon-action.danger { color: var(--color-danger); }
-.icon-action.danger:hover { background: var(--color-danger-soft); color: var(--color-danger); }
-.icon-action:focus-visible { outline: 2px solid var(--color-focus-ring); }
-:deep(.data-table) { min-width: 1000px; }
-:deep(.data-table th) { height: 40px; padding: 0 12px; font-size: var(--font-size-xs); }
-:deep(.data-table td) { height: 52px; padding: 8px 12px; }
+.view-switch {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-md);
+  background: var(--color-sunken);
+}
+
+.view-btn {
+  display: inline-grid;
+  width: 28px;
+  height: 26px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.view-btn.active {
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-sm);
+}
+
+.srv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 14px;
+}
+
+.srv-grid > .card + .card {
+  margin-top: 0;
+}
+
+.srv-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+
+.srv-card:hover {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-hover);
+  transform: translateY(-1px);
+}
+
+.srv-card.muted {
+  opacity: 0.72;
+}
+
+.srv-skel {
+  display: block;
+  height: 168px;
+}
+
+.srv-hd {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.srv-hd .flag-badge {
+  margin-top: 2px;
+}
+
+.srv-title-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.srv-title-wrap h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 630;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.srv-title-wrap p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.srv-st {
+  margin-left: auto;
+  flex: none;
+}
+
+.srv-gauges {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.gauge-l {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+  margin-bottom: 5px;
+}
+
+.gauge-l .num {
+  color: var(--color-text);
+}
+
+.srv-ft {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px dashed var(--color-border);
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.srv-ft strong {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.ip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ip-chip:hover {
+  background: var(--color-sunken);
+  color: var(--color-text);
+}
+
+.srv-ft-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.exp-label {
+  margin-right: 4px;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+}
+
+.exp-label.warn {
+  color: var(--color-warning);
+  font-weight: 600;
+}
+
+/* Table view specifics */
+.table-card {
+  min-width: 0;
+}
+
+.table-card :deep(.data-table) {
+  min-width: 980px;
+}
+
+.server-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.drag-handle {
+  flex: none;
+  color: var(--color-text-faint);
+  cursor: grab;
+}
+
+.server-name-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.server-name {
+  font-weight: 620;
+  color: var(--color-text);
+}
+
+.server-name:hover {
+  color: var(--color-accent);
+}
+
+.ip-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ip-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.ip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ip-v6 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
+.ip-copy-btn {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.ip-copy-btn:hover {
+  background: var(--color-sunken);
+  color: var(--color-text);
+}
+
+.ip-copy-btn.copied {
+  color: var(--color-success);
+}
+
+.mini-bar-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.exp-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.icon-action {
+  display: inline-grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.icon-action:hover {
+  background: var(--color-sunken);
+  color: var(--color-text);
+}
+
+.icon-action.danger:hover {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
 </style>

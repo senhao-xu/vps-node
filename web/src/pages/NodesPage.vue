@@ -1,8 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Copy, Pencil, Plus, QrCode, Trash2, Users, X } from 'lucide-vue-next'
-import { deleteNode, copyNode, listNodes, updateNode } from '@/api/nodes'
+import {
+  ChevronDown,
+  Copy,
+  Layers,
+  Link2,
+  List,
+  Pencil,
+  Plus,
+  QrCode,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-vue-next'
+import { copyNode, deleteNode, listNodes, updateNode } from '@/api/nodes'
 import { listServers } from '@/api/servers'
 import { errorMessage } from '@/api/http'
 import type { NodeBrief, NodeStatus, Paged, Protocol, Server } from '@/api/types'
@@ -12,61 +24,70 @@ import ErrorBanner from '@/components/ErrorBanner.vue'
 import NodeFormDialog from '@/components/NodeFormDialog.vue'
 import NodeShareDialog from '@/components/NodeShareDialog.vue'
 import NodeUserAuthDialog from '@/components/NodeUserAuthDialog.vue'
+import StatusBadge from '@/components/StatusBadge.vue'
 import TablePaginator from '@/components/TablePaginator.vue'
 import FilterChip from '@/components/ui/FilterChip.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
-import { protocolLabel, type Tone } from '@/utils/labels'
+import { useToastStore } from '@/stores/toast'
+import { protocolClass, protocolShortLabel, regionCode } from '@/utils/avatar'
+import { serverStatusInfo } from '@/utils/labels'
 
 const route = useRoute()
 const router = useRouter()
+const toast = useToastStore()
 
 const items = ref<NodeBrief[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(20)
+const pageSize = ref(100)
 const loading = ref(false)
 const error = ref('')
+
+const NODES_VIEW_KEY = 'vps-node-nodes-view'
+
+function readSavedNodesView(): 'grouped' | 'flat' {
+  try {
+    const saved = localStorage.getItem(NODES_VIEW_KEY)
+    if (saved === 'grouped' || saved === 'flat') return saved
+  } catch {
+    // ignore storage errors
+  }
+  return 'grouped'
+}
 
 const servers = ref<Server[]>([])
 const query = ref('')
 const serverFilter = ref('')
 const protocolFilter = ref<Protocol | ''>('')
 const statusFilter = ref<NodeStatus | ''>('')
+const viewMode = ref<'grouped' | 'flat'>(readSavedNodesView())
+const collapsedServers = ref<Set<number>>(new Set())
+const knownProtocols = ref<Set<Protocol>>(new Set())
+
+function setViewMode(mode: 'grouped' | 'flat') {
+  viewMode.value = mode
+  try {
+    localStorage.setItem(NODES_VIEW_KEY, mode)
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const statusUpdatingId = ref<number | null>(null)
-
 const sortKey = ref('')
 const sortDir = ref<'asc' | 'desc'>('asc')
 
 const showCreate = ref(false)
+const createServerId = ref<number | undefined>(undefined)
 const editTarget = ref<NodeBrief | null>(null)
 const deleteTarget = ref<NodeBrief | null>(null)
 const shareTarget = ref<NodeBrief | null>(null)
 const authTarget = ref<NodeBrief | null>(null)
 const deleting = ref(false)
 
-const columns: Column[] = [
-  { key: 'name', label: '节点名称', width: '24%', sortable: true },
-  { key: 'server', label: '所属服务器', width: '22%' },
-  { key: 'protocol', label: '协议', width: '15%' },
-  { key: 'port', label: '端口', width: '9%', sortable: true },
-  { key: 'sni', label: '伪装目标 / SNI', width: '16%' },
-  { key: 'enabled', label: '状态', width: '8%' },
-  { key: 'actions', label: '操作', width: '150px', align: 'right' },
-]
-
-const protocolOptions: Array<{ value: Protocol | ''; label: string }> = [
-  { value: '', label: '全部协议' },
-  { value: 'shadowsocks', label: protocolLabel('shadowsocks') },
-  { value: 'vless', label: protocolLabel('vless') },
-  { value: 'hysteria2', label: protocolLabel('hysteria2') },
-  { value: 'anytls', label: protocolLabel('anytls') },
-  { value: 'socks', label: protocolLabel('socks') },
-  { value: 'http', label: protocolLabel('http') },
-  { value: 'snell', label: protocolLabel('snell') },
-]
+const protocols: Protocol[] = ['shadowsocks', 'vless', 'hysteria2', 'anytls', 'snell', 'socks', 'http']
 
 const statusOptions: Array<{ value: NodeStatus | ''; label: string }> = [
   { value: '', label: '全部状态' },
@@ -74,54 +95,46 @@ const statusOptions: Array<{ value: NodeStatus | ''; label: string }> = [
   { value: 'disabled', label: '停用' },
 ]
 
-// Node availability is computed by the backend: the server_status field folds
-// in the owning server's heartbeat. A node is unavailable when it is disabled
-// or its server is offline (red); a server disabled by an admin is grey.
-function nodeDotTone(node: NodeBrief): Tone {
-  if (node.status !== 'active') return 'danger'
-  switch (node.server_status) {
-    case 'offline':
-      return 'danger'
-    case 'disabled':
-      return 'muted'
-    default:
-      return 'success'
-  }
-}
+const groupColumns: Column[] = [
+  { key: 'name', label: '节点' },
+  { key: 'protocol', label: '协议', width: '100px' },
+  { key: 'port', label: '端口', width: '76px' },
+  { key: 'rate', label: '倍率', width: '68px' },
+  { key: 'sni', label: 'SNI / 标签' },
+  { key: 'enabled', label: '启用', width: '64px' },
+  { key: 'actions', label: '', align: 'right', width: '215px' },
+]
 
-function nodeProtocolLabel(protocol: Protocol): string {
-  if (protocol === 'vless') return 'VLESS + Reality'
-  if (protocol === 'hysteria2') return 'Hysteria 2'
-  return protocolLabel(protocol)
-}
+const flatColumns: Column[] = [
+  { key: 'name', label: '节点', sortable: true },
+  { key: 'server', label: '服务器', width: '180px' },
+  { key: 'protocol', label: '协议', width: '100px' },
+  { key: 'port', label: '端口', width: '76px', sortable: true },
+  { key: 'rate', label: '倍率', width: '68px' },
+  { key: 'sni', label: 'SNI / 标签' },
+  { key: 'enabled', label: '启用', width: '64px' },
+  { key: 'actions', label: '', align: 'right', width: '215px' },
+]
 
-function addressFamily(address: string): string {
-  if (address.includes(':')) return 'IPv6'
-  if (/^[0-9]{1,3}(\.[0-9]{1,3}){3}$/.test(address)) return 'IPv4'
-  return ''
-}
+const serverMap = computed(() => new Map(servers.value.map((s) => [s.id, s])))
 
-function serverAddressFamilies(node: NodeBrief): string[] {
-  const addresses = [node.server.ip, node.server.ipv6, node.server.observed_ip, node.server.observed_ipv6]
-  const primaryFamily = addressFamily(node.address)
-  const families: string[] = []
-  if (addresses.some((address) => address !== '' && !address.includes(':')) || primaryFamily === 'IPv4') families.push('IPv4')
-  if (addresses.some((address) => address.includes(':')) || primaryFamily === 'IPv6' || (node.ipv6_enabled && node.ipv6_address)) families.push('IPv6')
-  return families
-}
+const activeCount = computed(() => items.value.filter((n) => n.status === 'active').length)
+
+const presentProtocols = computed(() => {
+  const seen = new Set<Protocol>(knownProtocols.value)
+  for (const n of items.value) seen.add(n.protocol)
+  if (protocolFilter.value) seen.add(protocolFilter.value)
+  return seen.size > 0 ? protocols.filter((p) => seen.has(p)) : protocols
+})
 
 const serverChipLabel = computed(() => {
   if (!serverFilter.value) return '全部服务器'
-  const hit = servers.value.find((server) => String(server.id) === serverFilter.value)
+  const hit = servers.value.find((s) => String(s.id) === serverFilter.value)
   return hit ? hit.name : '全部服务器'
 })
 
-const protocolChipLabel = computed(
-  () => protocolOptions.find((option) => option.value === protocolFilter.value)?.label ?? '全部协议',
-)
-
 const statusChipLabel = computed(
-  () => statusOptions.find((option) => option.value === statusFilter.value)?.label ?? '全部状态',
+  () => statusOptions.find((o) => o.value === statusFilter.value)?.label ?? '全部状态',
 )
 
 const sortedItems = computed(() => {
@@ -130,10 +143,66 @@ const sortedItems = computed(() => {
   return [...items.value].sort((a, b) => {
     if (sortKey.value === 'name') return a.name.localeCompare(b.name) * dir
     if (sortKey.value === 'port') return (a.port - b.port) * dir
-    if (sortKey.value === 'created_at') return a.created_at.localeCompare(b.created_at) * dir
     return 0
   })
 })
+
+const serverGroups = computed(() => {
+  const map = new Map<
+    number,
+    {
+      serverId: number
+      serverName: string
+      region: string
+      ip: string
+      status: Server['status']
+      onlineUsers: number
+      nodes: NodeBrief[]
+    }
+  >()
+
+  for (const node of sortedItems.value) {
+    let group = map.get(node.server_id)
+    if (!group) {
+      const full = serverMap.value.get(node.server_id)
+      group = {
+        serverId: node.server_id,
+        serverName: full?.name ?? node.server.name,
+        region: full?.region ?? '',
+        ip: full?.ip || full?.observed_ip || node.server.ip || node.server.observed_ip || node.address,
+        status: full?.status ?? node.server_status ?? 'active',
+        onlineUsers: full?.online_users ?? 0,
+        nodes: [],
+      }
+      map.set(node.server_id, group)
+    }
+    group.nodes.push(node)
+  }
+
+  return [...map.values()]
+})
+
+function protocolCount(proto: Protocol): number {
+  return items.value.filter((n) => n.protocol === proto).length
+}
+
+function toggleCollapse(serverId: number) {
+  const next = new Set(collapsedServers.value)
+  if (next.has(serverId)) next.delete(serverId)
+  else next.add(serverId)
+  collapsedServers.value = next
+}
+
+function chainLabel(row: NodeBrief): string {
+  if (row.chain_node) return `${row.chain_node.server_name} · ${row.chain_node.name}`
+  if (row.chain_custom_node_name) return `自定义 · ${row.chain_custom_node_name}`
+  return ''
+}
+
+function openCreateForServer(sid?: number) {
+  createServerId.value = sid
+  showCreate.value = true
+}
 
 function onSort(key: string) {
   if (sortKey.value === key) {
@@ -145,20 +214,6 @@ function onSort(key: string) {
   } else {
     sortKey.value = key
     sortDir.value = 'asc'
-  }
-}
-
-
-async function copyRow(node: NodeBrief) {
-  error.value = ''
-  try {
-    const copy = await copyNode(node.id)
-    await load()
-    // The copy reuses the source name/port and starts disabled; open the edit
-    // form so the operator can adjust the port before enabling it.
-    editTarget.value = copy
-  } catch (err) {
-    error.value = errorMessage(err)
   }
 }
 
@@ -177,6 +232,11 @@ async function load() {
     })
     items.value = result.items
     total.value = result.total
+    if (result.items.length > 0) {
+      const next = new Set(knownProtocols.value)
+      for (const n of result.items) next.add(n.protocol)
+      knownProtocols.value = next
+    }
     if (result.items.length === 0 && result.total > 0 && page.value > 1) {
       page.value = Math.ceil(result.total / pageSize.value)
       syncQuery()
@@ -186,6 +246,15 @@ async function load() {
     error.value = errorMessage(err)
   } finally {
     loading.value = false
+  }
+}
+
+async function loadServers() {
+  try {
+    const result = await listServers({ page: 1, pageSize: 100 })
+    servers.value = result.items
+  } catch (err) {
+    error.value = errorMessage(err)
   }
 }
 
@@ -203,6 +272,11 @@ function applyFilters() {
   page.value = 1
   syncQuery()
   void load()
+}
+
+function selectProtocol(proto: Protocol | '') {
+  protocolFilter.value = proto
+  applyFilters()
 }
 
 function resetFilters() {
@@ -226,6 +300,7 @@ async function toggleStatus(node: NodeBrief) {
   error.value = ''
   try {
     await updateNode(node.id, { status: next })
+    toast.show(`${node.name} 已${next === 'active' ? '启用' : '停用'}`)
     await load()
   } catch (err) {
     error.value = errorMessage(err)
@@ -234,6 +309,17 @@ async function toggleStatus(node: NodeBrief) {
   }
 }
 
+async function copyRow(node: NodeBrief) {
+  error.value = ''
+  try {
+    const copy = await copyNode(node.id)
+    await load()
+    toast.show('已复制节点，请调整端口后启用')
+    editTarget.value = copy
+  } catch (err) {
+    error.value = errorMessage(err)
+  }
+}
 
 async function confirmDelete() {
   const target = deleteTarget.value
@@ -243,20 +329,12 @@ async function confirmDelete() {
   try {
     await deleteNode(target.id)
     deleteTarget.value = null
+    toast.show('节点已删除')
     await load()
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
     deleting.value = false
-  }
-}
-
-async function loadServers() {
-  try {
-    const result = await listServers({ page: 1, pageSize: 100 })
-    servers.value = result.items
-  } catch (err) {
-    error.value = errorMessage(err)
   }
 }
 
@@ -278,9 +356,7 @@ function restoreFromQuery() {
   }
   const status = raw['status']
   if (status === 'active' || status === 'disabled') statusFilter.value = status
-  if (typeof raw['q'] === 'string') {
-    query.value = raw['q']
-  }
+  if (typeof raw['q'] === 'string') query.value = raw['q']
   const rawPage = typeof raw['page'] === 'string' ? Number(raw['page']) : NaN
   if (Number.isInteger(rawPage) && rawPage > 0) page.value = rawPage
 }
@@ -296,19 +372,20 @@ onMounted(() => {
   <section class="page">
     <PageHeader
       title="节点"
-      :subtitle="`共 ${total} 个节点`"
+      :subtitle="`按服务器分组的 sing-box inbound · 共 ${total} 个节点，当前页 ${activeCount} 个启用`"
     >
       <template #actions>
         <button
           type="button"
           class="btn"
-          @click="showCreate = true"
+          @click="openCreateForServer(undefined)"
         >
-          <Plus :size="15" />
-          新建节点
+          <Plus :size="14" />
+          添加节点
         </button>
       </template>
     </PageHeader>
+
     <ErrorBanner
       :message="error"
       @dismiss="error = ''"
@@ -317,9 +394,39 @@ onMounted(() => {
     <div class="table-toolbar">
       <SearchInput
         v-model="query"
-        placeholder="按名称搜索"
+        placeholder="搜索节点名…"
         @search="applyFilters"
       />
+      <div
+        class="pill-group"
+        role="group"
+        aria-label="协议筛选"
+      >
+        <button
+          type="button"
+          class="pill-btn"
+          :class="{ active: protocolFilter === '' }"
+          @click="selectProtocol('')"
+        >
+          <span>全部协议</span>
+          <span class="pill-count">{{ total }}</span>
+        </button>
+        <button
+          v-for="proto in presentProtocols"
+          :key="proto"
+          type="button"
+          class="pill-btn"
+          :class="{ active: protocolFilter === proto }"
+          @click="selectProtocol(proto)"
+        >
+          <span>{{ protocolShortLabel(proto) }}</span>
+          <span
+            v-if="protocolFilter === ''"
+            class="pill-count"
+          >{{ protocolCount(proto) }}</span>
+        </button>
+      </div>
+
       <FilterChip
         :label="serverChipLabel"
         :active="serverFilter !== ''"
@@ -335,37 +442,19 @@ onMounted(() => {
               全部服务器
             </button>
             <button
-              v-for="server in servers"
-              :key="server.id"
+              v-for="srv in servers"
+              :key="srv.id"
               type="button"
               class="menu-list-item"
-              :class="{ selected: serverFilter === String(server.id) }"
-              @click="serverFilter = String(server.id); applyFilters(); close()"
+              :class="{ selected: serverFilter === String(srv.id) }"
+              @click="serverFilter = String(srv.id); applyFilters(); close()"
             >
-              {{ server.name }}
+              {{ srv.name }}
             </button>
           </div>
         </template>
       </FilterChip>
-      <FilterChip
-        :label="protocolChipLabel"
-        :active="protocolFilter !== ''"
-      >
-        <template #default="{ close }">
-          <div class="menu-list">
-            <button
-              v-for="option in protocolOptions"
-              :key="option.value"
-              type="button"
-              class="menu-list-item"
-              :class="{ selected: protocolFilter === option.value }"
-              @click="protocolFilter = option.value; applyFilters(); close()"
-            >
-              {{ option.label }}
-            </button>
-          </div>
-        </template>
-      </FilterChip>
+
       <FilterChip
         :label="statusChipLabel"
         :active="statusFilter !== ''"
@@ -373,18 +462,19 @@ onMounted(() => {
         <template #default="{ close }">
           <div class="menu-list">
             <button
-              v-for="option in statusOptions"
-              :key="option.value"
+              v-for="opt in statusOptions"
+              :key="opt.value"
               type="button"
               class="menu-list-item"
-              :class="{ selected: statusFilter === option.value }"
-              @click="statusFilter = option.value; applyFilters(); close()"
+              :class="{ selected: statusFilter === opt.value }"
+              @click="statusFilter = opt.value; applyFilters(); close()"
             >
-              {{ option.label }}
+              {{ opt.label }}
             </button>
           </div>
         </template>
       </FilterChip>
+
       <button
         v-if="serverFilter || protocolFilter || statusFilter || query"
         type="button"
@@ -394,142 +484,326 @@ onMounted(() => {
         <X :size="13" />
         重置
       </button>
-    </div>
 
-    <div class="table-card">
-      <DataTable
-        :columns="columns"
-        :rows="sortedItems"
-        :row-key="(row) => row.id"
-        :loading="loading"
-        :sort-key="sortKey"
-        :sort-dir="sortDir"
-        :total-count="total"
-        aria-label="节点列表"
-        @sort="onSort"
+      <div class="toolbar-spacer" />
+
+      <div
+        class="view-switch"
+        role="group"
+        aria-label="布局切换"
       >
-        <template #cell-name="{ row }">
-          <strong
-            class="node-name"
-            :title="row.name"
-          >{{ row.name }}</strong>
-        </template>
-        <template #cell-server="{ row }">
-          <div class="server-cell">
-            <div class="server-line">
-              <i
-                class="status-dot"
-                :class="nodeDotTone(row)"
-              />
-              <RouterLink
-                :to="`/servers/${row.server.id}`"
-                class="server-link"
-              >
-                {{ row.server.name }}
-              </RouterLink>
-              <span
-                v-for="family in serverAddressFamilies(row)"
-                :key="family"
-                class="address-family"
-              >{{ family }}</span>
-            </div>
-            <span
-              class="server-address mono"
-              :title="row.address"
-            >{{ row.address }}</span>
-          </div>
-        </template>
-        <template #cell-protocol="{ row }">
-          <div class="protocol-cell">
-            <span class="protocol-badge">{{ nodeProtocolLabel(row.protocol) }}</span>
-            <span
-              v-if="row.rate !== 1"
-              class="rate-label"
-            >{{ row.rate }}×</span>
-          </div>
-        </template>
-        <template #cell-port="{ row }">
-          <span class="mono">{{ row.port }}</span>
-        </template>
-        <template #cell-sni="{ row }">
-          <span
-            class="sni-value mono"
-            :title="row.sni || undefined"
-          >{{ row.sni || '—' }}</span>
-        </template>
-        <template #cell-enabled="{ row }">
-          <ToggleSwitch
-            :model-value="row.status === 'active'"
-            :disabled="statusUpdatingId === row.id"
-            :label="`${row.status === 'active' ? '禁用' : '启用'}节点 ${row.name}`"
-            @update:model-value="toggleStatus(row)"
-          />
-        </template>
-        <template #cell-actions="{ row }">
-          <div class="row-actions">
-            <button
-              type="button"
-              class="icon-action"
-              :aria-label="`分享节点 ${row.name}`"
-              title="分享 / 二维码"
-              @click="shareTarget = row"
-            >
-              <QrCode :size="17" />
-            </button>
-            <button
-              type="button"
-              class="icon-action"
-              :aria-label="`复制节点 ${row.name}`"
-              title="复制"
-              @click="copyRow(row)"
-            >
-              <Copy :size="17" />
-            </button>
-            <button
-              type="button"
-              class="icon-action"
-              :aria-label="`管理节点 ${row.name} 的用户授权`"
-              title="用户授权"
-              @click="authTarget = row"
-            >
-              <Users :size="17" />
-            </button>
-            <button
-              type="button"
-              class="icon-action"
-              :aria-label="`编辑节点 ${row.name}`"
-              title="编辑"
-              @click="editTarget = row"
-            >
-              <Pencil :size="17" />
-            </button>
-            <button
-              type="button"
-              class="icon-action danger"
-              :aria-label="`删除节点 ${row.name}`"
-              title="删除"
-              @click="deleteTarget = row"
-            >
-              <Trash2 :size="17" />
-            </button>
-          </div>
-        </template>
-        <template #empty>
-          没有符合条件的节点
-        </template>
-      </DataTable>
-
-      <TablePaginator
-        :page="page"
-        :page-size="pageSize"
-        :total="total"
-        @change="onPageChange"
-      />
+        <button
+          type="button"
+          class="view-btn"
+          :class="{ active: viewMode === 'grouped' }"
+          title="按服务器分组"
+          aria-label="按服务器分组"
+          @click="setViewMode('grouped')"
+        >
+          <Layers :size="14" />
+        </button>
+        <button
+          type="button"
+          class="view-btn"
+          :class="{ active: viewMode === 'flat' }"
+          title="扁平表格"
+          aria-label="扁平表格"
+          @click="setViewMode('flat')"
+        >
+          <List :size="14" />
+        </button>
+      </div>
     </div>
+
+    <!-- Grouped by Server View -->
+    <template v-if="viewMode === 'grouped'">
+      <div
+        v-if="loading && items.length === 0"
+        class="card"
+      >
+        <span class="skeleton group-skel" />
+      </div>
+
+      <div
+        v-else-if="serverGroups.length === 0"
+        class="card empty-tip"
+      >
+        没有符合条件的节点
+      </div>
+
+      <section
+        v-for="group in serverGroups"
+        :key="group.serverId"
+        class="card node-group-card"
+      >
+        <header
+          class="node-group-head"
+          :class="{ collapsed: collapsedServers.has(group.serverId) }"
+          @click="toggleCollapse(group.serverId)"
+        >
+          <ChevronDown
+            :size="15"
+            class="collapse-chevron"
+            :class="{ collapsed: collapsedServers.has(group.serverId) }"
+          />
+          <span class="flag-badge">{{ regionCode(group.region, group.serverName) }}</span>
+          <RouterLink
+            :to="`/servers/${group.serverId}`"
+            class="group-server-name"
+            @click.stop
+          >
+            {{ group.serverName }}
+          </RouterLink>
+          <StatusBadge v-bind="serverStatusInfo(group.status)" />
+          <div class="group-right">
+            <span class="mono text-secondary">{{ group.ip }}</span>
+            <span class="text-secondary">{{ group.nodes.length }} 节点</span>
+            <span class="text-secondary">{{ group.onlineUsers }} 在线</span>
+            <button
+              type="button"
+              class="btn secondary small"
+              @click.stop="openCreateForServer(group.serverId)"
+            >
+              <Plus :size="12" />
+              节点
+            </button>
+          </div>
+        </header>
+
+        <div v-if="!collapsedServers.has(group.serverId)">
+          <DataTable
+            :columns="groupColumns"
+            :rows="group.nodes"
+            :row-key="(row) => row.id"
+            :bordered="false"
+            :aria-label="`${group.serverName} 节点列表`"
+          >
+            <template #cell-name="{ row }">
+              <div class="node-name-col">
+                <strong>{{ row.name }}</strong>
+                <span
+                  v-if="chainLabel(row)"
+                  class="chain-meta"
+                >
+                  <Link2 :size="12" />
+                  链式 → {{ chainLabel(row) }}
+                </span>
+              </div>
+            </template>
+            <template #cell-protocol="{ row }">
+              <span :class="protocolClass(row.protocol)">{{ protocolShortLabel(row.protocol) }}</span>
+            </template>
+            <template #cell-port="{ row }">
+              <span class="mono">{{ row.port }}</span>
+            </template>
+            <template #cell-rate="{ row }">
+              <span class="num">{{ row.rate }}×</span>
+            </template>
+            <template #cell-sni="{ row }">
+              <div class="sni-tags-cell">
+                <span
+                  v-if="row.sni"
+                  class="mono sni-text"
+                >{{ row.sni }}</span>
+                <span
+                  v-for="tag in row.tags"
+                  :key="tag"
+                  class="chip"
+                >{{ tag }}</span>
+                <span
+                  v-if="!row.sni && row.tags.length === 0"
+                  class="text-faint"
+                >—</span>
+              </div>
+            </template>
+            <template #cell-enabled="{ row }">
+              <ToggleSwitch
+                :model-value="row.status === 'active'"
+                :disabled="statusUpdatingId === row.id"
+                :label="`${row.status === 'active' ? '停用' : '启用'}节点 ${row.name}`"
+                @update:model-value="toggleStatus(row)"
+              />
+            </template>
+            <template #cell-actions="{ row }">
+              <div class="row-actions">
+                <button
+                  type="button"
+                  class="btn ghost small"
+                  @click="shareTarget = row"
+                >
+                  <QrCode :size="13" />
+                  分享
+                </button>
+                <button
+                  type="button"
+                  class="btn ghost small"
+                  @click="authTarget = row"
+                >
+                  <Users :size="13" />
+                  授权
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  title="复制节点"
+                  @click="copyRow(row)"
+                >
+                  <Copy :size="13" />
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  title="编辑"
+                  @click="editTarget = row"
+                >
+                  <Pencil :size="13" />
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn danger"
+                  title="删除"
+                  @click="deleteTarget = row"
+                >
+                  <Trash2 :size="13" />
+                </button>
+              </div>
+            </template>
+          </DataTable>
+        </div>
+      </section>
+    </template>
+
+    <!-- Flat Table View -->
+    <DataTable
+      v-else
+      :columns="flatColumns"
+      :rows="sortedItems"
+      :row-key="(row) => row.id"
+      :loading="loading"
+      :sort-key="sortKey"
+      :sort-dir="sortDir"
+      :total-count="total"
+      aria-label="节点列表"
+      @sort="onSort"
+    >
+      <template #cell-name="{ row }">
+        <div class="node-name-col">
+          <strong>{{ row.name }}</strong>
+          <span
+            v-if="chainLabel(row)"
+            class="chain-meta"
+          >
+            <Link2 :size="12" />
+            链式 → {{ chainLabel(row) }}
+          </span>
+        </div>
+      </template>
+      <template #cell-server="{ row }">
+        <RouterLink
+          :to="`/servers/${row.server.id}`"
+          class="flat-server-link"
+        >
+          <i
+            class="status-dot"
+            :class="serverStatusInfo(row.server_status ?? 'active').tone"
+          />
+          <span>{{ row.server.name }}</span>
+        </RouterLink>
+      </template>
+      <template #cell-protocol="{ row }">
+        <span :class="protocolClass(row.protocol)">{{ protocolShortLabel(row.protocol) }}</span>
+      </template>
+      <template #cell-port="{ row }">
+        <span class="mono">{{ row.port }}</span>
+      </template>
+      <template #cell-rate="{ row }">
+        <span class="num">{{ row.rate }}×</span>
+      </template>
+      <template #cell-sni="{ row }">
+        <div class="sni-tags-cell">
+          <span
+            v-if="row.sni"
+            class="mono sni-text"
+          >{{ row.sni }}</span>
+          <span
+            v-for="tag in row.tags"
+            :key="tag"
+            class="chip"
+          >{{ tag }}</span>
+          <span
+            v-if="!row.sni && row.tags.length === 0"
+            class="text-faint"
+          >—</span>
+        </div>
+      </template>
+      <template #cell-enabled="{ row }">
+        <ToggleSwitch
+          :model-value="row.status === 'active'"
+          :disabled="statusUpdatingId === row.id"
+          :label="`${row.status === 'active' ? '停用' : '启用'}节点 ${row.name}`"
+          @update:model-value="toggleStatus(row)"
+        />
+      </template>
+      <template #cell-actions="{ row }">
+        <div class="row-actions">
+          <button
+            type="button"
+            class="btn ghost small"
+            @click="shareTarget = row"
+          >
+            <QrCode :size="13" />
+            分享
+          </button>
+          <button
+            type="button"
+            class="btn ghost small"
+            @click="authTarget = row"
+          >
+            <Users :size="13" />
+            授权
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            title="复制节点"
+            @click="copyRow(row)"
+          >
+            <Copy :size="13" />
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            title="编辑"
+            @click="editTarget = row"
+          >
+            <Pencil :size="13" />
+          </button>
+          <button
+            type="button"
+            class="icon-btn danger"
+            title="删除"
+            @click="deleteTarget = row"
+          >
+            <Trash2 :size="13" />
+          </button>
+        </div>
+      </template>
+      <template #empty>
+        没有符合条件的节点
+      </template>
+    </DataTable>
+
+    <TablePaginator
+      :page="page"
+      :page-size="pageSize"
+      :total="total"
+      @change="onPageChange"
+    />
 
     <NodeFormDialog
       :open="showCreate"
-      @close="showCreate = false"
+      :server-id="createServerId"
+      @close="showCreate = false; createServerId = undefined"
       @saved="load"
     />
     <NodeFormDialog
@@ -538,23 +812,21 @@ onMounted(() => {
       @close="editTarget = null"
       @saved="load"
     />
-
     <NodeShareDialog
       :open="shareTarget !== null"
       :node="shareTarget"
       @close="shareTarget = null"
     />
-
     <NodeUserAuthDialog
       :open="authTarget !== null"
       :node="authTarget"
       @close="authTarget = null"
+      @saved="load"
     />
-
     <ConfirmDialog
       :open="deleteTarget !== null"
       title="删除节点"
-      :message="`确定删除节点「${deleteTarget?.name ?? ''}」吗？\n将移除该节点的用户授权，Agent 下次同步后停止该服务。`"
+      :message="`确定删除节点「${deleteTarget?.name ?? ''}」吗？\n将同时移除所有用户对该节点的授权并递增配置版本。`"
       danger
       confirm-text="删除"
       :loading="deleting"
@@ -565,25 +837,156 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.table-card { min-width: 0; }
-.node-name { display: block; overflow: hidden; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-.server-cell { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
-.server-line { display: flex; min-width: 0; align-items: center; gap: 8px; }
-.server-link { overflow: hidden; color: var(--color-text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; transition: color 0.15s ease; }
-.server-link:hover { color: var(--color-primary); }
-.address-family { flex: none; padding: 1px 7px; border: 1px solid var(--color-success-border); border-radius: var(--radius-full); background: var(--color-success-soft); color: var(--color-success); font-size: var(--font-size-xs); line-height: 1.35; }
-.server-address { overflow: hidden; padding-left: 16px; color: var(--color-text-secondary); text-overflow: ellipsis; white-space: nowrap; }
-.protocol-cell { display: flex; align-items: center; gap: 8px; }
-.protocol-badge { display: inline-flex; align-items: center; padding: 4px 12px; border-radius: var(--radius-full); background: var(--color-badge-purple-solid); color: var(--color-on-accent); font-size: var(--font-size-xs); font-weight: 650; line-height: 1.2; white-space: nowrap; }
-.rate-label { color: var(--color-text-secondary); font-size: var(--font-size-xs); white-space: nowrap; }
-.sni-value { display: block; overflow: hidden; color: var(--color-text-secondary); text-overflow: ellipsis; white-space: nowrap; }
-.row-actions { display: flex; justify-content: flex-end; gap: 2px; }
-.icon-action { display: inline-grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; }
-.icon-action:hover { background: var(--color-primary-soft); color: var(--color-primary); }
-.icon-action.danger { color: var(--color-danger); }
-.icon-action.danger:hover { background: var(--color-danger-soft); color: var(--color-danger); }
-.icon-action:focus-visible { outline: 2px solid var(--color-focus-ring); }
-:deep(.data-table) { min-width: 980px; }
-:deep(.data-table th) { height: 40px; padding: 0 12px; font-size: var(--font-size-xs); }
-:deep(.data-table td) { height: 62px; padding: 8px 12px; }
+.view-switch {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-md);
+  background: var(--color-sunken);
+}
+
+.view-btn {
+  display: inline-grid;
+  width: 28px;
+  height: 26px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.view-btn.active {
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-sm);
+}
+
+.group-skel {
+  display: block;
+  height: 120px;
+}
+
+.node-group-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.node-group-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease;
+}
+
+.node-group-head:hover {
+  background: var(--color-surface-muted);
+}
+
+.node-group-head.collapsed {
+  border-bottom: 0;
+}
+
+.collapse-chevron {
+  color: var(--color-text-secondary);
+  transition: transform 0.15s ease;
+}
+
+.collapse-chevron.collapsed {
+  transform: rotate(-90deg);
+}
+
+.group-server-name {
+  font-size: 13.5px;
+  font-weight: 630;
+  color: var(--color-text);
+}
+
+.group-server-name:hover {
+  color: var(--color-accent);
+}
+
+.group-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+}
+
+.node-name-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chain-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--color-badge-purple);
+}
+
+.sni-tags-cell {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.sni-text {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.flat-server-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 540;
+}
+
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+.icon-btn {
+  display: inline-grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  background: var(--color-sunken);
+  color: var(--color-text);
+}
+
+.icon-btn.danger:hover {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+@media (max-width: 700px) {
+  .group-right {
+    width: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+}
 </style>

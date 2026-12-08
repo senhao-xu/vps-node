@@ -833,13 +833,11 @@ async function submit() {
     />
     <div class="form">
       <section class="form-section">
-        <div class="section-heading">
-          <span class="section-index">1</span>
-          <div>
+        <div class="step-head">
+          <div class="step-title">
             <strong>基础信息</strong>
-            <span>定义节点名称、监听端口、流量倍率和标签</span>
+            <span>节点名称、地址、端口与协议</span>
           </div>
-          <small>基本设置</small>
         </div>
         <div
           v-if="!isEdit && props.serverId === undefined"
@@ -854,20 +852,6 @@ async function submit() {
               label="所属服务器"
             />
           </div>
-        </div>
-        <div class="field">
-          <label for="node-address">地址</label>
-          <input
-            id="node-address"
-            v-model="address"
-            type="text"
-            placeholder="例如 hk01.example.com 或 1.2.3.4"
-          >
-          <p class="field-hint">
-            用户连接使用的域名或 IP，订阅链接按该地址生成。
-          </p>
-        </div>
-        <div class="form-row">
           <div class="field">
             <label for="node-name">名称</label>
             <input
@@ -877,17 +861,56 @@ async function submit() {
               placeholder="例如 HK-SS"
             >
           </div>
+        </div>
+        <div
+          v-else
+          class="field"
+        >
+          <label for="node-name">名称</label>
+          <input
+            id="node-name"
+            v-model="name"
+            type="text"
+            placeholder="例如 HK-SS"
+          >
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label for="node-address">地址</label>
+            <input
+              id="node-address"
+              v-model="address"
+              class="mono"
+              type="text"
+              placeholder="例如 hk01.example.com 或 1.2.3.4"
+            >
+          </div>
           <div class="field port-field">
             <label for="node-port">端口</label>
             <input
               id="node-port"
               v-model.number="port"
+              class="num"
               type="number"
               min="1"
               max="65535"
             >
           </div>
+          <div class="field rate-field">
+            <label for="node-rate">流量倍率</label>
+            <input
+              id="node-rate"
+              v-model.number="rate"
+              class="num"
+              type="number"
+              min="0.01"
+              step="0.1"
+            >
+          </div>
         </div>
+        <p class="field-hint">
+          用户连接使用的域名或 IP，订阅链接按该地址生成。
+        </p>
         <div class="form-row">
           <div class="field protocol-field">
             <label id="node-protocol-label">协议</label>
@@ -904,16 +927,6 @@ async function submit() {
             >
               切换协议后请重新配置协议参数；保存时会清除旧协议的参数和密钥。
             </p>
-          </div>
-          <div class="field rate-field">
-            <label for="node-rate">流量倍率</label>
-            <input
-              id="node-rate"
-              v-model.number="rate"
-              type="number"
-              min="0.01"
-              step="0.1"
-            >
           </div>
           <div
             v-if="isEdit"
@@ -1078,13 +1091,15 @@ async function submit() {
       </section>
 
       <section class="form-section">
-        <div class="section-heading">
-          <span class="section-index">2</span>
-          <div>
+        <div class="step-head">
+          <div class="step-title">
             <strong>协议配置</strong>
-            <span>{{ protocolLabel(protocol) }} 入站使用的参数</span>
+            <span>{{ protocolLabel(protocol) }} 入站参数</span>
           </div>
-          <span class="protocol-badge">{{ protocolLabel(protocol) }}</span>
+          <span
+            class="proto-badge"
+            :class="`p-${protocol}`"
+          >{{ protocolLabel(protocol) }}</span>
         </div>
 
         <div
@@ -1508,7 +1523,7 @@ async function submit() {
           v-if="submitting"
           size="sm"
         />
-        {{ submitting ? '保存中…' : '保存' }}
+        {{ submitting ? '保存中…' : isEdit ? '保存' : '创建节点' }}
       </button>
     </template>
   </ModalDialog>
@@ -1518,23 +1533,25 @@ async function submit() {
 .form {
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 18px;
 }
 
 .advanced-toggle {
   display: flex;
   width: 100%;
-  min-height: 42px;
+  min-height: 38px;
   align-items: center;
   gap: var(--spacing-sm);
-  padding: 0 14px;
+  padding: 0 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-muted);
   color: var(--color-text);
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 580;
   text-align: left;
   cursor: pointer;
+  transition: border-color 0.14s ease;
 }
 
 .advanced-toggle:hover {
@@ -1544,12 +1561,13 @@ async function submit() {
 .advanced-summary {
   margin-left: auto;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  font-size: 12px;
   font-weight: 400;
 }
 
 .advanced-chevron {
   flex: none;
+  color: var(--color-text-secondary);
   transition: transform 0.15s ease;
 }
 
@@ -1560,8 +1578,8 @@ async function submit() {
 .advanced-fields {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
-  padding: var(--spacing-md);
+  gap: 12px;
+  padding: 14px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-muted);
@@ -1570,70 +1588,47 @@ async function submit() {
 .form-section {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
+  gap: 12px;
   min-width: 0;
 }
 
-.section-heading {
+.step-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-sm);
-  padding-bottom: var(--spacing-sm);
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--color-border);
 }
 
-.section-heading > div {
+.step-title {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
-.section-index {
-  display: inline-flex;
-  width: 24px;
-  height: 24px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: var(--color-primary);
-  color: var(--color-on-primary) !important;
-  font-size: var(--font-size-sm) !important;
-  font-weight: 700;
+.step-title strong {
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--color-text);
 }
 
-.section-heading small {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-}
-
-.section-heading span,
+.step-title span,
 .protocol-note,
 .reality-actions p,
 .public-key > span {
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  font-size: 12px;
 }
 
 .section-label {
-  font-size: var(--font-size-sm);
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--color-text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.04em;
-}
-
-.protocol-badge {
-  flex: none;
-  padding: 3px 10px;
-  border: 1px solid var(--color-badge-purple-border);
-  border-radius: var(--radius-full);
-  background: var(--color-badge-purple-soft);
-  color: var(--color-badge-purple) !important;
-  font-size: var(--font-size-sm);
-  white-space: nowrap;
 }
 
 .protocol-note,
@@ -1646,10 +1641,10 @@ async function submit() {
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-md);
-  padding: 14px;
-  border: 1px solid var(--color-primary-border);
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-primary-soft);
+  background: var(--color-surface);
 }
 
 .reality-actions > div {
@@ -1676,22 +1671,29 @@ async function submit() {
 .settings-box {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
+  gap: 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  padding: 20px;
-  background: linear-gradient(180deg, var(--color-surface-muted), var(--color-surface));
+  padding: 14px 16px;
+  background: var(--color-surface-muted);
 }
 
-.port-field,
-.status-field,
+.port-field {
+  flex: 0 1 110px !important;
+}
+
 .rate-field {
-  flex: 0 1 140px !important;
+  flex: 0 1 96px !important;
+}
+
+.status-field {
+  flex: 0 1 150px !important;
 }
 
 .status-toggle {
   padding: 0 var(--spacing-sm);
   min-height: var(--control-height);
+  border-top: 0;
   border-radius: var(--radius-sm);
 }
 
@@ -1708,7 +1710,7 @@ async function submit() {
 .field-hint {
   margin: 0;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  font-size: 11.5px;
   line-height: 1.5;
 }
 
@@ -1733,7 +1735,7 @@ async function submit() {
 
 .tip {
   margin: 0;
-  font-size: var(--font-size-sm);
+  font-size: 11.5px;
 }
 
 .detail-loading {
@@ -1759,25 +1761,12 @@ async function submit() {
     max-width: none;
   }
 
-  .protocol-badge {
-    align-self: flex-start;
-  }
-
   .settings-box {
-    padding: var(--spacing-md);
+    padding: 12px;
   }
 
   .advanced-summary {
     display: none;
-  }
-
-  .section-heading {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-
-  .section-heading > div {
-    min-width: calc(100% - 40px);
   }
 }
 </style>

@@ -19,7 +19,6 @@ defineSlots<{
   'title-extra'?: () => unknown
   actions?: () => unknown
 }>()
-
 </script>
 
 <template>
@@ -31,7 +30,7 @@ defineSlots<{
         :to="backTo"
       >
         <ArrowLeft
-          :size="15"
+          :size="14"
           aria-hidden="true"
         />
         <span>{{ backTitle || '返回' }}</span>
@@ -66,11 +65,11 @@ defineSlots<{
 <style scoped>
 .page-header {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: var(--spacing-md);
+  gap: 16px;
   margin-bottom: 20px;
-  padding-bottom: 2px;
+  flex-wrap: wrap;
 }
 
 .heading {
@@ -79,36 +78,22 @@ defineSlots<{
 
 .back-command {
   display: inline-flex;
-  max-width: 100%;
-  min-height: 32px;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 10px;
-  padding: 4px 12px;
+  gap: 5px;
+  margin-bottom: 8px;
+  padding: 3px 9px;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-full);
   background: var(--color-surface);
-  box-shadow: var(--shadow-sm);
-  color: var(--color-text);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  line-height: 1.35;
-  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
-}
-
-.back-command svg {
-  flex: none;
-}
-
-.back-command span {
-  min-width: 0;
-  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 550;
+  transition: border-color 0.14s ease, color 0.14s ease;
 }
 
 .back-command:hover {
-  border-color: var(--color-primary-border);
-  background: var(--color-primary-soft);
-  color: var(--color-primary);
+  border-color: var(--color-text-faint);
+  color: var(--color-text);
 }
 
 .title-row {
@@ -116,15 +101,15 @@ defineSlots<{
   min-width: 0;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
 }
 
 .title {
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-  font-size: clamp(23px, 2.3vw, 28px);
-  font-weight: 760;
+  font-size: 22px;
+  font-weight: 660;
   letter-spacing: -0.02em;
   line-height: 1.25;
 }
@@ -137,10 +122,10 @@ defineSlots<{
 
 .subtitle {
   max-width: 100%;
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   overflow-wrap: anywhere;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+  font-size: 13.5px;
 }
 
 .header-actions {
@@ -149,7 +134,7 @@ defineSlots<{
   flex: none;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: var(--spacing-sm);
+  gap: 8px;
 }
 
 @media (max-width: 560px) {
@@ -159,7 +144,6 @@ defineSlots<{
   }
 
   .header-actions {
-    align-self: flex-start;
     justify-content: flex-start;
   }
 }

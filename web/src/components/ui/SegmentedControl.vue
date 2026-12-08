@@ -38,24 +38,23 @@ function select(value: T) {
 .segmented {
   display: inline-flex;
   gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--color-border);
+  padding: 2px;
   border-radius: var(--radius-md);
-  background: var(--color-muted-soft);
+  background: var(--color-sunken);
 }
 
 .segment {
-  min-height: 32px;
-  padding: 3px 12px;
+  min-height: 26px;
+  padding: 3px 10px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 560;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .segment:hover {
@@ -64,7 +63,7 @@ function select(value: T) {
 
 .segment.active {
   background: var(--color-surface);
-  color: var(--color-primary);
+  color: var(--color-text);
   box-shadow: var(--shadow-sm);
 }
 </style>

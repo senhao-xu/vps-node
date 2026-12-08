@@ -39,19 +39,19 @@ function toggle() {
 <style scoped>
 .toggle {
   position: relative;
-  width: 36px;
-  height: 20px;
+  width: 32px;
+  height: 18px;
   flex: none;
   padding: 2px;
   border: none;
   border-radius: var(--radius-full);
   background: var(--color-border-strong);
   cursor: pointer;
-  transition: background 0.15s ease;
+  transition: background-color 0.15s ease;
 }
 
 .toggle.on {
-  background: var(--color-primary);
+  background: var(--color-success);
 }
 
 .toggle:disabled {
@@ -61,8 +61,8 @@ function toggle() {
 
 .thumb {
   display: block;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: var(--radius-full);
   background: var(--color-toggle-knob);
   box-shadow: var(--shadow-sm);
@@ -70,7 +70,6 @@ function toggle() {
 }
 
 .toggle.on .thumb {
-  transform: translateX(16px);
-  background: var(--color-on-primary);
+  transform: translateX(14px);
 }
 </style>

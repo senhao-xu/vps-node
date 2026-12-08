@@ -1,30 +1,25 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  Activity,
-  ArrowDownUp,
-  CalendarClock,
-  CircleGauge,
-  Gauge,
-  KeyRound,
-  MonitorSmartphone,
-  ShieldCheck,
-  UserRound,
-  Waypoints,
-} from 'lucide-vue-next'
-import { getUser, getUserNodes } from '@/api/users'
+import { Power, Trash2 } from 'lucide-vue-next'
+import { deleteUser, getUser, getUserNodes, updateUser } from '@/api/users'
 import { listNodes } from '@/api/nodes'
 import { getUserCustomNodes, listCustomNodes } from '@/api/customNodes'
 import { listServers } from '@/api/servers'
 import { errorMessage } from '@/api/http'
-import type { CustomNode, CustomNodeEntrySelection, NodeBrief, Server, UserDetail } from '@/api/types'
+import type {
+  CustomNode,
+  CustomNodeEntrySelection,
+  NodeBrief,
+  Server,
+  UserDetail,
+  UserStatus,
+} from '@/api/types'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import CopyText from '@/components/CopyText.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
-import ProgressBar from '@/components/ProgressBar.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
-import DetailNav, { type DetailNavItem } from '@/components/ui/DetailNav.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
-import MetricStrip, { type MetricStripItem } from '@/components/ui/MetricStrip.vue'
 import ResourceHeader from '@/components/ui/ResourceHeader.vue'
 import UserDetailBasic from '@/components/user/UserDetailBasic.vue'
 import UserDetailExpiry from '@/components/user/UserDetailExpiry.vue'
@@ -34,11 +29,14 @@ import UserDevices from '@/components/user/UserDevices.vue'
 import UserNodeAuth from '@/components/user/UserNodeAuth.vue'
 import UserTrafficStats from '@/components/user/UserTrafficStats.vue'
 import UserVisits from '@/components/user/UserVisits.vue'
-import { formatBytes, formatDateTime, formatRemaining } from '@/utils/format'
+import { useToastStore } from '@/stores/toast'
+import { avatarColor, nameInitials } from '@/utils/avatar'
+import { formatDate } from '@/utils/format'
 import { displayUserStatus } from '@/utils/labels'
 
 const route = useRoute()
 const router = useRouter()
+const toast = useToastStore()
 
 const user = ref<UserDetail | null>(null)
 const nodes = ref<NodeBrief[]>([])
@@ -50,53 +48,9 @@ const customNodeEntries = ref<CustomNodeEntrySelection[]>([])
 const loading = ref(false)
 const error = ref('')
 
-const detailNavItems: DetailNavItem[] = [
-  { id: 'account', label: '账户配置', hint: '身份、流量与有效期', icon: UserRound },
-  { id: 'access', label: '访问策略', hint: '设备与节点授权', icon: ShieldCheck },
-  { id: 'usage', label: '用量趋势', hint: '历史流量变化', icon: CircleGauge },
-  { id: 'activity', label: '访问活动', hint: '最近站点记录', icon: Activity },
-]
-
-const userMetrics = computed<MetricStripItem[]>(() => {
-  const current = user.value
-  if (!current) return []
-  return [
-    {
-      key: 'traffic',
-      label: '已用流量',
-      value: formatBytes(current.used_bytes),
-      hint: current.transfer_enable > 0 ? '额度 ' + formatBytes(current.transfer_enable) : '不限额',
-      icon: ArrowDownUp,
-      tone: current.used_percent >= 90 ? 'danger' : current.used_percent >= 70 ? 'warning' : 'default',
-      bar: current.transfer_enable > 0
-        ? {
-            percent: current.used_percent,
-            tone: current.used_percent >= 90 ? 'danger' : current.used_percent >= 70 ? 'warning' : 'primary',
-          }
-        : undefined,
-    },
-    {
-      key: 'remaining',
-      label: '剩余流量',
-      value: current.transfer_enable > 0 ? formatBytes(current.remaining_bytes) : '不限',
-      icon: Gauge,
-    },
-    {
-      key: 'devices',
-      label: '在线设备',
-      value: current.online_count,
-      hint: current.device_limit > 0 ? '上限 ' + current.device_limit : '不限设备',
-      icon: MonitorSmartphone,
-    },
-    {
-      key: 'nodes',
-      label: '授权节点',
-      value: authorizedNodeIds.value.length,
-      hint: `覆盖 ${authorizedServerCount.value} 台服务器`,
-      icon: Waypoints,
-    },
-  ]
-})
+const statusUpdating = ref(false)
+const showDeleteConfirm = ref(false)
+const deleting = ref(false)
 
 const userId = computed(() => {
   const raw = route.params.id
@@ -105,15 +59,6 @@ const userId = computed(() => {
 })
 
 const accountStatus = computed(() => (user.value ? displayUserStatus(user.value) : null))
-const expiryLabel = computed(() => formatRemaining(user.value?.expires_at))
-const usagePercent = computed(() => {
-  const value = user.value?.used_percent ?? 0
-  return Math.min(100, Math.max(0, value))
-})
-const authorizedServerCount = computed(() => {
-  const ids = new Set(authorizedNodeIds.value)
-  return new Set(nodes.value.filter((node) => ids.has(node.id)).map((node) => node.server_id)).size
-})
 
 async function loadCore() {
   const id = userId.value
@@ -162,7 +107,40 @@ function onNodesSaved(
   authorizedNodeIds.value = nodeIds
   authorizedCustomNodeIds.value = customNodeIds
   customNodeEntries.value = customNodeEntriesValue
+  toast.show('节点授权已保存', 'success')
   void loadCore()
+}
+
+async function toggleUserStatus() {
+  const current = user.value
+  if (!current) return
+  const next: UserStatus = current.status === 'disabled' ? 'active' : 'disabled'
+  statusUpdating.value = true
+  error.value = ''
+  try {
+    user.value = await updateUser(current.id, { status: next })
+    toast.show(next === 'active' ? '用户已启用' : '用户已禁用')
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    statusUpdating.value = false
+  }
+}
+
+async function confirmDeleteUser() {
+  const current = user.value
+  if (!current) return
+  deleting.value = true
+  error.value = ''
+  try {
+    await deleteUser(current.id)
+    toast.show('用户已删除')
+    await router.replace('/users')
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    deleting.value = false
+  }
 }
 
 watch(userId, () => {
@@ -175,14 +153,13 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="page detail-page">
+  <section class="page">
     <ResourceHeader
       :title="user ? user.username : '用户详情'"
-      eyebrow="用户档案"
-      :subtitle="user ? `UUID ${user.uuid}` : '正在读取账户资料'"
       back-to="/users"
       back-label="返回用户列表"
-      :icon="UserRound"
+      :monogram="user ? nameInitials(user.username) : 'US'"
+      :avatar-bg="user ? avatarColor(user.id) : undefined"
     >
       <template #status>
         <StatusBadge
@@ -191,18 +168,41 @@ onMounted(() => {
         />
       </template>
       <template #meta>
-        <span class="resource-meta-item">
-          <KeyRound :size="15" />
-          用户 ID <strong>#{{ user?.id ?? '—' }}</strong>
-        </span>
-        <span class="resource-meta-item">
-          <CalendarClock :size="15" />
-          创建于 <strong>{{ formatDateTime(user?.created_at) }}</strong>
-        </span>
-        <span class="resource-meta-item">
-          <Activity :size="15" />
-          最后在线 <strong>{{ formatDateTime(user?.last_online_at) }}</strong>
-        </span>
+        <span
+          v-if="user"
+          class="resource-meta-item mono"
+        >ID {{ user.id }}</span>
+        <CopyText
+          v-if="user"
+          :text="user.uuid"
+        />
+        <span
+          v-if="user"
+          class="resource-meta-item"
+        >创建于 {{ formatDate(user.created_at) }}</span>
+      </template>
+      <template #actions>
+        <template v-if="user">
+          <button
+            type="button"
+            class="btn secondary"
+            :class="{ danger: user.status !== 'disabled' }"
+            :disabled="statusUpdating"
+            @click="toggleUserStatus"
+          >
+            <Power :size="14" />
+            {{ user.status === 'disabled' ? '启用' : '禁用' }}
+          </button>
+          <button
+            type="button"
+            class="btn ghost danger"
+            title="删除用户"
+            aria-label="删除用户"
+            @click="showDeleteConfirm = true"
+          >
+            <Trash2 :size="15" />
+          </button>
+        </template>
       </template>
     </ResourceHeader>
 
@@ -217,219 +217,95 @@ onMounted(() => {
     >
       <LoadingSpinner size="lg" />
     </div>
-    <template v-else-if="user">
-      <MetricStrip
-        :items="userMetrics"
-        aria-label="用户账户指标"
-      />
-      <DetailNav
-        :items="detailNavItems"
-        aria-label="用户详情分区"
-      />
 
-      <div class="detail-workspace">
-        <main class="detail-main">
-          <section
-            id="account"
-            class="detail-section"
-          >
-            <div class="section-heading">
-              <div class="section-heading-copy">
-                <h2>账户配置</h2>
-                <p>管理身份凭证、订阅入口、流量配额与账户有效期。</p>
-              </div>
-            </div>
-            <UserDetailBasic
-              :user="user"
-              @updated="onUserUpdated"
-            />
-            <div class="detail-pair-grid section-stack">
-              <div class="card compact">
-                <UserDetailTraffic
-                  :user="user"
-                  @updated="onUserUpdated"
-                />
-              </div>
-              <div class="card compact">
-                <UserDetailExpiry
-                  :user="user"
-                  @updated="onUserUpdated"
-                />
-              </div>
-            </div>
-          </section>
-
-          <section
-            id="access"
-            class="detail-section"
-          >
-            <div class="section-heading">
-              <div class="section-heading-copy">
-                <h2>访问策略</h2>
-                <p>限制并发设备和带宽，控制该用户可以连接的节点范围。</p>
-              </div>
-            </div>
-            <div class="card compact">
-              <UserDetailLimits
-                :user="user"
-                @updated="onUserUpdated"
-              />
-            </div>
-            <div class="card compact section-stack">
-              <UserDevices
-                :user-id="user.id"
-                :nodes="nodes"
-                :servers="servers"
-              />
-            </div>
-            <UserNodeAuth
-              class="section-stack"
-              :user-id="user.id"
-              :nodes="nodes"
-              :servers="servers"
-              :node-ids="authorizedNodeIds"
-              :custom-nodes="customNodes"
-              :custom-node-ids="authorizedCustomNodeIds"
-              :custom-node-entries="customNodeEntries"
-              @saved="onNodesSaved"
-            />
-          </section>
-
-          <section
-            id="usage"
-            class="detail-section"
-          >
-            <UserTrafficStats :user-id="user.id" />
-          </section>
-
-          <section
-            id="activity"
-            class="detail-section"
-          >
-            <UserVisits :user-id="user.id" />
-          </section>
-        </main>
-
-        <aside
-          class="detail-aside"
-          aria-label="用户摘要"
-        >
-          <div class="detail-aside-inner">
-            <section class="summary-panel">
-              <div class="summary-panel-head">
-                <h2>账户摘要</h2>
-                <CircleGauge :size="17" />
-              </div>
-              <dl class="summary-list">
-                <div class="summary-row">
-                  <dt>当前状态</dt>
-                  <dd>
-                    <StatusBadge
-                      v-if="accountStatus"
-                      v-bind="accountStatus"
-                    />
-                  </dd>
-                </div>
-                <div class="summary-row">
-                  <dt>账户有效期</dt>
-                  <dd>{{ expiryLabel }}</dd>
-                </div>
-                <div class="summary-row">
-                  <dt>速度限制</dt>
-                  <dd>{{ user.speed_limit > 0 ? `${user.speed_limit} Mbps` : '不限速' }}</dd>
-                </div>
-                <div class="summary-row">
-                  <dt>设备限制</dt>
-                  <dd>{{ user.device_limit > 0 ? `${user.online_count} / ${user.device_limit}` : `${user.online_count} / 不限` }}</dd>
-                </div>
-              </dl>
-              <div class="summary-panel-footer quota-summary">
-                <div class="quota-summary-line">
-                  <span>流量额度</span>
-                  <strong>{{ user.transfer_enable > 0 ? `${usagePercent.toFixed(1)}%` : '不限额' }}</strong>
-                </div>
-                <ProgressBar
-                  :percent="usagePercent"
-                  compact
-                />
-              </div>
-            </section>
-
-            <section class="summary-panel">
-              <div class="summary-panel-head">
-                <h2>资源关系</h2>
-                <Waypoints :size="17" />
-              </div>
-              <dl class="summary-list">
-                <div class="summary-row">
-                  <dt>授权节点</dt>
-                  <dd>{{ authorizedNodeIds.length }} 个</dd>
-                </div>
-                <div class="summary-row">
-                  <dt>覆盖服务器</dt>
-                  <dd>{{ authorizedServerCount }} 台</dd>
-                </div>
-                <div class="summary-row">
-                  <dt>可选节点</dt>
-                  <dd>{{ nodes.length }} 个</dd>
-                </div>
-              </dl>
-              <div class="summary-panel-footer">
-                <div class="summary-callout">
-                  <ShieldCheck :size="16" />
-                  <span v-if="authorizedNodeIds.length > 0">
-                    授权变更保存后立即生效，并在 Agent 下次同步时应用。
-                  </span>
-                  <span v-else>
-                    当前没有授权节点，该用户无法建立代理连接。
-                  </span>
-                </div>
-              </div>
-            </section>
-          </div>
-        </aside>
+    <div
+      v-else-if="user"
+      class="user-grid"
+    >
+      <!-- Left column: Quota Ring, Expiry Timeline, Limits -->
+      <div class="user-col">
+        <UserDetailTraffic
+          :user="user"
+          @updated="onUserUpdated"
+        />
+        <UserDetailExpiry
+          :user="user"
+          @updated="onUserUpdated"
+        />
+        <UserDetailLimits
+          :user="user"
+          @updated="onUserUpdated"
+        />
       </div>
-    </template>
+
+      <!-- Right column: Subscription & Account, Node Auth, Online Devices, Traffic Area Chart, Recent Visits -->
+      <div class="user-col">
+        <UserDetailBasic
+          :user="user"
+          @updated="onUserUpdated"
+        />
+        <UserNodeAuth
+          :user-id="user.id"
+          :nodes="nodes"
+          :servers="servers"
+          :node-ids="authorizedNodeIds"
+          :custom-nodes="customNodes"
+          :custom-node-ids="authorizedCustomNodeIds"
+          :custom-node-entries="customNodeEntries"
+          @saved="onNodesSaved"
+        />
+        <UserDevices
+          :user-id="user.id"
+          :nodes="nodes"
+          :servers="servers"
+        />
+        <UserTrafficStats :user-id="user.id" />
+        <UserVisits :user-id="user.id" />
+      </div>
+    </div>
+
+    <ConfirmDialog
+      :open="showDeleteConfirm"
+      title="删除用户"
+      :message="`确定删除用户「${user?.username ?? ''}」(#${user?.id ?? ''}) 吗？\n将同时移除其节点授权和当前连接，Agent 下次同步后删除本地配置。`"
+      danger
+      confirm-text="删除"
+      :loading="deleting"
+      @cancel="showDeleteConfirm = false"
+      @confirm="confirmDeleteUser"
+    />
   </section>
 </template>
 
 <style scoped>
-.detail-page {
-  max-width: 1480px;
-}
-
 .loading-block {
   display: flex;
   justify-content: center;
-  padding: 72px 0;
+  padding: 64px 0;
 }
 
-.detail-main :deep(.card) {
+.user-grid {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) minmax(0, 1.65fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.user-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.user-col > :deep(.card + .card),
+.user-col > .card + .card {
   margin-top: 0;
 }
 
-.section-stack {
-  margin-top: 16px;
+@media (max-width: 1024px) {
+  .user-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
-
-
-.quota-summary {
-  display: grid;
-  gap: 8px;
-}
-
-.quota-summary-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-sm);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-}
-
-.quota-summary-line strong {
-  color: var(--color-text);
-  font-weight: 700;
-}
-
 </style>

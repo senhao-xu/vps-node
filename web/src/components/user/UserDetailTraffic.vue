@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { Pencil, RotateCcw } from 'lucide-vue-next'
 import { resetUserTraffic, updateUser } from '@/api/users'
 import { errorMessage } from '@/api/http'
 import type { UserDetail } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
-import ProgressBar from '@/components/ProgressBar.vue'
+import { useToastStore } from '@/stores/toast'
 import type { QuotaUnit } from '@/utils/format'
 import { formatBytes, quotaFromInput, splitQuota } from '@/utils/format'
 
@@ -17,6 +18,7 @@ const emit = defineEmits<{
   (e: 'updated', user: UserDetail): void
 }>()
 
+const toast = useToastStore()
 const unlimited = computed(() => props.user.transfer_enable <= 0)
 
 const editing = ref(false)
@@ -27,6 +29,21 @@ const saving = ref(false)
 const error = ref('')
 const showResetConfirm = ref(false)
 const resetting = ref(false)
+
+const RADIUS = 50
+const CIRCUMFERENCE = 2 * Math.PI * RADIUS
+
+const usedRatio = computed(() => {
+  if (unlimited.value) return 0
+  return Math.min(1, Math.max(0, props.user.used_percent / 100))
+})
+
+const ringStroke = computed(() => {
+  if (unlimited.value) return 'var(--color-border-strong)'
+  if (props.user.used_percent >= 90) return 'var(--color-danger)'
+  if (props.user.used_percent >= 75) return 'var(--color-warning)'
+  return 'var(--color-primary)'
+})
 
 watch(
   () => props.user.id,
@@ -41,9 +58,15 @@ watch(editing, (editingNow) => {
   error.value = ''
   const split = splitQuota(props.user.transfer_enable)
   editUnlimited.value = unlimited.value
-  editValue.value = unlimited.value ? null : split.value
-  editUnit.value = split.unit
+  editValue.value = unlimited.value ? 200 : split.value
+  editUnit.value = unlimited.value ? 'GB' : split.unit
 })
+
+function applyPreset(val: number, unit: QuotaUnit) {
+  editUnlimited.value = false
+  editValue.value = val
+  editUnit.value = unit
+}
 
 async function saveQuota() {
   let transferEnable = 0
@@ -60,6 +83,7 @@ async function saveQuota() {
   try {
     const updated = await updateUser(props.user.id, { transfer_enable: transferEnable })
     editing.value = false
+    toast.show('流量额度已更新', 'success')
     emit('updated', updated)
   } catch (err) {
     error.value = errorMessage(err)
@@ -74,6 +98,7 @@ async function resetTraffic() {
   try {
     const updated = await resetUserTraffic(props.user.id)
     showResetConfirm.value = false
+    toast.show('已用流量已清零', 'success')
     emit('updated', updated)
   } catch (err) {
     error.value = errorMessage(err)
@@ -84,28 +109,31 @@ async function resetTraffic() {
 </script>
 
 <template>
-  <div>
+  <div class="card">
     <div class="card-head">
       <h2 class="card-title">
-        流量
+        流量额度
       </h2>
       <div class="card-head-actions">
         <button
           type="button"
-          class="btn secondary small"
-          @click="editing = !editing"
+          class="btn ghost small"
+          @click="showResetConfirm = true"
         >
-          {{ editing ? '取消编辑' : '修改额度' }}
+          <RotateCcw :size="13" />
+          重置
         </button>
         <button
           type="button"
-          class="btn danger secondary small"
-          @click="showResetConfirm = true"
+          class="btn ghost small"
+          @click="editing = !editing"
         >
-          重置流量
+          <Pencil :size="13" />
+          {{ editing ? '取消' : '编辑' }}
         </button>
       </div>
     </div>
+
     <ErrorBanner
       :message="error"
       @dismiss="error = ''"
@@ -113,31 +141,60 @@ async function resetTraffic() {
 
     <div
       v-if="!editing"
-      class="traffic-view"
+      class="ring-wrap"
     >
-      <div class="traffic-summary">
-        <span class="traffic-caption">累计已用</span>
-        <div class="traffic-total">
-          <strong class="traffic-used">{{ formatBytes(props.user.used_bytes) }}</strong>
-          <span class="traffic-quota">{{ unlimited ? '不限流量额度' : `总额度 ${formatBytes(props.user.transfer_enable)}` }}</span>
+      <div class="ring">
+        <svg
+          width="118"
+          height="118"
+          viewBox="0 0 118 118"
+          aria-hidden="true"
+        >
+          <circle
+            cx="59"
+            cy="59"
+            :r="RADIUS"
+            fill="none"
+            stroke="var(--color-sunken)"
+            stroke-width="10"
+          />
+          <circle
+            cx="59"
+            cy="59"
+            :r="RADIUS"
+            fill="none"
+            :stroke="ringStroke"
+            stroke-width="10"
+            stroke-linecap="round"
+            :stroke-dasharray="`${CIRCUMFERENCE * usedRatio} ${CIRCUMFERENCE}`"
+          />
+        </svg>
+        <div class="ring-center">
+          <strong class="num">{{ unlimited ? '∞' : `${Math.round(props.user.used_percent)}%` }}</strong>
+          <span>{{ unlimited ? '不限额' : '已使用' }}</span>
         </div>
       </div>
-      <ProgressBar
-        v-if="!unlimited"
-        :percent="props.user.used_percent"
-      />
-      <div class="traffic-breakdown">
-        <div class="traffic-stat">
-          <span>上传</span>
-          <strong>{{ formatBytes(props.user.u) }}</strong>
+
+      <div class="stat-list">
+        <div class="stat-row">
+          <span>总额度</span>
+          <strong class="num">{{ unlimited ? '不限' : formatBytes(props.user.transfer_enable) }}</strong>
         </div>
-        <div class="traffic-stat">
-          <span>下载</span>
-          <strong>{{ formatBytes(props.user.d) }}</strong>
+        <div class="stat-row">
+          <span>已使用</span>
+          <strong class="num">{{ formatBytes(props.user.used_bytes) }}</strong>
         </div>
-        <div class="traffic-stat">
+        <div class="stat-row">
           <span>剩余</span>
-          <strong>{{ unlimited ? '不限' : formatBytes(props.user.remaining_bytes) }}</strong>
+          <strong class="num">{{ unlimited ? '不限' : formatBytes(props.user.remaining_bytes) }}</strong>
+        </div>
+        <div class="stat-row">
+          <span>↑ 上传</span>
+          <strong class="num">{{ formatBytes(props.user.u) }}</strong>
+        </div>
+        <div class="stat-row">
+          <span>↓ 下载</span>
+          <strong class="num">{{ formatBytes(props.user.d) }}</strong>
         </div>
       </div>
     </div>
@@ -153,10 +210,14 @@ async function resetTraffic() {
         >
         不限流量
       </label>
-      <template v-if="!editUnlimited">
+
+      <div
+        v-if="!editUnlimited"
+        class="quota-inputs"
+      >
         <input
           v-model.number="editValue"
-          class="quota-input"
+          class="quota-input num"
           type="number"
           min="0"
           step="any"
@@ -172,21 +233,54 @@ async function resetTraffic() {
             TB
           </option>
         </select>
-      </template>
-      <button
-        type="button"
-        class="btn small"
-        :disabled="saving"
-        @click="saveQuota"
-      >
-        {{ saving ? '保存中…' : '保存' }}
-      </button>
+        <div class="presets">
+          <button
+            type="button"
+            class="btn secondary small"
+            @click="applyPreset(100, 'GB')"
+          >
+            100 GB
+          </button>
+          <button
+            type="button"
+            class="btn secondary small"
+            @click="applyPreset(200, 'GB')"
+          >
+            200 GB
+          </button>
+          <button
+            type="button"
+            class="btn secondary small"
+            @click="applyPreset(500, 'GB')"
+          >
+            500 GB
+          </button>
+          <button
+            type="button"
+            class="btn secondary small"
+            @click="applyPreset(1, 'TB')"
+          >
+            1 TB
+          </button>
+        </div>
+      </div>
+
+      <div class="editor-acts">
+        <button
+          type="button"
+          class="btn small"
+          :disabled="saving"
+          @click="saveQuota"
+        >
+          {{ saving ? '保存中…' : '保存额度' }}
+        </button>
+      </div>
     </div>
 
     <ConfirmDialog
       :open="showResetConfirm"
       title="重置流量"
-      :message="`确定重置用户 #${props.user.id} 的已用流量吗？\n已用流量将清零，该操作不影响流量额度。`"
+      :message="`确定重置用户「${props.user.username}」的已用流量吗？\n已用流量将清零，不影响流量总额度。`"
       confirm-text="重置"
       :loading="resetting"
       @cancel="showResetConfirm = false"
@@ -196,104 +290,108 @@ async function resetTraffic() {
 </template>
 
 <style scoped>
-.quota-input {
-  width: 140px;
+.ring-wrap {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin-top: 14px;
 }
 
-.traffic-view {
+.ring {
+  position: relative;
+  width: 118px;
+  height: 118px;
+  flex: none;
+}
+
+.ring svg {
+  transform: rotate(-90deg);
+}
+
+.ring-center {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
-  margin-top: var(--spacing-md);
+  align-items: center;
+  justify-content: center;
+  text-align: center;
 }
 
-.traffic-summary {
+.ring-center strong {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.ring-center span {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.stat-list {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-
-.traffic-caption {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-}
-
-.traffic-total {
-  display: flex;
-  align-items: baseline;
-  gap: var(--spacing-sm);
-  flex-wrap: wrap;
-}
-
-.traffic-used {
-  font-size: 24px;
-  font-weight: 760;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
-}
-
-.traffic-quota {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-}
-
-.traffic-breakdown {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
-.traffic-stat {
+.stat-row {
   display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-muted);
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
 }
 
-.traffic-stat span {
+.stat-row span {
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
 }
 
-.traffic-stat strong {
-  overflow: hidden;
-  font-size: var(--font-size-sm);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.stat-row strong {
+  font-weight: 600;
 }
 
 .quota-editor {
   display: flex;
-  align-items: center;
-  gap: var(--spacing-sm);
-  flex-wrap: wrap;
-  margin-top: var(--spacing-md);
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
 }
 
-@media (max-width: 560px) {
-  .card-head-actions {
-    width: 100%;
+.quota-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.quota-input {
+  width: 120px;
+}
+
+.presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.editor-acts {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (max-width: 420px) {
+  .ring-wrap {
+    flex-direction: column;
+    align-items: stretch;
   }
 
-  .card-head-actions .btn {
-    flex: 1;
-  }
-
-  .traffic-breakdown {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .traffic-stat {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
+  .ring {
+    align-self: center;
   }
 }
 </style>

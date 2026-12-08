@@ -9,11 +9,13 @@ import { errorMessage } from '@/api/http'
 import type { NodeBrief, Server, TopHost, User, Visit } from '@/api/types'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
+import ProgressBar from '@/components/ProgressBar.vue'
 import TablePaginator from '@/components/TablePaginator.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
+import { avatarColor, nameInitials } from '@/utils/avatar'
 import { formatDateTime, localInputToIso } from '@/utils/format'
 
 const items = ref<Visit[]>([])
@@ -42,24 +44,18 @@ type TopRange = '7' | '30' | '90'
 
 const topRange = ref<TopRange>('7')
 const topRangeItems: Array<{ value: TopRange; label: string }> = [
-  { value: '7', label: '近 7 天' },
-  { value: '30', label: '近 30 天' },
-  { value: '90', label: '近 90 天' },
+  { value: '7', label: '7天' },
+  { value: '30', label: '30天' },
+  { value: '90', label: '90天' },
 ]
 
 const columns: Column[] = [
-  { key: 'created_at', label: '时间', width: '170px' },
-  { key: 'username', label: '用户' },
-  { key: 'server_name', label: '服务器' },
-  { key: 'node_name', label: '节点' },
+  { key: 'created_at', label: '时间', width: '160px' },
+  { key: 'username', label: '用户', width: '140px' },
   { key: 'target', label: '目标' },
-  { key: 'network', label: '网络', width: '76px' },
-  { key: 'client_ip', label: '来源 IP', width: '150px' },
-]
-
-const topColumns: Column[] = [
-  { key: 'dest_host', label: '站点' },
-  { key: 'hits', label: '访问次数', align: 'right', width: '120px' },
+  { key: 'network', label: '协议', width: '70px' },
+  { key: 'node_name', label: '节点', width: '165px' },
+  { key: 'client_ip', label: '来源 IP', width: '140px' },
 ]
 
 const userOptions = computed(() => [
@@ -79,6 +75,8 @@ const nodeOptions = computed(() => [
     label: `${node.server.name} / ${node.name}`,
   })),
 ])
+
+const topMaxHits = computed(() => Math.max(...topHosts.value.map((h) => h.hits), 1))
 
 const hasFilters = computed(() =>
   Boolean(
@@ -136,7 +134,7 @@ async function loadTop() {
   topLoading.value = true
   topError.value = ''
   try {
-    const result = await getTopHosts({ ...filterParams(), days: Number(topRange.value), limit: 20 })
+    const result = await getTopHosts({ ...filterParams(), days: Number(topRange.value), limit: 15 })
     topHosts.value = result.items
   } catch (err) {
     topError.value = errorMessage(err)
@@ -149,6 +147,11 @@ function applyFilters() {
   page.value = 1
   void load()
   void loadTop()
+}
+
+function pickHost(host: string) {
+  hostFilter.value = hostFilter.value === host ? '' : host
+  applyFilters()
 }
 
 function onPageChange(nextPage: number, nextSize: number) {
@@ -237,277 +240,333 @@ onMounted(() => {
   <section class="page">
     <PageHeader
       title="访问记录"
-      :subtitle="`共 ${total} 条访问记录`"
+      :subtitle="`Agent 上报的连接目标 · 共 ${total.toLocaleString()} 条匹配记录`"
     />
+
     <ErrorBanner
       :message="error"
       @dismiss="error = ''"
     />
 
-    <div class="table-toolbar">
-      <div class="filter-select">
-        <AppSelect
-          :model-value="userFilter"
-          :options="userOptions"
-          label="筛选用户"
-          @update:model-value="onUserFilter"
-        />
-      </div>
-      <div class="filter-select">
-        <AppSelect
-          :model-value="serverFilter"
-          :options="serverOptions"
-          label="筛选服务器"
-          @update:model-value="onServerFilter"
-        />
-      </div>
-      <div class="filter-select">
-        <AppSelect
-          :model-value="nodeFilter"
-          :options="nodeOptions"
-          label="筛选节点"
-          @update:model-value="onNodeFilter"
-        />
-      </div>
-      <SearchInput
-        v-model="hostFilter"
-        placeholder="按目标站点搜索"
-        @search="applyFilters"
-      />
-      <label class="range-field">
-        <span class="range-label">开始时间</span>
-        <input
-          v-model="fromInput"
-          type="datetime-local"
-          @change="applyFilters"
-        >
-      </label>
-      <label class="range-field">
-        <span class="range-label">结束时间</span>
-        <input
-          v-model="toInput"
-          type="datetime-local"
-          @change="applyFilters"
-        >
-      </label>
-      <button
-        v-if="hasFilters"
-        type="button"
-        class="btn ghost small"
-        @click="resetFilters"
+    <div class="visits-layout">
+      <!-- Left sticky Top Hosts card -->
+      <aside
+        class="card top-card"
+        aria-labelledby="top-hosts-title"
       >
-        <X :size="13" />
-        重置
-      </button>
-    </div>
-
-    <div class="visits-workspace">
-      <section
-        class="visits-panel visits-main"
-        aria-labelledby="visit-detail-title"
-      >
-        <div class="visits-panel-head">
-          <div>
-            <h2 id="visit-detail-title">
-              访问明细
-            </h2>
-            <p>按时间倒序展示当前筛选结果</p>
-          </div>
+        <div class="card-head top-head">
+          <h2
+            id="top-hosts-title"
+            class="card-title"
+          >
+            热门站点
+          </h2>
+          <SegmentedControl
+            :items="topRangeItems"
+            :model-value="topRange"
+            aria-label="热门站点时间范围"
+            @update:model-value="onTopRangeChange"
+          />
         </div>
+
+        <ErrorBanner
+          v-if="topError"
+          :message="topError"
+          @dismiss="topError = ''"
+        />
+
+        <div
+          v-if="topLoading && topHosts.length === 0"
+          class="top-loading"
+        >
+          <span
+            v-for="n in 6"
+            :key="n"
+            class="skeleton top-skel"
+          />
+        </div>
+        <div
+          v-else-if="topHosts.length === 0"
+          class="empty-tip"
+        >
+          暂无聚合数据
+        </div>
+        <div
+          v-else
+          class="hbar-list"
+        >
+          <button
+            v-for="host in topHosts"
+            :key="host.dest_host"
+            type="button"
+            class="hbar-row"
+            :class="{ active: hostFilter === host.dest_host }"
+            @click="pickHost(host.dest_host)"
+          >
+            <div class="hbar-top">
+              <span
+                class="mono hbar-host"
+                :title="host.dest_host"
+              >{{ host.dest_host }}</span>
+              <span class="num hbar-hits">{{ host.hits.toLocaleString() }}</span>
+            </div>
+            <ProgressBar
+              :percent="(host.hits / topMaxHits) * 100"
+              tone="accent"
+              compact
+            />
+          </button>
+        </div>
+      </aside>
+
+      <!-- Right main visits table & filters -->
+      <div class="visits-main">
+        <div class="table-toolbar">
+          <SearchInput
+            v-model="hostFilter"
+            placeholder="搜索域名…"
+            @search="applyFilters"
+          />
+          <div class="filter-sel">
+            <AppSelect
+              :model-value="userFilter"
+              :options="userOptions"
+              label="筛选用户"
+              @update:model-value="onUserFilter"
+            />
+          </div>
+          <div class="filter-sel">
+            <AppSelect
+              :model-value="serverFilter"
+              :options="serverOptions"
+              label="筛选服务器"
+              @update:model-value="onServerFilter"
+            />
+          </div>
+          <div class="filter-sel">
+            <AppSelect
+              :model-value="nodeFilter"
+              :options="nodeOptions"
+              label="筛选节点"
+              @update:model-value="onNodeFilter"
+            />
+          </div>
+          <input
+            v-model="fromInput"
+            type="datetime-local"
+            class="dt-inp"
+            aria-label="开始时间"
+            title="开始时间"
+            @change="applyFilters"
+          >
+          <input
+            v-model="toInput"
+            type="datetime-local"
+            class="dt-inp"
+            aria-label="结束时间"
+            title="结束时间"
+            @change="applyFilters"
+          >
+          <button
+            v-if="hasFilters"
+            type="button"
+            class="btn ghost small"
+            @click="resetFilters"
+          >
+            <X :size="13" />
+            重置
+          </button>
+        </div>
+
         <DataTable
           :columns="columns"
           :rows="items"
           :row-key="(row) => row.id"
           :loading="loading"
-          :bordered="false"
           aria-label="访问明细表格"
         >
           <template #cell-created_at="{ row }">
-            {{ formatDateTime(row.created_at) }}
+            <span class="mono text-secondary">{{ formatDateTime(row.created_at) }}</span>
           </template>
           <template #cell-username="{ row }">
-            <RouterLink :to="'/users/' + row.user_id">
-              {{ row.username }}
+            <RouterLink
+              :to="`/users/${row.user_id}`"
+              class="user-cell"
+            >
+              <span
+                class="mono-avatar tiny"
+                :style="{ background: avatarColor(row.user_id) }"
+              >{{ nameInitials(row.username) }}</span>
+              <span>{{ row.username }}</span>
             </RouterLink>
-          </template>
-          <template #cell-server_name="{ row }">
-            <RouterLink :to="'/servers/' + row.server_id">
-              {{ row.server_name }}
-            </RouterLink>
-          </template>
-          <template #cell-node_name="{ row }">
-            {{ row.node_name || '—' }}
           </template>
           <template #cell-target="{ row }">
             <span class="mono">{{ formatTarget(row) }}</span>
           </template>
           <template #cell-network="{ row }">
-            {{ row.network || '—' }}
+            <span
+              class="net-pill"
+              :class="row.network?.toLowerCase()"
+            >{{ row.network || '—' }}</span>
+          </template>
+          <template #cell-node_name="{ row }">
+            <div class="node-col">
+              <span>{{ row.node_name || '—' }}</span>
+              <RouterLink
+                :to="`/servers/${row.server_id}`"
+                class="srv-sub"
+              >
+                {{ row.server_name }}
+              </RouterLink>
+            </div>
           </template>
           <template #cell-client_ip="{ row }">
-            <span
-              v-if="row.client_ip"
-              class="mono"
-            >{{ row.client_ip }}</span>
-            <span
-              v-else
-              class="text-secondary"
-            >—</span>
+            <span class="mono text-secondary">{{ row.client_ip || '—' }}</span>
           </template>
           <template #empty>
             没有符合条件的访问记录
           </template>
         </DataTable>
-        <div class="visits-pagination">
-          <TablePaginator
-            :page="page"
-            :page-size="pageSize"
-            :total="total"
-            @change="onPageChange"
-          />
-        </div>
-      </section>
 
-      <aside
-        class="visits-panel visits-top"
-        aria-labelledby="top-hosts-title"
-      >
-        <div class="visits-panel-head">
-          <div>
-            <h2 id="top-hosts-title">
-              访问最多站点
-            </h2>
-            <p>当前筛选条件下的聚合结果</p>
-          </div>
-          <SegmentedControl
-            :items="topRangeItems"
-            :model-value="topRange"
-            aria-label="Top 站点时间范围"
-            @update:model-value="onTopRangeChange"
-          />
-        </div>
-        <ErrorBanner
-          :message="topError"
-          @dismiss="topError = ''"
+        <TablePaginator
+          :page="page"
+          :page-size="pageSize"
+          :total="total"
+          @change="onPageChange"
         />
-        <DataTable
-          :columns="topColumns"
-          :rows="topHosts"
-          :row-key="(row) => row.dest_host"
-          :loading="topLoading"
-          :skeleton-rows="4"
-          :bordered="false"
-          aria-label="热门站点表格"
-        >
-          <template #cell-dest_host="{ row }">
-            <span class="mono">{{ row.dest_host }}</span>
-          </template>
-          <template #cell-hits="{ row }">
-            {{ row.hits }}
-          </template>
-          <template #empty>
-            暂无聚合数据
-          </template>
-        </DataTable>
-      </aside>
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.filter-select {
-  width: 160px;
+.visits-layout {
+  display: grid;
+  grid-template-columns: 310px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
 }
 
-.range-field {
+.top-card {
+  position: sticky;
+  top: calc(var(--shell-toolbar-offset) + 16px);
+}
+
+.top-head {
+  margin-bottom: 12px;
+}
+
+.top-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.top-skel {
+  height: 28px;
+}
+
+.hbar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hbar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.hbar-row:hover {
+  background: var(--color-surface-muted);
+}
+
+.hbar-row.active {
+  background: var(--color-accent-soft);
+}
+
+.hbar-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.hbar-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text);
+}
+
+.hbar-hits {
+  flex: none;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.visits-main {
+  min-width: 0;
+}
+
+.filter-sel {
+  width: 145px;
+}
+
+.dt-inp {
+  width: 175px;
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.user-cell {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  font-weight: 560;
 }
 
-.range-label {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  white-space: nowrap;
+.mono-avatar.tiny {
+  width: 21px;
+  height: 21px;
+  font-size: 10px;
 }
 
-.visits-workspace {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 330px;
-  align-items: start;
-  gap: 14px;
-  min-width: 0;
-}
-
-.visits-panel {
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-card);
-}
-
-.visits-panel-head {
+.node-col {
   display: flex;
-  min-height: 58px;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-sm);
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--color-border);
+  flex-direction: column;
+  line-height: 1.3;
 }
 
-.visits-panel-head h2 {
-  margin: 0;
-  font-size: var(--font-size-md);
-  font-weight: 750;
-}
-
-.visits-panel-head p {
-  margin: 2px 0 0;
+.srv-sub {
+  font-size: 11px;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
 }
 
-.visits-top :deep(.data-table) {
-  min-width: 0;
-}
-
-.visits-top :deep(.error-banner) {
-  margin: 10px 12px;
-}
-
-.visits-pagination {
-  padding: 0 12px 12px;
-  border-top: 1px solid var(--color-border);
-}
-
-@media (max-width: 1280px) {
-  .visits-workspace {
+@media (max-width: 1180px) {
+  .visits-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .top-card {
+    position: static;
   }
 }
 
 @media (max-width: 700px) {
-  .filter-select,
-  .range-field {
+  .filter-sel,
+  .dt-inp {
     width: 100%;
-  }
-
-  .range-field {
-    align-items: stretch;
-    flex-direction: column;
-    gap: var(--spacing-xs);
-  }
-
-  .range-field input {
-    width: 100%;
-  }
-
-  .visits-panel-head {
-    align-items: flex-start;
-    flex-direction: column;
   }
 }
 </style>

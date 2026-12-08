@@ -1,18 +1,20 @@
 <script setup lang="ts">
-import { ref, useId, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { createServer, updateServer } from '@/api/servers'
 import { errorMessage } from '@/api/http'
-import type { Server, ServerStatus, TrafficAccounting } from '@/api/types'
+import type { BillingCycle, Server, ServerStatus, TrafficAccounting } from '@/api/types'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
+import { formatDate } from '@/utils/format'
 
 const props = withDefaults(defineProps<{
   open: boolean
   server?: Server | null
 }>(), { server: null })
+
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'saved'): void
@@ -20,23 +22,39 @@ const emit = defineEmits<{
 }>()
 
 const fieldPrefix = `server-form-${useId()}`
+const isEdit = computed(() => props.server !== null)
+
 const name = ref('')
-const notes = ref('')
-const status = ref<ServerStatus>('active')
-const publicVisible = ref(true)
-const offlineNotify = ref(false)
+const region = ref('')
 const ip = ref('')
 const ipv6 = ref('')
-const region = ref('')
+const notes = ref('')
+const price = ref<number | null>(null)
+const currency = ref('USD')
+const billingCycle = ref<BillingCycle>('monthly')
+const expiry = ref('')
 const trafficLimit = ref<number | null>(null)
-const accounting = ref<TrafficAccounting>('max')
+const accounting = ref<TrafficAccounting>('sum')
 const resetDay = ref(1)
+const publicVisible = ref(true)
+const offlineNotify = ref(false)
+const status = ref<ServerStatus>('active')
 const submitting = ref(false)
 const error = ref('')
 
+const currencyOptions = ['USD', 'CNY', 'EUR', 'HKD', 'JPY', 'SGD', 'GBP']
+
+const cycleOptions: Array<{ value: BillingCycle; label: string }> = [
+  { value: 'monthly', label: '月付' },
+  { value: 'quarterly', label: '季付' },
+  { value: 'semiannual', label: '半年付' },
+  { value: 'yearly', label: '年付' },
+  { value: 'one_time', label: '一次性' },
+]
+
 const accountingOptions: Array<{ value: TrafficAccounting; label: string }> = [
+  { value: 'sum', label: '双向合计' },
   { value: 'max', label: '取较大值' },
-  { value: 'sum', label: '上行 + 下行' },
 ]
 
 watch(() => props.open, (open) => {
@@ -44,46 +62,69 @@ watch(() => props.open, (open) => {
   const server = props.server
   error.value = ''
   name.value = server?.name ?? ''
-  notes.value = server?.notes ?? ''
-  status.value = server?.status === 'disabled' ? 'disabled' : 'active'
-  publicVisible.value = server?.public_visible ?? true
-  offlineNotify.value = server?.offline_notify ?? false
+  region.value = server?.region ?? ''
   ip.value = server?.ip ?? ''
   ipv6.value = server?.ipv6 ?? ''
-  region.value = server?.region ?? ''
-  trafficLimit.value = server?.traffic_limit_bytes ? server.traffic_limit_bytes / 1024 ** 3 : null
-  accounting.value = server?.traffic_accounting ?? 'max'
+  notes.value = server?.notes ?? ''
+  price.value = server?.price_cents ? Number((server.price_cents / 100).toFixed(2)) : null
+  currency.value = server?.price_currency || 'USD'
+  billingCycle.value = server?.billing_cycle || 'monthly'
+  expiry.value = server?.expires_at ? formatDate(server.expires_at) : ''
+  trafficLimit.value = server?.traffic_limit_bytes
+    ? Number((server.traffic_limit_bytes / 1024 ** 3).toFixed(2))
+    : null
+  accounting.value = server?.traffic_accounting ?? 'sum'
   resetDay.value = server?.traffic_reset_day ?? 1
+  publicVisible.value = server?.public_visible ?? true
+  offlineNotify.value = server?.offline_notify ?? false
+  status.value = server?.status === 'disabled' ? 'disabled' : 'active'
 })
 
 async function submit() {
   const quota = Number(trafficLimit.value ?? 0)
-  if (!name.value.trim()) { error.value = '请填写名称'; return }
-  if (!Number.isFinite(quota) || quota < 0 || !Number.isInteger(resetDay.value) || resetDay.value < 1 || resetDay.value > 31) {
-    error.value = '请填写有效的流量额度和每月重置日'
+  const amount = Number(price.value ?? 0)
+  if (!name.value.trim()) {
+    error.value = '请填写服务器名称'
+    return
+  }
+  if (!Number.isFinite(amount) || amount < 0) {
+    error.value = '请填写有效的价格'
+    return
+  }
+  if (
+    !Number.isFinite(quota) ||
+    quota < 0 ||
+    !Number.isInteger(resetDay.value) ||
+    resetDay.value < 1 ||
+    resetDay.value > 31
+  ) {
+    error.value = '请填写有效的月流量额度和重置日（1–31）'
     return
   }
   submitting.value = true
   error.value = ''
-  const input = {
+  const baseInput = {
     name: name.value.trim(),
-    notes: notes.value.trim(),
-    status: status.value,
-    public_visible: publicVisible.value,
-    offline_notify: offlineNotify.value,
+    region: region.value.trim().toUpperCase(),
     ip: ip.value.trim(),
     ipv6: ipv6.value.trim(),
-    region: region.value.trim().toUpperCase(),
+    notes: notes.value.trim(),
+    price_cents: Math.round(amount * 100),
+    price_currency: currency.value,
+    billing_cycle: billingCycle.value,
+    expires_at: expiry.value ? new Date(`${expiry.value}T23:59:59`).toISOString() : '',
     traffic_limit_bytes: Math.round(quota * 1024 ** 3),
     traffic_accounting: accounting.value,
     traffic_reset_day: resetDay.value,
+    public_visible: publicVisible.value,
+    offline_notify: offlineNotify.value,
   }
   try {
     if (props.server) {
-      await updateServer(props.server.id, input)
+      await updateServer(props.server.id, { ...baseInput, status: status.value })
       emit('saved')
     } else {
-      const created = await createServer(input)
+      const created = await createServer(baseInput)
       emit('created', created.id)
     }
     emit('close')
@@ -98,149 +139,208 @@ async function submit() {
 <template>
   <ModalDialog
     :open="props.open"
-    :title="props.server?.name ?? '创建服务器'"
-    :width="840"
+    :title="isEdit ? `编辑服务器 · ${props.server?.name ?? ''}` : '添加服务器'"
+    :subtitle="isEdit ? '修改网络标识、账单流量与通知设置' : '创建后生成 Agent Key 并前往安装'"
+    :width="580"
     @close="emit('close')"
   >
     <ErrorBanner
       :message="error"
       @dismiss="error = ''"
     />
-    <div class="server-form">
-      <div class="top-grid">
+
+    <form
+      class="server-form"
+      @submit.prevent="submit"
+    >
+      <div class="row-2">
         <div class="field">
           <label :for="`${fieldPrefix}-name`">名称</label>
           <input
             :id="`${fieldPrefix}-name`"
             v-model="name"
             type="text"
-            placeholder="例如 HK-01"
+            maxlength="128"
+            placeholder="例如 HK-Equinix-02"
           >
         </div>
         <div class="field">
-          <label :for="`${fieldPrefix}-notes`">备注</label>
+          <label :for="`${fieldPrefix}-region`">地区 <span class="opt">可选</span></label>
           <input
-            :id="`${fieldPrefix}-notes`"
-            v-model="notes"
+            :id="`${fieldPrefix}-region`"
+            v-model="region"
+            class="mono"
             type="text"
-            placeholder="商家、用途，仅管理员可见"
+            maxlength="8"
+            placeholder="两位代码，如 HK / JP"
           >
         </div>
       </div>
 
-      <div class="toggle-grid">
-        <div class="toggle-card">
+      <div class="row-2">
+        <div class="field">
+          <label :for="`${fieldPrefix}-ip`">IPv4 <span class="opt">可选</span></label>
+          <input
+            :id="`${fieldPrefix}-ip`"
+            v-model="ip"
+            class="mono"
+            type="text"
+            :placeholder="props.server?.observed_ip ? `自动：${props.server.observed_ip}` : '留空由 Agent 自动上报'"
+          >
+        </div>
+        <div class="field">
+          <label :for="`${fieldPrefix}-ipv6`">IPv6 <span class="opt">可选</span></label>
+          <input
+            :id="`${fieldPrefix}-ipv6`"
+            v-model="ipv6"
+            class="mono"
+            type="text"
+            :placeholder="props.server?.observed_ipv6 ? `自动：${props.server.observed_ipv6}` : '留空自动识别'"
+          >
+        </div>
+      </div>
+
+      <div class="sec-divider">
+        <span>账单与流量（可选）</span>
+      </div>
+
+      <div class="row-3">
+        <div class="field">
+          <label :for="`${fieldPrefix}-price`">价格</label>
+          <div class="price-group">
+            <select
+              v-model="currency"
+              class="currency-sel mono"
+              aria-label="货币"
+            >
+              <option
+                v-for="code in currencyOptions"
+                :key="code"
+                :value="code"
+              >
+                {{ code }}
+              </option>
+            </select>
+            <input
+              :id="`${fieldPrefix}-price`"
+              v-model.number="price"
+              class="num"
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="12.00"
+            >
+          </div>
+        </div>
+        <div class="field">
+          <label>周期</label>
+          <AppSelect
+            v-model="billingCycle"
+            :options="cycleOptions"
+            label="付款周期"
+          />
+        </div>
+        <div class="field">
+          <label :for="`${fieldPrefix}-expiry`">到期日</label>
+          <input
+            :id="`${fieldPrefix}-expiry`"
+            v-model="expiry"
+            class="mono"
+            type="date"
+          >
+        </div>
+      </div>
+
+      <div class="row-3">
+        <div class="field">
+          <label :for="`${fieldPrefix}-traffic`">月流量</label>
+          <div class="input-group">
+            <input
+              :id="`${fieldPrefix}-traffic`"
+              v-model.number="trafficLimit"
+              class="num"
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="不限"
+            >
+            <span class="input-suffix">GB</span>
+          </div>
+        </div>
+        <div class="field">
+          <label>计费方式</label>
+          <AppSelect
+            v-model="accounting"
+            :options="accountingOptions"
+            label="流量计费方式"
+          />
+        </div>
+        <div class="field">
+          <label :for="`${fieldPrefix}-reset`">重置日</label>
+          <div class="input-group">
+            <input
+              :id="`${fieldPrefix}-reset`"
+              v-model.number="resetDay"
+              class="num"
+              type="number"
+              min="1"
+              max="31"
+              step="1"
+            >
+            <span class="input-suffix">日</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label :for="`${fieldPrefix}-notes`">备注 <span class="opt">仅管理员可见</span></label>
+        <input
+          :id="`${fieldPrefix}-notes`"
+          v-model="notes"
+          type="text"
+          maxlength="2000"
+          placeholder="商家、机房、用途等"
+        >
+      </div>
+
+      <div class="switch-list">
+        <div class="toggle-row">
           <div class="toggle-row-text">
             <span class="toggle-row-label">公开显示</span>
-            <span class="toggle-row-desc">保存公开偏好，公开页面接入后生效</span>
+            <span class="toggle-row-desc">在公开状态页中展示该服务器</span>
           </div>
           <ToggleSwitch
             v-model="publicVisible"
             label="公开显示"
           />
         </div>
-        <div class="toggle-card">
+        <div class="toggle-row">
           <div class="toggle-row-text">
             <span class="toggle-row-label">离线通知</span>
-            <span class="toggle-row-desc">保存通知偏好，接入通知渠道后生效</span>
+            <span class="toggle-row-desc">服务器心跳超时失联时触发提醒</span>
           </div>
           <ToggleSwitch
             v-model="offlineNotify"
             label="离线通知"
           />
         </div>
+        <div
+          v-if="isEdit"
+          class="toggle-row"
+        >
+          <div class="toggle-row-text">
+            <span class="toggle-row-label">启用状态</span>
+            <span class="toggle-row-desc">禁用后停止向该服务器同步配置</span>
+          </div>
+          <ToggleSwitch
+            :model-value="status === 'active'"
+            label="启用服务器"
+            @update:model-value="status = $event ? 'active' : 'disabled'"
+          />
+        </div>
       </div>
+    </form>
 
-      <section class="form-section">
-        <h3>流量</h3>
-        <div class="traffic-grid">
-          <div class="field">
-            <label :for="`${fieldPrefix}-traffic`">每月额度 (GB)</label>
-            <input
-              :id="`${fieldPrefix}-traffic`"
-              v-model.number="trafficLimit"
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder="不限"
-            >
-            <span class="field-hint">留空或 0 不限</span>
-          </div>
-          <div class="field">
-            <label>计算方式</label>
-            <AppSelect
-              v-model="accounting"
-              :options="accountingOptions"
-              label="流量计算方式"
-            />
-          </div>
-          <div class="field">
-            <label :for="`${fieldPrefix}-reset`">每月重置日</label>
-            <input
-              :id="`${fieldPrefix}-reset`"
-              v-model.number="resetDay"
-              type="number"
-              min="1"
-              max="31"
-              step="1"
-            >
-            <span class="field-hint">1–31，改后本月重算，总量不变</span>
-          </div>
-        </div>
-      </section>
-
-      <section class="form-section">
-        <h3>地址与地区</h3>
-        <div class="address-grid">
-          <div class="field">
-            <label :for="`${fieldPrefix}-ip`">IPv4</label>
-            <input
-              :id="`${fieldPrefix}-ip`"
-              v-model="ip"
-              type="text"
-              :placeholder="`自动：${props.server?.observed_ip || '无'}`"
-            >
-          </div>
-          <div class="field">
-            <label :for="`${fieldPrefix}-ipv6`">IPv6</label>
-            <input
-              :id="`${fieldPrefix}-ipv6`"
-              v-model="ipv6"
-              type="text"
-              placeholder="自动：无"
-            >
-          </div>
-          <div class="field">
-            <label :for="`${fieldPrefix}-region`">国家/地区</label>
-            <input
-              :id="`${fieldPrefix}-region`"
-              v-model="region"
-              type="text"
-              maxlength="8"
-              placeholder="自动：无"
-            >
-          </div>
-        </div>
-        <p class="field-hint">
-          留空为自动。国家/地区填两位代码，如 CN；手填的值会一直显示，IP 变了要自己改。
-        </p>
-      </section>
-
-      <div
-        v-if="props.server"
-        class="toggle-card"
-      >
-        <div class="toggle-row-text">
-          <span class="toggle-row-label">启用状态</span>
-          <span class="toggle-row-desc">禁用后停止向该服务器同步配置</span>
-        </div>
-        <ToggleSwitch
-          :model-value="status === 'active'"
-          label="启用服务器"
-          @update:model-value="status = $event ? 'active' : 'disabled'"
-        />
-      </div>
-    </div>
     <template #footer>
       <button
         type="button"
@@ -261,26 +361,99 @@ async function submit() {
           v-if="submitting"
           size="sm"
         />
-        {{ submitting ? '保存中…' : '保存' }}
+        {{ submitting ? '保存中…' : isEdit ? '保存' : '创建并生成 Key' }}
       </button>
     </template>
   </ModalDialog>
 </template>
 
 <style scoped>
-.server-form { display: flex; flex-direction: column; gap: var(--spacing-md); }
-.top-grid, .toggle-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-md); }
-.traffic-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--spacing-md); }
-.address-grid { display: grid; grid-template-columns: 1fr 1.4fr 0.55fr; gap: var(--spacing-md); }
-.form-section { padding-top: var(--spacing-md); border-top: 1px solid var(--color-border); }
-.form-section h3 { margin: 0 0 var(--spacing-sm); font-size: var(--font-size-md); }
-.toggle-card { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-sm); padding: var(--spacing-sm) var(--spacing-md); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface-muted); }
-.field-hint { color: var(--color-text-secondary); font-size: var(--font-size-xs); }
-.form-section > .field-hint { margin: var(--spacing-sm) 0 0; }
-@media (max-width: 700px) {
-  .traffic-grid, .address-grid { grid-template-columns: 1fr 1fr; }
+.server-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
-@media (max-width: 520px) {
-  .top-grid, .toggle-grid, .traffic-grid, .address-grid { grid-template-columns: 1fr; }
+
+.row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.opt {
+  font-weight: 400;
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  margin-left: 2px;
+}
+
+.sec-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.sec-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--color-border);
+}
+
+.price-group {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.currency-sel {
+  width: 64px;
+  flex: none;
+  padding: 0 22px 0 8px;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: 0;
+  background-color: var(--color-surface-muted);
+  background-position: right 6px center;
+  background-size: 12px;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+}
+
+.price-group input {
+  flex: 1;
+  min-width: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.switch-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.switch-list .toggle-row {
+  padding: 10px 0;
+}
+
+.switch-list .toggle-row:last-child {
+  padding-bottom: 2px;
+}
+
+@media (max-width: 560px) {
+  .row-2,
+  .row-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

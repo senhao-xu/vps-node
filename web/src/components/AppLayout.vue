@@ -1,8 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-import { LogOut, Menu, Monitor, Moon, Search, Sun, X, ChevronRight, type LucideIcon } from 'lucide-vue-next'
+import {
+  ChevronRight,
+  LogOut,
+  Menu,
+  Monitor,
+  Moon,
+  Plus,
+  Search,
+  Sun,
+  X,
+  type LucideIcon,
+} from 'lucide-vue-next'
 import MenuSearch from '@/components/MenuSearch.vue'
+import UserCreateDialog from '@/components/UserCreateDialog.vue'
 import {
   isTopDialog,
   pushDialog,
@@ -14,13 +26,18 @@ import { navigationItems, type NavigationItem } from '@/router/navigation'
 import { useAuthStore } from '@/stores/auth'
 import { useOverviewStore } from '@/stores/overview'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
+import { useToastStore } from '@/stores/toast'
+import { nameInitials } from '@/utils/avatar'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const theme = useThemeStore()
 const overview = useOverviewStore()
+const toast = useToastStore()
+
 const searchOpen = ref(false)
+const createUserOpen = ref(false)
 const drawerOpen = ref(false)
 const sidebarRef = ref<HTMLElement | null>(null)
 const mobileMedia = window.matchMedia('(max-width: 899px)')
@@ -28,8 +45,10 @@ const isMobileShell = ref(mobileMedia.matches)
 const drawerActive = computed(() => isMobileShell.value && drawerOpen.value)
 const drawerId = Symbol('mobile-navigation')
 const appVersion = __APP_VERSION__
-const toolbarTitle = computed(() => route.meta.title ?? "控制台")
-const toolbarParent = computed(() => route.meta.parentTitle ?? "VPS Node")
+
+const toolbarTitle = computed(() => route.meta.title ?? '控制台')
+const toolbarParent = computed(() => route.meta.parentTitle ?? '')
+const toolbarParentPath = computed(() => route.meta.parentPath ?? '')
 
 const themeOptions: Array<{ mode: ThemeMode; label: string; icon: LucideIcon }> = [
   { mode: 'light', label: '浅色', icon: Sun },
@@ -37,32 +56,64 @@ const themeOptions: Array<{ mode: ThemeMode; label: string; icon: LucideIcon }> 
   { mode: 'system', label: '跟随系统', icon: Monitor },
 ]
 
-const panelState = computed(() => {
-  if (overview.loading && !overview.stats) return { label: '检查中', tone: 'primary' }
-  if (overview.unavailable) return { label: '不可用', tone: 'danger' }
-  if (overview.stale) return { label: '数据陈旧', tone: 'warning' }
-  if (overview.stats) return { label: '正常', tone: 'success' }
-  return { label: '未检查', tone: 'muted' }
-})
-
-const serverState = computed(() => {
-  const stats = overview.stats
-  if (!stats) return { label: '暂无数据', tone: 'muted' }
-  return {
-    label: stats.servers_online + ' / ' + stats.servers_total + ' 在线',
-    tone: stats.servers_online < stats.servers_total ? 'warning' : 'success',
+const navSections = computed(() => {
+  const sections: Array<{ group: string; items: NavigationItem[] }> = []
+  let current: { group: string; items: NavigationItem[] } | null = null
+  for (const item of navigationItems) {
+    const group = item.group ?? ''
+    if (!current || current.group !== group) {
+      current = { group, items: [] }
+      sections.push(current)
+    }
+    current.items.push(item)
   }
+  return sections
 })
 
-const lastUpdatedLabel = computed(() => {
-  const date = overview.lastUpdatedAt
-  if (!date) return '暂无'
-  return date.toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
+const offlineServers = computed(() => {
+  const stats = overview.stats
+  if (!stats) return 0
+  return Math.max(0, stats.servers_total - stats.servers_online)
 })
+
+const syncPulseTone = computed(() => {
+  if (overview.unavailable) return 'danger'
+  if (overview.stale || offlineServers.value > 0) return 'warning'
+  if (overview.stats) return 'success'
+  return 'muted'
+})
+
+const syncSummary = computed(() => {
+  if (overview.loading && !overview.stats) return '连接 Panel 中…'
+  if (overview.unavailable) return 'Panel 不可用'
+  const stats = overview.stats
+  if (!stats) return '等待刷新'
+  const serverText = `${stats.servers_online}/${stats.servers_total} 服务器在线`
+  const updated = overview.lastUpdatedAt
+    ? overview.lastUpdatedAt.toLocaleTimeString('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : ''
+  if (overview.stale) return `数据陈旧 · ${serverText}`
+  return updated ? `${serverText} · ${updated}` : serverText
+})
+
+function navBadge(item: NavigationItem): { text: string; alert: boolean } | null {
+  const stats = overview.stats
+  if (!stats) return null
+  if (item.to === '/servers') {
+    if (offlineServers.value > 0) {
+      return { text: `${offlineServers.value} 离线`, alert: true }
+    }
+    return { text: String(stats.servers_total), alert: false }
+  }
+  if (item.to === '/users') {
+    return { text: String(stats.users_total), alert: false }
+  }
+  return null
+}
 
 useScrollLock(drawerActive)
 useFocusTrap(sidebarRef, drawerActive)
@@ -102,6 +153,11 @@ async function handleLogout() {
   closeDrawer()
   await auth.logout()
   void router.push({ name: 'login' })
+}
+
+function onQuickUserCreated() {
+  toast.show('用户已创建', 'success')
+  void overview.refresh().catch(() => undefined)
 }
 
 watch(drawerActive, (active) => {
@@ -149,8 +205,14 @@ onBeforeUnmount(() => {
           aria-label="VPS Node 仪表盘"
           @click="closeDrawer"
         >
-          <span class="brand-mark">VN</span>
-          <span class="brand-text">VPS Node</span>
+          <span
+            class="brand-logo"
+            aria-hidden="true"
+          />
+          <span class="brand-copy">
+            <strong>VPS Node</strong>
+            <small class="mono">panel · {{ appVersion }}</small>
+          </span>
         </RouterLink>
         <button
           type="button"
@@ -158,64 +220,77 @@ onBeforeUnmount(() => {
           aria-label="关闭导航"
           @click="closeDrawer"
         >
-          <X :size="18" />
+          <X :size="16" />
         </button>
       </div>
+
+      <button
+        type="button"
+        class="sidebar-cmdk"
+        aria-haspopup="dialog"
+        :aria-expanded="searchOpen"
+        @click="closeDrawer(); searchOpen = true"
+      >
+        <Search :size="14" />
+        <span>搜索或跳转…</span>
+        <span class="kbd">⌘K</span>
+      </button>
 
       <nav
         class="primary-nav"
         aria-label="主导航"
       >
-        <RouterLink
-          v-for="item in navigationItems"
-          :key="item.to"
-          :to="item.to"
-          class="nav-item"
-          :class="{ active: isActive(item) }"
-          @click="closeDrawer"
+        <template
+          v-for="section in navSections"
+          :key="section.group || 'main'"
         >
-          <component
-            :is="item.icon"
-            :size="17"
-            aria-hidden="true"
-          />
-          <span>{{ item.label }}</span>
-        </RouterLink>
+          <div
+            v-if="section.group"
+            class="nav-group-label"
+          >
+            {{ section.group }}
+          </div>
+          <RouterLink
+            v-for="item in section.items"
+            :key="item.to"
+            :to="item.to"
+            class="nav-item"
+            :class="{ active: isActive(item) }"
+            @click="closeDrawer"
+          >
+            <component
+              :is="item.icon"
+              :size="16"
+              aria-hidden="true"
+            />
+            <span>{{ item.label }}</span>
+            <span
+              v-if="navBadge(item)"
+              class="nav-count mono"
+              :class="{ alert: navBadge(item)?.alert }"
+            >{{ navBadge(item)?.text }}</span>
+          </RouterLink>
+        </template>
       </nav>
 
-      <div
-        class="sidebar-status"
-        aria-label="系统状态"
-        aria-live="polite"
-      >
-        <div class="status-row">
-          <span class="status-label">
-            <i
-              class="status-dot"
-              :class="panelState.tone"
-            />
-            Panel
-          </span>
-          <strong>{{ panelState.label }}</strong>
+      <div class="sidebar-foot">
+        <span
+          class="admin-avatar"
+          :title="auth.username || '管理员'"
+        >{{ nameInitials(auth.username || 'AD') }}</span>
+        <div class="admin-who">
+          <strong>{{ auth.username || 'admin' }}</strong>
+          <span>管理员</span>
         </div>
-        <div class="status-row">
-          <span class="status-label">
-            <i
-              class="status-dot"
-              :class="serverState.tone"
-            />
-            服务器
-          </span>
-          <strong>{{ serverState.label }}</strong>
-        </div>
-        <div class="status-row status-row-stacked">
-          <span>状态刷新</span>
-          <strong>{{ lastUpdatedLabel }}</strong>
-        </div>
-        <div class="status-row status-row-stacked">
-          <span>构建修订</span>
-          <strong class="mono">{{ appVersion }}</strong>
-        </div>
+        <button
+          type="button"
+          class="foot-icon-btn"
+          title="退出登录"
+          aria-label="退出登录"
+          @click="handleLogout"
+        >
+          <LogOut :size="15" />
+        </button>
       </div>
     </aside>
 
@@ -229,87 +304,100 @@ onBeforeUnmount(() => {
 
     <div class="main-column">
       <header class="content-toolbar">
-        <div
-          class="desktop-route-context"
-          aria-label="当前位置"
-        >
-          <span>{{ toolbarParent }}</span>
-          <ChevronRight
-            :size="13"
-            aria-hidden="true"
-          />
-          <strong>{{ toolbarTitle }}</strong>
-        </div>
         <div class="mobile-shell-start">
           <button
             type="button"
-            class="toolbar-icon-button"
+            class="toolbar-icon-btn"
             aria-label="打开导航"
             aria-controls="mobile-primary-navigation"
             :aria-expanded="drawerActive"
             @click="openDrawer"
           >
-            <Menu :size="18" />
+            <Menu :size="17" />
           </button>
           <RouterLink
             class="mobile-brand"
             to="/"
             aria-label="VPS Node 仪表盘"
           >
-            <span class="brand-mark">VN</span>
-            <span class="mobile-brand-text">VPS Node</span>
+            <span
+              class="brand-logo small"
+              aria-hidden="true"
+            />
+            <strong>VPS Node</strong>
           </RouterLink>
         </div>
 
-        <div class="toolbar-actions">
-          <button
-            type="button"
-            class="search-trigger"
-            aria-haspopup="dialog"
-            :aria-expanded="searchOpen"
-            @click="searchOpen = true"
-          >
-            <Search :size="14" />
-            <span class="search-label">搜索菜单</span>
-            <span class="kbd">⌘K</span>
-          </button>
-          <div
-            class="theme-switch"
-            role="group"
-            aria-label="主题"
-          >
-            <button
-              v-for="option in themeOptions"
-              :key="option.mode"
-              type="button"
-              class="theme-option"
-              :class="{ active: theme.mode === option.mode }"
-              :title="option.label"
-              :aria-label="option.label"
-              :aria-pressed="theme.mode === option.mode"
-              @click="theme.setMode(option.mode)"
+        <nav
+          class="breadcrumbs"
+          aria-label="当前位置"
+        >
+          <template v-if="toolbarParent">
+            <RouterLink
+              v-if="toolbarParentPath"
+              :to="toolbarParentPath"
+              class="crumb-link"
             >
-              <component
-                :is="option.icon"
-                :size="14"
-              />
-            </button>
-          </div>
-          <span
-            class="admin-avatar"
-            :title="auth.username || '管理员'"
-          >{{ (auth.username || '管').slice(0, 1).toUpperCase() }}</span>
-          <span class="admin-name">{{ auth.username || '管理员' }}</span>
+              {{ toolbarParent }}
+            </RouterLink>
+            <span
+              v-else
+              class="crumb-parent"
+            >{{ toolbarParent }}</span>
+            <ChevronRight
+              :size="14"
+              class="crumb-sep"
+              aria-hidden="true"
+            />
+          </template>
+          <strong class="crumb-current">{{ toolbarTitle }}</strong>
+        </nav>
+
+        <div class="toolbar-spacer" />
+
+        <div
+          class="sync-status mono"
+          aria-live="polite"
+        >
+          <i
+            class="sync-dot"
+            :class="syncPulseTone"
+            aria-hidden="true"
+          />
+          <span>{{ syncSummary }}</span>
+        </div>
+
+        <div
+          class="theme-switch"
+          role="group"
+          aria-label="主题切换"
+        >
           <button
+            v-for="option in themeOptions"
+            :key="option.mode"
             type="button"
-            class="toolbar-icon-button"
-            title="退出登录"
-            aria-label="退出登录"
-            @click="handleLogout"
+            class="theme-option"
+            :class="{ active: theme.mode === option.mode }"
+            :title="option.label"
+            :aria-label="option.label"
+            :aria-pressed="theme.mode === option.mode"
+            @click="theme.setMode(option.mode)"
           >
-            <LogOut :size="15" />
+            <component
+              :is="option.icon"
+              :size="13"
+            />
           </button>
         </div>
+
+        <button
+          type="button"
+          class="btn secondary small quick-create-btn"
+          @click="createUserOpen = true"
+        >
+          <Plus :size="14" />
+          <span>新建用户</span>
+        </button>
       </header>
 
       <main class="content">
@@ -320,6 +408,13 @@ onBeforeUnmount(() => {
     <MenuSearch
       :open="searchOpen"
       @close="searchOpen = false"
+      @create-user="createUserOpen = true"
+    />
+
+    <UserCreateDialog
+      :open="createUserOpen"
+      @close="createUserOpen = false"
+      @created="onQuickUserCreated"
     />
   </div>
 </template>
@@ -343,17 +438,16 @@ onBeforeUnmount(() => {
   height: 100dvh;
   min-width: 0;
   flex-direction: column;
-  padding: 18px 12px 14px;
+  padding: 14px 12px;
   border-right: 1px solid var(--color-shell-border);
   background: var(--color-shell);
 }
 
 .sidebar-head {
   display: flex;
-  min-height: 44px;
   align-items: center;
   justify-content: space-between;
-  padding: 0 6px;
+  padding: 4px 6px 14px;
 }
 
 .brand,
@@ -363,151 +457,234 @@ onBeforeUnmount(() => {
   gap: 10px;
   min-width: 0;
   color: var(--color-shell-text);
-  font-size: var(--font-size-md);
-  font-weight: 760;
-  letter-spacing: -0.01em;
   white-space: nowrap;
 }
 
-.brand:hover {
+.brand:hover,
+.mobile-brand:hover {
   color: var(--color-shell-text);
 }
 
-.mobile-brand {
-  color: var(--color-text);
-}
-
-.brand-mark {
+.brand-logo {
+  position: relative;
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   flex: none;
   place-items: center;
-  border-radius: var(--radius-md);
+  border-radius: 8px;
   background: var(--color-shell-badge-bg);
-  color: var(--color-shell-badge-fg);
+}
+
+.brand-logo.small {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.brand-logo::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 28%, transparent);
+}
+
+.brand-logo.small::after {
+  width: 6px;
+  height: 6px;
+}
+
+.brand-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.brand-copy strong {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.brand-copy small {
   font-size: 11px;
-  font-weight: 850;
-  letter-spacing: 0.02em;
-  line-height: 1;
-  box-shadow: var(--shadow-sm);
+  color: var(--color-text-secondary);
 }
 
 .sidebar-close {
   display: none;
-  border-color: var(--color-shell-border);
-  background: var(--color-shell-surface);
-  color: var(--color-shell-muted);
+  width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  cursor: pointer;
 }
 
-.sidebar-close:hover {
-  border-color: var(--color-shell-accent);
-  background: var(--color-shell-hover);
-  color: var(--color-shell-text);
+.sidebar-cmdk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.sidebar-cmdk:hover {
+  border-color: var(--color-border-strong);
+  color: var(--color-text);
+}
+
+.sidebar-cmdk .kbd {
+  margin-left: auto;
 }
 
 .primary-nav {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 4px;
-  margin-top: 22px;
+  gap: 2px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.nav-group-label {
+  padding: 14px 10px 5px;
+  color: var(--color-text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .nav-item {
   position: relative;
   display: flex;
   min-width: 0;
-  min-height: 40px;
   align-items: center;
   gap: 10px;
-  padding: 0 12px;
-  border-radius: var(--radius-md);
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
   color: var(--color-shell-muted);
-  font-size: var(--font-size-md);
+  font-size: 13.5px;
   font-weight: 500;
-  transition: color 0.15s ease, background 0.15s ease;
-}
-
-.nav-item::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 9px;
-  bottom: 9px;
-  width: 3px;
-  border-radius: var(--radius-full);
-  background: var(--color-shell-accent);
-  opacity: 0;
-  transition: opacity 0.15s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .nav-item:hover {
-  color: var(--color-shell-text);
   background: var(--color-shell-hover);
+  color: var(--color-shell-text);
 }
 
 .nav-item.active {
-  color: var(--color-shell-accent);
   background: var(--color-shell-active);
-  font-weight: 650;
+  color: var(--color-shell-text);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--color-border);
 }
 
 .nav-item.active::before {
-  opacity: 1;
+  content: '';
+  position: absolute;
+  left: -12px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--color-accent);
 }
 
-.nav-item.active svg {
-  color: var(--color-shell-accent);
+.nav-count {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--color-text-secondary);
 }
 
-.sidebar-status {
-  display: grid;
-  gap: 9px;
-  min-width: 0;
-  margin-top: auto;
-  padding: 13px 12px;
-  border: 1px solid var(--color-shell-border);
-  border-radius: var(--radius-md);
-  background: var(--color-shell-surface);
-  color: var(--color-shell-muted);
-  font-size: var(--font-size-xs);
+.nav-count.alert {
+  color: var(--color-danger);
+  font-weight: 600;
 }
 
-.status-row {
+.sidebar-foot {
   display: flex;
-  min-width: 0;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.status-row-stacked {
-  align-items: flex-start;
-  flex-direction: column;
-  gap: 2px;
-  padding-top: 7px;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 12px;
   border-top: 1px solid var(--color-shell-border);
 }
 
-.status-label {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
+.admin-avatar {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border-radius: var(--radius-full);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: 11px;
+  font-weight: 700;
 }
 
-.status-row strong {
+.admin-who {
+  flex: 1;
   min-width: 0;
+  line-height: 1.25;
+}
+
+.admin-who strong {
+  display: block;
   overflow: hidden;
-  color: var(--color-shell-text);
-  font-weight: 700;
+  font-size: 12.5px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.admin-who span {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.foot-icon-btn,
+.toolbar-icon-btn {
+  display: inline-grid;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.foot-icon-btn:hover,
+.toolbar-icon-btn:hover {
+  background: var(--color-sunken);
+  color: var(--color-text);
+}
+
 .main-column {
   min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .content-toolbar {
@@ -515,137 +692,104 @@ onBeforeUnmount(() => {
   top: 0;
   z-index: 35;
   display: flex;
-  min-height: var(--shell-toolbar-height);
   align-items: center;
-  padding: 0 var(--spacing-lg);
+  gap: 12px;
+  height: var(--shell-toolbar-height);
+  padding: 0 28px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-toolbar-backdrop);
-  backdrop-filter: blur(12px);
-}
-
-.desktop-route-context {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 7px;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-}
-
-.desktop-route-context svg {
-  flex: none;
-}
-
-.desktop-route-context strong {
-  overflow: hidden;
-  color: var(--color-text);
-  font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  backdrop-filter: blur(10px);
 }
 
 .mobile-shell-start {
   display: none;
-  min-width: 0;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
 }
 
-.toolbar-actions {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 7px;
-  margin-left: auto;
-}
-
-.search-trigger,
-.toolbar-icon-button,
-.admin-avatar {
-  height: 36px;
+.breadcrumbs {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  color: var(--color-text-secondary);
-  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
-}
-
-.sidebar-close {
-  height: 34px;
-  width: 34px;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--color-shell-border);
-  border-radius: var(--radius-sm);
-}
-
-.search-trigger {
-  min-width: 176px;
-  justify-content: flex-start;
-  gap: 8px;
-  padding: 0 11px;
-  border-radius: var(--radius-full);
-  font-size: var(--font-size-xs);
-  box-shadow: var(--shadow-sm);
-  cursor: pointer;
-}
-
-.search-trigger .kbd {
-  margin-left: auto;
-}
-
-.search-trigger:hover,
-.toolbar-icon-button:hover {
-  border-color: var(--color-primary-border);
-  color: var(--color-primary);
-  background: var(--color-primary-soft);
-}
-
-.toolbar-icon-button,
-.admin-avatar,
-.sidebar-close {
-  width: 36px;
-  flex: none;
-  padding: 0;
-}
-
-.toolbar-icon-button,
-.sidebar-close {
-  cursor: pointer;
-}
-
-.admin-avatar {
-  border-radius: var(--radius-full);
-  border-color: var(--color-primary-border);
-  background: var(--color-primary-soft);
-  color: var(--color-primary);
-  font-size: var(--font-size-xs);
-  font-weight: 750;
-}
-
-.admin-name {
-  max-width: 120px;
+  gap: 6px;
   min-width: 0;
-  overflow: hidden;
+  font-size: 13px;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
+}
+
+.crumb-link {
+  color: var(--color-text-secondary);
+}
+
+.crumb-link:hover {
+  color: var(--color-text);
+}
+
+.crumb-sep {
+  flex: none;
+  color: var(--color-text-faint);
+}
+
+.crumb-current {
+  overflow: hidden;
+  color: var(--color-text);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.sync-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-offline);
+}
+
+.sync-dot.success {
+  background: var(--color-success);
+  box-shadow: 0 0 0 0 var(--color-success);
+  animation: signal-pulse 2.2s infinite;
+}
+
+.sync-dot.warning {
+  background: var(--color-warning);
+}
+
+.sync-dot.danger {
+  background: var(--color-danger);
+}
+
+@keyframes signal-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-success) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
 .content {
   min-width: 0;
+  flex: 1;
 }
 
 .drawer-overlay {
   display: none;
 }
 
-@media (max-width: 1100px) {
-  .admin-name {
+@media (max-width: 1080px) {
+  .sync-status {
     display: none;
   }
 }
@@ -657,11 +801,9 @@ onBeforeUnmount(() => {
 
   .app-sidebar {
     position: fixed;
-    right: auto;
     left: 0;
     z-index: 90;
     width: min(var(--shell-sidebar-width), calc(100vw - 48px));
-    max-width: 100%;
     box-shadow: var(--shadow-dialog);
     transform: translateX(-105%);
     transition: transform 0.2s ease;
@@ -684,16 +826,15 @@ onBeforeUnmount(() => {
     height: 100%;
     padding: 0;
     border: 0;
-    border-radius: 0;
     background: var(--color-overlay);
     cursor: pointer;
   }
 
   .content-toolbar {
-    padding-inline: var(--spacing-md);
+    padding: 0 16px;
   }
 
-  .desktop-route-context {
+  .breadcrumbs {
     display: none;
   }
 
@@ -702,36 +843,14 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 600px) {
-  .content-toolbar {
-    padding-inline: 12px;
-  }
-
-  .mobile-brand-text,
-  .search-label,
-  .search-trigger .kbd,
-  .admin-avatar {
+@media (max-width: 560px) {
+  .quick-create-btn span {
     display: none;
   }
 
-  .search-trigger {
-    min-width: 40px;
-    width: 40px;
+  .quick-create-btn {
+    width: 30px;
     padding: 0;
-    justify-content: center;
-  }
-
-  .toolbar-icon-button {
-    width: 40px;
-    height: 40px;
-  }
-
-  .theme-switch {
-    gap: 0;
-  }
-
-  .theme-option {
-    width: 32px;
   }
 }
 </style>

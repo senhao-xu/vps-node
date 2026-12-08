@@ -15,6 +15,7 @@ export type NavigationItem = {
   keywords: string
   icon: LucideIcon
   exact?: boolean
+  group?: string
 }
 
 export const navigationItems: NavigationItem[] = [
@@ -33,7 +34,20 @@ export const navigationItems: NavigationItem[] = [
     label: '自定义节点',
     keywords: 'custom nodes zidingyi jiedian links subscription dingyue',
     icon: Link2,
+    group: '资源',
   },
-  { to: '/visits', label: '访问记录', keywords: 'visits fangwen jilu sites', icon: Globe2 },
-  { to: '/settings', label: '设置', keywords: 'settings shezhi', icon: Settings },
+  {
+    to: '/visits',
+    label: '访问记录',
+    keywords: 'visits fangwen jilu sites',
+    icon: Globe2,
+    group: '资源',
+  },
+  {
+    to: '/settings',
+    label: '设置',
+    keywords: 'settings shezhi',
+    icon: Settings,
+    group: '系统',
+  },
 ]

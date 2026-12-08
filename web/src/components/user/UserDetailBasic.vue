@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { toDataURL } from 'qrcode'
-import { Box, Copy, QrCode, Rocket, Send } from 'lucide-vue-next'
-import { createUserSubscription, expireUserNow, getUserSubscription, resetUserToken, rotateUserSubscription, updateUser } from '@/api/users'
+import { Box, Check, Copy, Pencil, QrCode, RefreshCw, Rocket, Send } from 'lucide-vue-next'
+import { createUserSubscription, getUserSubscription, resetUserToken, rotateUserSubscription, updateUser } from '@/api/users'
 import { errorMessage } from '@/api/http'
 import type { UserDetail, UserStatus, Subscription } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -38,8 +38,6 @@ const rotatingSubscription = ref(false)
 
 const showResetTokenConfirm = ref(false)
 const resettingToken = ref(false)
-const showExpireConfirm = ref(false)
-const expiring = ref(false)
 const showRotateConfirm = ref(false)
 const showQrDialog = ref(false)
 const qrDataUrl = ref('')
@@ -217,54 +215,70 @@ async function resetToken() {
     resettingToken.value = false
   }
 }
-
-async function expireNow() {
-  expiring.value = true
-  error.value = ''
-  try {
-    const updated = await expireUserNow(props.user.id)
-    showExpireConfirm.value = false
-    emit('updated', updated)
-  } catch (err) {
-    error.value = errorMessage(err)
-  } finally {
-    expiring.value = false
-  }
-}
 </script>
 
 <template>
-  <div class="card basic-card">
-    <h2 class="card-title">
-      基本信息
-    </h2>
+  <section class="card basic-card">
+    <div class="card-head section-hd">
+      <div class="title-inline">
+        <h2 class="card-title">
+          订阅与账户资料
+        </h2>
+        <span class="card-sub">客户端订阅链接与凭证</span>
+      </div>
+      <StatusBadge v-bind="status" />
+    </div>
+
     <ErrorBanner
       :message="error"
       @dismiss="error = ''"
     />
-    <div class="info-item subscription-item">
-      <span class="info-label">订阅链接</span>
-      <span v-if="loadingSubscription">
+
+    <div class="sub-panel">
+      <div class="sub-panel-head">
+        <span class="sub-panel-label">订阅链接</span>
+        <span
+          v-if="subscription.url"
+          class="sub-panel-hint"
+        >请妥善保管，泄露后可立即轮换</span>
+      </div>
+
+      <div
+        v-if="loadingSubscription"
+        class="sub-loading"
+      >
         <LoadingSpinner size="sm" />
-      </span>
+      </div>
+
       <template v-else-if="subscription.url">
-        <span class="subscription-row">
-          <span class="sub-url-bar mono">{{ subscription.url }}</span>
-          <span class="sub-actions">
+        <div class="subscription-row">
+          <span
+            class="sub-url-bar mono"
+            :title="subscription.url"
+          >{{ subscription.url }}</span>
+          <div class="sub-actions">
             <button
               type="button"
               class="btn small"
               @click="copySub(subscription.url ?? '')"
             >
-              {{ subCopied ? '已复制' : '复制订阅' }}
+              <Check
+                v-if="subCopied"
+                :size="13"
+              />
+              <Copy
+                v-else
+                :size="13"
+              />
+              {{ subCopied ? '已复制' : '复制' }}
             </button>
             <button
               type="button"
               class="btn secondary small"
               @click="showQrDialog = true"
             >
-              <QrCode :size="14" />
-              扫码导入
+              <QrCode :size="13" />
+              扫码
             </button>
             <button
               type="button"
@@ -272,18 +286,21 @@ async function expireNow() {
               :disabled="rotatingSubscription"
               @click="showRotateConfirm = true"
             >
+              <RefreshCw :size="13" />
               {{ rotatingSubscription ? '轮换中…' : '轮换' }}
             </button>
-          </span>
-        </span>
-        <div class="client-grid-head">
-          <span>快捷一键导入到客户端：</span>
-          <span class="client-grid-hint">点击直接唤起客户端</span>
+          </div>
         </div>
+
+        <div class="client-grid-head">
+          <span>快捷导入客户端</span>
+          <span class="client-grid-hint">点击直接唤起或复制链接</span>
+        </div>
+
         <div class="client-grid">
           <div class="client-card accent-info">
             <span class="client-icon">
-              <Send :size="18" />
+              <Send :size="15" />
             </span>
             <div class="client-info">
               <span class="client-name">Clash / Verge</span>
@@ -291,7 +308,7 @@ async function expireNow() {
             </div>
             <button
               type="button"
-              class="client-btn"
+              class="btn secondary small"
               @click="openDeepLink(clashLink)"
             >
               导入
@@ -299,15 +316,15 @@ async function expireNow() {
           </div>
           <div class="client-card accent-purple">
             <span class="client-icon">
-              <Rocket :size="18" />
+              <Rocket :size="15" />
             </span>
             <div class="client-info">
-              <span class="client-name">小火箭 Shadowrocket</span>
-              <span class="client-desc">iOS 专属导入</span>
+              <span class="client-name">Shadowrocket</span>
+              <span class="client-desc">iOS 小火箭导入</span>
             </div>
             <button
               type="button"
-              class="client-btn"
+              class="btn secondary small"
               @click="openDeepLink(shadowrocketLink)"
             >
               导入
@@ -315,7 +332,7 @@ async function expireNow() {
           </div>
           <div class="client-card accent-warning">
             <span class="client-icon">
-              <Box :size="18" />
+              <Box :size="15" />
             </span>
             <div class="client-info">
               <span class="client-name">Sing-box</span>
@@ -323,7 +340,7 @@ async function expireNow() {
             </div>
             <button
               type="button"
-              class="client-btn"
+              class="btn secondary small"
               @click="openDeepLink(singBoxLink)"
             >
               导入
@@ -331,15 +348,15 @@ async function expireNow() {
           </div>
           <div class="client-card accent-success">
             <span class="client-icon">
-              <Copy :size="18" />
+              <Copy :size="15" />
             </span>
             <div class="client-info">
               <span class="client-name">v2rayN / Nekobox</span>
-              <span class="client-desc">点击复制订阅链接</span>
+              <span class="client-desc">复制订阅地址</span>
             </div>
             <button
               type="button"
-              class="client-btn"
+              class="btn secondary small"
               @click="copySubscriptionLink"
             >
               {{ linkCopied ? '已复制' : '复制' }}
@@ -347,128 +364,133 @@ async function expireNow() {
           </div>
         </div>
       </template>
-      <button
+
+      <div
         v-else
-        type="button"
-        class="btn small"
-        @click="provisionSubscription"
+        class="sub-empty"
       >
-        生成订阅链接
-      </button>
+        <span class="text-secondary">尚未为该用户生成订阅链接</span>
+        <button
+          type="button"
+          class="btn small"
+          @click="provisionSubscription"
+        >
+          生成订阅链接
+        </button>
+      </div>
     </div>
-    <div class="info-grid user-info-grid">
-      <h3 class="user-info-heading">
+
+    <div class="account-section">
+      <h3 class="account-heading">
         账户资料
       </h3>
-      <div class="info-item">
-        <span class="info-label">用户 ID</span>
-        <span>{{ props.user.id }}</span>
-      </div>
-      <div class="info-item">
-        <span class="info-label">UUID</span>
-        <CopyText
-          class="mono uuid-value"
-          :text="props.user.uuid"
-        />
-      </div>
-      <div class="info-item">
-        <span class="info-label">用户名</span>
-        <span
-          v-if="!editingUsername"
-          class="status-row"
+      <dl class="account-kv-grid">
+        <div class="kv-cell">
+          <dt>用户 ID</dt>
+          <dd class="mono">
+            #{{ props.user.id }}
+          </dd>
+        </div>
+        <div class="kv-cell">
+          <dt>用户名</dt>
+          <dd>
+            <span
+              v-if="!editingUsername"
+              class="inline-val"
+            >
+              <span>{{ props.user.username }}</span>
+              <button
+                type="button"
+                class="btn ghost small"
+                @click="editingUsername = true"
+              >
+                <Pencil :size="12" />
+                编辑
+              </button>
+            </span>
+            <span
+              v-else
+              class="username-edit"
+            >
+              <input
+                v-model="usernameDraft"
+                type="text"
+                maxlength="64"
+                :disabled="savingUsername"
+                @keyup.enter="saveUsername"
+                @keyup.esc="editingUsername = false"
+              >
+              <button
+                type="button"
+                class="btn small"
+                :disabled="savingUsername"
+                @click="saveUsername"
+              >
+                保存
+              </button>
+              <button
+                type="button"
+                class="btn secondary small"
+                :disabled="savingUsername"
+                @click="editingUsername = false; usernameDraft = props.user.username"
+              >
+                取消
+              </button>
+            </span>
+          </dd>
+        </div>
+        <div class="kv-cell">
+          <dt>UUID</dt>
+          <dd>
+            <CopyText
+              class="mono uuid-value"
+              :text="props.user.uuid"
+            />
+          </dd>
+        </div>
+        <div class="kv-cell">
+          <dt>启用状态</dt>
+          <dd>
+            <ToggleSwitch
+              :model-value="statusDraft === 'active'"
+              :disabled="savingStatus"
+              label="启用用户"
+              @update:model-value="saveStatus"
+            />
+          </dd>
+        </div>
+        <div class="kv-cell">
+          <dt>创建时间</dt>
+          <dd class="mono text-secondary">
+            {{ formatDateTime(props.user.created_at) }}
+          </dd>
+        </div>
+        <div
+          class="kv-cell"
+          :class="{ 'span-all': Boolean(tokenRevealed), stack: Boolean(tokenRevealed) }"
         >
-          <span>{{ props.user.username }}</span>
-          <button
-            type="button"
-            class="btn secondary small"
-            @click="editingUsername = true"
-          >
-            编辑
-          </button>
-        </span>
-        <span
-          v-else
-          class="username-edit"
-        >
-          <input
-            v-model="usernameDraft"
-            type="text"
-            maxlength="64"
-            :disabled="savingUsername"
-            @keyup.enter="saveUsername"
-            @keyup.esc="editingUsername = false"
-          >
-          <button
-            type="button"
-            class="btn small"
-            :disabled="savingUsername"
-            @click="saveUsername"
-          >
-            保存
-          </button>
-          <button
-            type="button"
-            class="btn secondary small"
-            :disabled="savingUsername"
-            @click="editingUsername = false; usernameDraft = props.user.username"
-          >
-            取消
-          </button>
-        </span>
-      </div>
-      <div class="info-item">
-        <span class="info-label">状态</span>
-        <span class="status-row">
-          <StatusBadge v-bind="status" />
-          <ToggleSwitch
-            :model-value="statusDraft === 'active'"
-            :disabled="savingStatus"
-            label="启用用户"
-            @update:model-value="saveStatus"
-          />
-        </span>
-      </div>
-      <div class="info-item">
-        <span class="info-label">创建时间</span>
-        <span>{{ formatDateTime(props.user.created_at) }}</span>
-      </div>
-      <div class="info-item token-item">
-        <span class="info-label">Token</span>
-        <span
-          v-if="tokenRevealed"
-          class="token-body"
-        >
-          <OneTimeSecret
-            label="新 Token（旧 Token 已失效）"
-            :value="tokenRevealed"
-          />
-        </span>
-        <span
-          v-else
-          class="token-body"
-        >
-          <span class="masked">••••••••••••</span>
-        </span>
-      </div>
-      <div class="info-item actions-item">
-        <span class="info-label">操作</span>
-        <span class="actions-row">
-          <button
-            type="button"
-            class="btn secondary small"
-            @click="showResetTokenConfirm = true"
-          >
-            重置 Token
-          </button>
-          <button
-            type="button"
-            class="btn danger secondary small"
-            @click="showExpireConfirm = true"
-          >
-            立即过期
-          </button>
-        </span>
-      </div>
+          <dt>Token</dt>
+          <dd v-if="tokenRevealed">
+            <div class="token-body">
+              <OneTimeSecret
+                label="新 Token（旧 Token 已失效）"
+                :value="tokenRevealed"
+              />
+            </div>
+          </dd>
+          <dd v-else>
+            <span class="masked mono">••••••••••••</span>
+            <button
+              type="button"
+              class="btn ghost small"
+              @click="showResetTokenConfirm = true"
+            >
+              <RefreshCw :size="12" />
+              重置
+            </button>
+          </dd>
+        </div>
+      </dl>
     </div>
 
     <ConfirmDialog
@@ -479,17 +501,6 @@ async function expireNow() {
       :loading="resettingToken"
       @cancel="showResetTokenConfirm = false"
       @confirm="resetToken"
-    />
-
-    <ConfirmDialog
-      :open="showExpireConfirm"
-      title="立即过期"
-      :message="`确定让用户 #${props.user.id} 立即过期吗？\n到期时间将设为当前时间，该用户将无法使用任何节点。`"
-      danger
-      confirm-text="立即过期"
-      :loading="expiring"
-      @cancel="showExpireConfirm = false"
-      @confirm="expireNow"
     />
 
     <ConfirmDialog
@@ -538,39 +549,84 @@ async function expireNow() {
         </button>
       </template>
     </ModalDialog>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-.subscription-item {
+.section-hd {
+  margin-bottom: 14px;
+}
+
+.title-inline {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.sub-panel {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-bottom: 20px;
-  padding: 16px;
+  margin-bottom: 18px;
+  padding: 14px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-muted);
 }
 
+.sub-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sub-panel-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.sub-panel-hint {
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+}
+
+.sub-loading {
+  display: flex;
+  padding: 6px 0;
+}
+
+.sub-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
 .subscription-row {
   display: flex;
   align-items: center;
-  gap: var(--spacing-sm);
+  gap: 8px;
   flex-wrap: wrap;
   min-width: 0;
 }
 
 .sub-url-bar {
   flex: 1;
-  min-width: 200px;
+  min-width: 180px;
   overflow: hidden;
-  padding: 8px 12px;
+  padding: 7px 10px;
   border: 1px solid var(--color-code-border);
   border-radius: var(--radius-sm);
-  background: var(--color-code-bg);
+  background: var(--color-surface);
   color: var(--color-text);
-  font-size: var(--font-size-xs);
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -588,19 +644,21 @@ async function expireNow() {
   justify-content: space-between;
   gap: var(--spacing-sm);
   margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border);
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: 11.5px;
   font-weight: 600;
 }
 
 .client-grid-hint {
-  font-size: var(--font-size-xs);
+  font-size: 11.5px;
   font-weight: 400;
 }
 
 .client-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -609,11 +667,11 @@ async function expireNow() {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  padding: 10px 12px;
+  padding: 9px 10px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .client-card:hover {
@@ -621,36 +679,19 @@ async function expireNow() {
   box-shadow: var(--shadow-sm);
 }
 
-.client-btn {
+.client-icon {
   display: inline-flex;
+  width: 30px;
+  height: 30px;
   flex: none;
   align-items: center;
   justify-content: center;
-  min-height: 28px;
-  padding: 3px 12px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-full);
-  font-size: var(--font-size-xs);
-  font-weight: 650;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: filter 0.15s ease, transform 0.12s ease;
-}
-
-.client-btn:hover {
-  filter: brightness(0.95);
-}
-
-.client-btn:active {
-  transform: translateY(1px);
+  border-radius: var(--radius-sm);
+  background: var(--color-sunken);
+  color: var(--color-text-secondary);
 }
 
 .accent-info .client-icon {
-  background: var(--color-info-soft);
-  color: var(--color-info);
-}
-
-.accent-info .client-btn {
   background: var(--color-info-soft);
   color: var(--color-info);
 }
@@ -660,17 +701,7 @@ async function expireNow() {
   color: var(--color-badge-purple);
 }
 
-.accent-purple .client-btn {
-  background: var(--color-badge-purple-soft);
-  color: var(--color-badge-purple);
-}
-
 .accent-warning .client-icon {
-  background: var(--color-warning-soft);
-  color: var(--color-warning);
-}
-
-.accent-warning .client-btn {
   background: var(--color-warning-soft);
   color: var(--color-warning);
 }
@@ -678,23 +709,6 @@ async function expireNow() {
 .accent-success .client-icon {
   background: var(--color-success-soft);
   color: var(--color-success);
-}
-
-.accent-success .client-btn {
-  background: var(--color-success-soft);
-  color: var(--color-success);
-}
-
-.client-icon {
-  display: inline-flex;
-  width: 34px;
-  height: 34px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-md);
-  background: var(--color-surface-muted);
-  color: var(--color-text-secondary);
 }
 
 .client-info {
@@ -706,13 +720,109 @@ async function expireNow() {
 }
 
 .client-name {
-  font-size: var(--font-size-sm);
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .client-desc {
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.account-heading {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.account-kv-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px 28px;
+  margin: 0;
+}
+
+.kv-cell {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.kv-cell dt {
+  color: var(--color-text-secondary);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.kv-cell dd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text);
+  font-weight: 520;
+  overflow-wrap: anywhere;
+}
+
+.kv-cell.span-all {
+  grid-column: 1 / -1;
+}
+
+.kv-cell.stack {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.inline-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.uuid-value {
+  max-width: 100%;
+}
+
+.username-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.username-edit input {
+  width: 160px;
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+
+.token-body {
+  width: 100%;
+}
+
+.masked {
+  letter-spacing: 2px;
+  color: var(--color-text-secondary);
 }
 
 .qr-body {
@@ -736,114 +846,15 @@ async function expireNow() {
   text-align: center;
 }
 
-.basic-card .user-info-grid {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0 var(--spacing-xl);
-  padding: 0;
-}
-
-.user-info-heading {
-  grid-column: 1 / -1;
-  margin: 0 0 4px;
-  padding: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.user-info-grid > .info-item:not(.actions-item) {
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-md);
-  min-width: 0;
-  min-height: 50px;
-  padding: 9px 0;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.user-info-grid > .info-item:not(.actions-item) > :last-child {
-  min-width: 0;
-  font-size: var(--font-size-sm);
-  font-weight: 550;
-  text-align: right;
-}
-
-.user-info-grid .info-label {
-  flex: none;
-}
-
-.uuid-value {
-  max-width: 100%;
-}
-
-.basic-card .info-label {
-  font-weight: 500;
-}
-
 @media (min-width: 900px) {
-  .basic-card .user-info-grid {
+  .account-kv-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-.actions-item {
-  grid-column: 1 / -1;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-md);
-  margin-top: 14px;
-  padding: 12px 14px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-muted);
-}
-
-.actions-item .actions-row {
-  margin-left: auto;
-}
-
-.status-row {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-sm);
-  flex-wrap: wrap;
-}
-
-.actions-row {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-sm);
-  flex-wrap: wrap;
-}
-
-.username-edit {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-sm);
-  flex-wrap: wrap;
-}
-
-.username-edit input {
-  width: 200px;
-}
-
-.token-body {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-sm);
-  flex-wrap: wrap;
-}
-
-.token-item .token-body {
-  width: 100%;
-}
-
-.masked {
-  letter-spacing: 2px;
-  color: var(--color-text-secondary);
+@media (max-width: 640px) {
+  .client-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

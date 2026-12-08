@@ -158,6 +158,12 @@ export type TrafficSeries = {
   series: TrafficPoint[]
 }
 
+export type TrafficQueryParams = {
+  from?: string | null
+  to?: string | null
+  bucket?: TrafficBucket
+}
+
 export type BillingCycle = 'monthly' | 'quarterly' | 'semiannual' | 'yearly' | 'one_time'
 export type TrafficAccounting = 'sum' | 'max'
 

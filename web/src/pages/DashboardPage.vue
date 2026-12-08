@@ -2,9 +2,11 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  ArrowDownUp,
+  Activity,
   ChevronRight,
+  Clock,
   Cpu,
+  Database,
   MonitorSmartphone,
   Plus,
   RefreshCw,
@@ -13,130 +15,278 @@ import {
   Users,
   Waypoints,
 } from 'lucide-vue-next'
-import { getDashboardUserTraffic } from '@/api/dashboard'
+import { getDashboardTraffic, getDashboardUserTraffic } from '@/api/dashboard'
 import { errorMessage } from '@/api/http'
 import { listNodes } from '@/api/nodes'
 import { listServers } from '@/api/servers'
+import { listUsers } from '@/api/users'
 import type {
   DashboardUserTraffic,
   DashboardUserTrafficItem,
   DashboardUserTrafficRange,
   Server as ServerItem,
+  TrafficQueryParams,
+  User as UserItem,
 } from '@/api/types'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import RankList, { type RankListItem } from '@/components/RankList.vue'
+import ServerFormDialog from '@/components/ServerFormDialog.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
-import UserCreateDialog from '@/components/UserCreateDialog.vue'
+import TrafficTrendCard from '@/components/TrafficTrendCard.vue'
 import MetricStrip, { type MetricStripItem } from '@/components/ui/MetricStrip.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useOverviewStore } from '@/stores/overview'
+import { useToastStore } from '@/stores/toast'
+import { avatarColor, nameInitials, regionCode } from '@/utils/avatar'
 import { formatBytes, formatRelative } from '@/utils/format'
-import { userStatusInfo } from '@/utils/labels'
+import { serverStatusInfo, userStatusInfo } from '@/utils/labels'
 
-type AttentionItem = {
-  server: ServerItem
-  kind: 'offline' | 'load'
+type AttentionEntry = {
+  id: string
+  tone: 'danger' | 'warning' | 'info'
+  icon: typeof ServerOff
+  title: string
   detail: string
+  to: string
   severity: number
 }
 
 const router = useRouter()
+const auth = useAuthStore()
 const overview = useOverviewStore()
-const showCreate = ref(false)
+const toast = useToastStore()
+
+const showCreateServer = ref(false)
 const refreshing = ref(false)
 const overviewErrorVisible = ref(true)
 
 const traffic = ref<DashboardUserTraffic | null>(null)
 const trafficRange = ref<DashboardUserTrafficRange>('today')
+const trendCardRef = ref<InstanceType<typeof TrafficTrendCard> | null>(null)
 const trafficRangeOptions: Array<{ value: DashboardUserTrafficRange; label: string }> = [
   { value: 'today', label: '今日' },
   { value: 'total', label: '累计' },
 ]
+const rankMode = ref<'users' | 'nodes'>('users')
+const rankModeOptions: Array<{ value: 'users' | 'nodes'; label: string }> = [
+  { value: 'users', label: '用户' },
+  { value: 'nodes', label: '节点' },
+]
+
 const trafficLoading = ref(false)
 const trafficError = ref('')
 const trafficQuery = ref('')
 const expandedUsers = ref<Set<number>>(new Set())
 let trafficRequestId = 0
 
+const servers = ref<ServerItem[]>([])
+const serversLoading = ref(false)
+const serversError = ref('')
+const serversLoaded = ref(false)
+
+const usersSnapshot = ref<UserItem[]>([])
+const activeNodeTotal = ref<number | null>(null)
+const totalNodeCount = ref<number | null>(null)
+const nodeCountLoading = ref(false)
+
 const trafficInitialLoading = computed(() => trafficLoading.value && traffic.value === null)
 
-const attentionServers = ref<ServerItem[]>([])
-const attentionLoading = ref(false)
-const attentionError = ref('')
-const attentionComplete = ref(false)
-const activeNodeTotal = ref<number | null>(null)
-const activeNodeLoading = ref(false)
-const activeNodeError = ref('')
+const greeting = computed(() => {
+  const hr = new Date().getHours()
+  const prefix = hr < 6 ? '夜深了' : hr < 12 ? '早上好' : hr < 18 ? '下午好' : '晚上好'
+  return `${prefix}，${auth.username || 'admin'}`
+})
+
+const headerSubtitle = computed(() => {
+  const stats = overview.stats
+  if (!stats) return '正在汇总服务器、节点与流量状态…'
+  return `${stats.servers_online}/${stats.servers_total} 台服务器在线 · ${stats.users_online} 位用户在线 · 今日已转发 ${formatBytes(stats.traffic_today_bytes)}`
+})
 
 const trafficColumns: Column[] = [
   { key: 'username', label: '用户' },
-  { key: 'status', label: '状态', width: '82px' },
-  { key: 'upload_bytes', label: '上传', align: 'right', width: '110px' },
-  { key: 'download_bytes', label: '下载', align: 'right', width: '110px' },
-  { key: 'total_bytes', label: '合计', align: 'right', width: '110px' },
-  { key: 'quota', label: '配额使用', width: '190px' },
-  { key: 'expand', label: '', width: '40px' },
+  { key: 'status', label: '状态', width: '90px' },
+  { key: 'upload_bytes', label: '↑ 上传', align: 'right', width: '105px' },
+  { key: 'download_bytes', label: '↓ 下载', align: 'right', width: '105px' },
+  { key: 'total_bytes', label: '合计', align: 'right', width: '105px' },
+  { key: 'quota', label: '配额使用', width: '175px' },
+  { key: 'expand', label: '', width: '36px' },
 ]
 
-function ratioPercent(part: number, total: number): number {
-  if (total <= 0) return 0
-  return Math.min(100, (part / total) * 100)
+function splitBytesParts(bytes: number): { value: string; unit: string } {
+  const formatted = formatBytes(bytes)
+  const [val = '0', unit = 'B'] = formatted.split(' ')
+  return { value: val, unit }
 }
 
 const metrics = computed<MetricStripItem[]>(() => {
   const stats = overview.stats
-  const serversWarning = stats !== null && stats.servers_online < stats.servers_total
+  const offlineCount = stats ? Math.max(0, stats.servers_total - stats.servers_online) : 0
+  const todayParts = stats ? splitBytesParts(stats.traffic_today_bytes) : null
+  const activeRatio = stats && stats.users_total > 0 ? Math.round((stats.users_online / stats.users_total) * 100) : 0
+
   return [
-    {
-      key: 'servers',
-      label: '服务器在线',
-      value: stats ? stats.servers_online + ' / ' + stats.servers_total : '—',
-      hint: stats ? (serversWarning ? '有服务器需要关注' : '全部服务器正常') : '等待状态数据',
-      icon: Server,
-      tone: !stats ? 'default' : serversWarning ? 'warning' : 'success',
-      bar: {
-        percent: stats ? ratioPercent(stats.servers_online, stats.servers_total) : undefined,
-        tone: serversWarning ? 'warning' : 'success',
-      },
-    },
-    {
-      key: 'traffic',
-      label: '今日流量',
-      value: stats ? formatBytes(stats.traffic_today_bytes) : '—',
-      hint: 'UTC 0 点起',
-      icon: ArrowDownUp,
-      bar: { tone: 'purple' },
-    },
     {
       key: 'users',
       label: '用户总数',
       value: stats?.users_total ?? '—',
-      hint: stats ? '在线 ' + stats.users_online : undefined,
+      hint: stats ? `活跃占比 ${activeRatio}%` : undefined,
       icon: Users,
-      bar: { percent: stats ? ratioPercent(stats.users_online, stats.users_total) : undefined, tone: 'primary' },
     },
     {
-      key: 'devices',
-      label: '在线设备',
-      value: stats?.devices_current ?? '—',
-      hint: '按 IP 去重',
-      icon: MonitorSmartphone,
-      bar: { tone: 'success' },
+      key: 'online-users',
+      label: '在线用户',
+      value: stats?.users_online ?? '—',
+      subValue: stats ? `/ ${stats.users_total}` : undefined,
+      hint: '当前活跃会话',
+      tone: stats && stats.users_online > 0 ? 'success' : 'default',
+    },
+    {
+      key: 'servers',
+      label: '服务器',
+      value: stats?.servers_online ?? '—',
+      subValue: stats ? `/ ${stats.servers_total}` : undefined,
+      hint: stats ? (offlineCount > 0 ? `${offlineCount} 台离线` : '全部在线') : undefined,
+      icon: Server,
+      tone: offlineCount > 0 ? 'danger' : 'default',
     },
     {
       key: 'nodes',
       label: '运行节点',
-      value: activeNodeLoading.value ? '…' : (activeNodeTotal.value ?? '—'),
-      hint: '当前启用',
+      value: nodeCountLoading.value ? '…' : (activeNodeTotal.value ?? '—'),
+      subValue: totalNodeCount.value !== null ? `/ ${totalNodeCount.value}` : undefined,
+      hint: '当前启用 inbound',
       icon: Waypoints,
-      tone: activeNodeError.value ? 'warning' : 'default',
-      bar: { tone: 'primary' },
+    },
+    {
+      key: 'traffic',
+      label: '今日流量',
+      value: todayParts ? todayParts.value : '—',
+      subValue: todayParts ? todayParts.unit : undefined,
+      hint: 'UTC 0 点起累计',
+      icon: Activity,
+    },
+    {
+      key: 'devices',
+      label: '当前设备',
+      value: stats?.devices_current ?? '—',
+      hint: '按来源 IP 去重',
+      icon: MonitorSmartphone,
     },
   ]
+})
+
+const attentionItems = computed<AttentionEntry[]>(() => {
+  const result: AttentionEntry[] = []
+  const now = Date.now()
+
+  for (const s of servers.value) {
+    if (s.status === 'offline') {
+      result.push({
+        id: `srv-off-${s.id}`,
+        tone: 'danger',
+        icon: ServerOff,
+        title: `${s.name} 离线`,
+        detail: `最后心跳${s.last_seen_at ? '于 ' + formatRelative(s.last_seen_at) : '从未上报'} · 影响 ${s.node_count} 个节点`,
+        to: `/servers/${s.id}`,
+        severity: 300,
+      })
+      continue
+    }
+
+    if (s.status === 'active') {
+      const peak = Math.max(s.cpu_percent, s.memory_percent, s.disk_percent)
+      if (peak >= 80) {
+        const highParts = [
+          ['CPU', s.cpu_percent],
+          ['内存', s.memory_percent],
+          ['磁盘', s.disk_percent],
+        ]
+          .filter(([, v]) => Number(v) >= 80)
+          .map(([k, v]) => `${k} ${Number(v).toFixed(0)}%`)
+        result.push({
+          id: `srv-load-${s.id}`,
+          tone: peak >= 90 ? 'danger' : 'warning',
+          icon: Cpu,
+          title: `${s.name} 负载偏高`,
+          detail: highParts.join(' · '),
+          to: `/servers/${s.id}`,
+          severity: 200 + peak,
+        })
+      }
+
+      if (s.traffic_limit_bytes > 0) {
+        const pct = (s.monthly_used_bytes / s.traffic_limit_bytes) * 100
+        if (pct >= 85) {
+          result.push({
+            id: `srv-bw-${s.id}`,
+            tone: pct >= 95 ? 'danger' : 'warning',
+            icon: Database,
+            title: `${s.name} 月流量 ${Math.round(pct)}%`,
+            detail: `${formatBytes(s.monthly_used_bytes)} / ${formatBytes(s.traffic_limit_bytes)}`,
+            to: `/servers/${s.id}`,
+            severity: 150 + pct,
+          })
+        }
+      }
+
+      if (s.expires_at) {
+        const days = Math.ceil((new Date(s.expires_at).getTime() - now) / 86_400_000)
+        if (days <= 10) {
+          result.push({
+            id: `srv-exp-${s.id}`,
+            tone: days <= 3 ? 'danger' : 'warning',
+            icon: Clock,
+            title: days <= 0 ? `${s.name} 已到期` : `${s.name} ${days} 天后到期`,
+            detail: '建议及时续费避免节点中断',
+            to: `/servers/${s.id}`,
+            severity: 140 - days,
+          })
+        }
+      }
+    }
+  }
+
+  const expiringUsers = usersSnapshot.value.filter((u) => {
+    if (u.status !== 'active' || !u.expires_at) return false
+    const diff = new Date(u.expires_at).getTime() - now
+    return diff > 0 && diff <= 7 * 86_400_000
+  })
+  if (expiringUsers.length > 0) {
+    const names = expiringUsers.slice(0, 3).map((u) => u.username).join('、')
+    result.push({
+      id: 'usr-expiring',
+      tone: 'info',
+      icon: Users,
+      title: `${expiringUsers.length} 位用户 7 天内到期`,
+      detail: expiringUsers.length > 3 ? `${names} 等` : names,
+      to: '/users',
+      severity: 90,
+    })
+  }
+
+  const nearQuotaUsers = usersSnapshot.value.filter(
+    (u) => u.status === 'active' && u.transfer_enable > 0 && u.used_bytes / u.transfer_enable >= 0.9,
+  )
+  if (nearQuotaUsers.length > 0) {
+    const names = nearQuotaUsers.slice(0, 3).map((u) => u.username).join('、')
+    result.push({
+      id: 'usr-quota',
+      tone: 'info',
+      icon: Database,
+      title: `${nearQuotaUsers.length} 位用户流量超过 90%`,
+      detail: nearQuotaUsers.length > 3 ? `${names} 等` : names,
+      to: '/users',
+      severity: 80,
+    })
+  }
+
+  return result.sort((a, b) => b.severity - a.severity).slice(0, 8)
 })
 
 const filteredTraffic = computed(() => {
@@ -148,88 +298,59 @@ const filteredTraffic = computed(() => {
 
 const RANK_LIMIT = 8
 
+const userRankItems = computed<RankListItem[]>(() => {
+  const users = (traffic.value?.items ?? []).filter((item) => item.total_bytes > 0)
+  const sorted = users.slice().sort((a, b) => b.total_bytes - a.total_bytes || a.user_id - b.user_id).slice(0, RANK_LIMIT)
+  const topMax = sorted[0]?.total_bytes ?? 1
+  return sorted.map((item) => ({
+    key: item.user_id,
+    name: item.username,
+    sub: item.transfer_enable > 0 ? `配额 ${formatBytes(item.transfer_enable)}` : '不限配额',
+    value: formatBytes(item.total_bytes),
+    percent: (item.total_bytes / topMax) * 100,
+    uploadRatio: item.total_bytes > 0 ? (item.upload_bytes / item.total_bytes) * 100 : 0,
+    to: `/users/${item.user_id}`,
+    avatarText: nameInitials(item.username),
+    avatarBg: avatarColor(item.user_id),
+  }))
+})
+
 const nodeRankItems = computed<RankListItem[]>(() => {
-  const byNode = new Map<number, { name: string; server: string; bytes: number }>()
+  const byNode = new Map<number, { name: string; server: string; up: number; down: number; total: number }>()
   for (const user of traffic.value?.items ?? []) {
     for (const node of user.nodes) {
-      const entry = byNode.get(node.node_id)
-      if (entry) {
-        entry.bytes += node.total_bytes
+      const existing = byNode.get(node.node_id)
+      if (existing) {
+        existing.up += node.upload_bytes
+        existing.down += node.download_bytes
+        existing.total += node.total_bytes
       } else {
         byNode.set(node.node_id, {
           name: node.node_name,
           server: node.server_name,
-          bytes: node.total_bytes,
+          up: node.upload_bytes,
+          down: node.download_bytes,
+          total: node.total_bytes,
         })
       }
     }
   }
-  const grandTotal = [...byNode.values()].reduce((sum, entry) => sum + entry.bytes, 0)
-  return [...byNode.entries()]
-    .filter(([, entry]) => entry.bytes > 0)
-    .sort((a, b) => b[1].bytes - a[1].bytes || a[0] - b[0])
+  const sorted = [...byNode.entries()]
+    .filter(([, entry]) => entry.total > 0)
+    .sort((a, b) => b[1].total - a[1].total || a[0] - b[0])
     .slice(0, RANK_LIMIT)
-    .map(([nodeId, entry]) => ({
-      key: nodeId,
-      name: entry.name,
-      sub: entry.server,
-      value: formatBytes(entry.bytes),
-      percent: grandTotal > 0 ? (entry.bytes / grandTotal) * 100 : 0,
-    }))
+  const topMax = sorted[0]?.[1].total ?? 1
+  return sorted.map(([nodeId, entry]) => ({
+    key: nodeId,
+    name: entry.name,
+    sub: entry.server,
+    value: formatBytes(entry.total),
+    percent: (entry.total / topMax) * 100,
+    uploadRatio: entry.total > 0 ? (entry.up / entry.total) * 100 : 0,
+  }))
 })
 
-const userRankItems = computed<RankListItem[]>(() => {
-  const users = (traffic.value?.items ?? []).filter((item) => item.total_bytes > 0)
-  const grandTotal = users.reduce((sum, item) => sum + item.total_bytes, 0)
-  return users
-    .slice()
-    .sort((a, b) => b.total_bytes - a.total_bytes || a.user_id - b.user_id)
-    .slice(0, RANK_LIMIT)
-    .map((item) => ({
-      key: item.user_id,
-      name: item.username,
-      sub: item.transfer_enable > 0 ? '配额 ' + formatBytes(item.transfer_enable) : '不限配额',
-      value: formatBytes(item.total_bytes),
-      percent: grandTotal > 0 ? (item.total_bytes / grandTotal) * 100 : 0,
-    }))
-})
-
-const attentionItems = computed<AttentionItem[]>(() => {
-  const result: AttentionItem[] = []
-  for (const server of attentionServers.value) {
-    if (server.status === 'offline') {
-      result.push({
-        server,
-        kind: 'offline',
-        detail:
-          '最后心跳' +
-          (server.last_seen_at ? '于 ' + formatRelative(server.last_seen_at) : '从未上报') +
-          '，关联 ' +
-          server.node_count +
-          ' 个节点',
-        severity: 200,
-      })
-      continue
-    }
-    if (server.status !== 'active') continue
-    const load = Math.max(server.cpu_percent, server.memory_percent, server.disk_percent)
-    if (load < 80) continue
-    const parts = [
-      ['CPU', server.cpu_percent],
-      ['内存', server.memory_percent],
-      ['磁盘', server.disk_percent],
-    ]
-      .filter((entry) => Number(entry[1]) >= 80)
-      .map((entry) => entry[0] + ' ' + Number(entry[1]).toFixed(0) + '%')
-    result.push({
-      server,
-      kind: 'load',
-      detail: '当前' + parts.join('、'),
-      severity: load,
-    })
-  }
-  return result.sort((a, b) => b.severity - a.severity)
-})
+const activeRankItems = computed(() => (rankMode.value === 'users' ? userRankItems.value : nodeRankItems.value))
 
 watch(
   () => overview.error,
@@ -252,10 +373,9 @@ async function loadTraffic() {
   }
 }
 
-async function loadAttentionServers() {
-  attentionLoading.value = true
-  attentionError.value = ''
-  attentionComplete.value = false
+async function loadServers() {
+  serversLoading.value = true
+  serversError.value = ''
   const loaded: ServerItem[] = []
   try {
     let page = 1
@@ -267,26 +387,38 @@ async function loadAttentionServers() {
       page += 1
       if (result.items.length === 0) break
     } while (loaded.length < total)
-    attentionServers.value = loaded
-    attentionComplete.value = true
+    servers.value = loaded
+    serversLoaded.value = true
   } catch (cause) {
-    if (loaded.length > 0) attentionServers.value = loaded
-    attentionError.value = errorMessage(cause)
+    if (loaded.length > 0) servers.value = loaded
+    serversError.value = errorMessage(cause)
   } finally {
-    attentionLoading.value = false
+    serversLoading.value = false
   }
 }
 
-async function loadActiveNodeTotal() {
-  activeNodeLoading.value = true
-  activeNodeError.value = ''
+async function loadUsersSnapshot() {
   try {
-    const result = await listNodes({ status: 'active', page: 1, pageSize: 1 })
-    activeNodeTotal.value = result.total
-  } catch (cause) {
-    activeNodeError.value = errorMessage(cause)
+    const res = await listUsers({ status: 'active', page: 1, pageSize: 100 })
+    usersSnapshot.value = res.items
+  } catch {
+    // Non-critical enrichment for attention panel
+  }
+}
+
+async function loadNodeCounts() {
+  nodeCountLoading.value = true
+  try {
+    const [activeRes, allRes] = await Promise.all([
+      listNodes({ status: 'active', page: 1, pageSize: 1 }),
+      listNodes({ page: 1, pageSize: 1 }),
+    ])
+    activeNodeTotal.value = activeRes.total
+    totalNodeCount.value = allRes.total
+  } catch {
+    // Keep last good value
   } finally {
-    activeNodeLoading.value = false
+    nodeCountLoading.value = false
   }
 }
 
@@ -308,14 +440,27 @@ function onRowClick(item: DashboardUserTrafficItem) {
   toggleExpand(item.user_id)
 }
 
+function onRankSelect(item: RankListItem) {
+  if (item.to) void router.push(item.to)
+}
+
 function quotaPercent(item: DashboardUserTrafficItem): number {
   if (item.transfer_enable <= 0) return 0
   return Math.min(100, (item.total_bytes / item.transfer_enable) * 100)
 }
 
 function quotaText(item: DashboardUserTrafficItem): string {
-  if (item.transfer_enable <= 0) return formatBytes(item.total_bytes) + ' / 不限'
-  return formatBytes(item.total_bytes) + ' / ' + formatBytes(item.transfer_enable)
+  if (item.transfer_enable <= 0) return `${formatBytes(item.total_bytes)} / 不限`
+  return `${formatBytes(item.total_bytes)} / ${formatBytes(item.transfer_enable)}`
+}
+
+function serverTrafficPercent(s: ServerItem): number {
+  if (s.traffic_limit_bytes <= 0) return 0
+  return Math.min(100, Math.round((s.monthly_used_bytes / s.traffic_limit_bytes) * 100))
+}
+
+function loadGlobalTraffic(params: TrafficQueryParams) {
+  return getDashboardTraffic(params)
 }
 
 async function refreshDashboard() {
@@ -325,23 +470,27 @@ async function refreshDashboard() {
     await Promise.allSettled([
       overview.refresh(),
       loadTraffic(),
-      loadAttentionServers(),
-      loadActiveNodeTotal(),
+      trendCardRef.value?.refresh(),
+      loadServers(),
+      loadNodeCounts(),
+      loadUsersSnapshot(),
     ])
+    toast.show('已刷新数据')
   } finally {
     refreshing.value = false
   }
 }
 
-function handleUserCreated() {
-  void overview.refresh().catch(() => undefined)
-  void loadTraffic()
+function handleServerCreated(id: number) {
+  toast.show('服务器已创建，前往 Agent 页安装', 'success')
+  void router.push({ path: `/servers/${id}`, query: { tab: 'agent' } })
 }
 
 onMounted(() => {
   void loadTraffic()
-  void loadAttentionServers()
-  void loadActiveNodeTotal()
+  void loadServers()
+  void loadNodeCounts()
+  void loadUsersSnapshot()
 })
 
 onUnmounted(() => {
@@ -352,8 +501,8 @@ onUnmounted(() => {
 <template>
   <section class="page">
     <PageHeader
-      title="监控大盘"
-      subtitle="实时查看服务器、节点、用户与流量状态"
+      :title="greeting"
+      :subtitle="headerSubtitle"
     >
       <template #actions>
         <button
@@ -363,18 +512,19 @@ onUnmounted(() => {
           @click="refreshDashboard"
         >
           <RefreshCw
-            :size="15"
+            :size="14"
+            :class="{ spin: refreshing }"
             aria-hidden="true"
           />
-          {{ refreshing ? '刷新中' : '刷新数据' }}
+          <span>{{ refreshing ? '刷新中' : '刷新' }}</span>
         </button>
         <button
           type="button"
           class="btn"
-          @click="showCreate = true"
+          @click="showCreateServer = true"
         >
-          <Plus :size="15" />
-          创建用户
+          <Plus :size="14" />
+          <span>添加服务器</span>
         </button>
       </template>
     </PageHeader>
@@ -391,66 +541,239 @@ onUnmounted(() => {
       aria-label="运营关键指标"
     />
 
-    <div class="rank-grid">
-      <section
-        class="card rank-card"
-        aria-labelledby="node-rank-title"
+    <div class="dash-grid">
+      <TrafficTrendCard
+        ref="trendCardRef"
+        title="流量趋势"
+        subtitle="全部节点合计"
+        :load="loadGlobalTraffic"
+      />
+
+      <aside
+        class="card attention-card"
+        aria-labelledby="attention-title"
       >
-        <div class="card-head">
+        <div class="attention-head">
           <h2
-            id="node-rank-title"
-            class="card-title rank-title"
+            id="attention-title"
+            class="card-title"
           >
-            <Waypoints
-              :size="16"
+            需要关注
+          </h2>
+          <span
+            class="attention-badge mono"
+            :class="attentionItems.length > 0 ? 'alert' : 'ok'"
+          >{{ attentionItems.length }}</span>
+          <span class="attention-sub">自动汇总</span>
+        </div>
+
+        <div
+          v-if="serversLoading && !serversLoaded"
+          class="attention-loading"
+        >
+          <span
+            v-for="n in 3"
+            :key="n"
+            class="skeleton attention-skeleton"
+          />
+        </div>
+        <div
+          v-else-if="attentionItems.length === 0"
+          class="attention-empty"
+        >
+          一切正常 ✓
+        </div>
+        <div
+          v-else
+          class="attention-list"
+        >
+          <RouterLink
+            v-for="item in attentionItems"
+            :key="item.id"
+            :to="item.to"
+            class="attention-row"
+          >
+            <span
+              class="attention-ic"
+              :class="item.tone"
+            >
+              <component
+                :is="item.icon"
+                :size="15"
+                aria-hidden="true"
+              />
+            </span>
+            <span class="attention-copy">
+              <strong>{{ item.title }}</strong>
+              <span>{{ item.detail }}</span>
+            </span>
+            <ChevronRight
+              :size="15"
+              class="attention-go"
               aria-hidden="true"
             />
-            节点流量消耗排行
-          </h2>
+          </RouterLink>
         </div>
-        <RankList
-          :items="nodeRankItems"
-          :loading="trafficInitialLoading"
-          empty-text="该范围内暂无节点流量"
+      </aside>
+    </div>
+
+    <div class="dash-grid">
+      <section
+        class="card fleet-card"
+        aria-labelledby="fleet-title"
+      >
+        <div class="card-head panel-head">
+          <div class="panel-head-left">
+            <h2
+              id="fleet-title"
+              class="card-title"
+            >
+              服务器舰队
+            </h2>
+            <span class="panel-sub">实时负载与月流量</span>
+          </div>
+          <RouterLink
+            class="btn ghost small"
+            to="/servers"
+          >
+            全部
+            <ChevronRight :size="14" />
+          </RouterLink>
+        </div>
+
+        <ErrorBanner
+          v-if="serversError"
+          :message="serversError"
+          @dismiss="serversError = ''"
         />
+
+        <div
+          v-if="serversLoading && servers.length === 0"
+          class="fleet-grid"
+        >
+          <span
+            v-for="n in 4"
+            :key="n"
+            class="skeleton fleet-skeleton"
+          />
+        </div>
+        <div
+          v-else-if="servers.length === 0"
+          class="empty-tip"
+        >
+          还没有服务器，点击右上角添加
+        </div>
+        <div
+          v-else
+          class="fleet-grid"
+        >
+          <RouterLink
+            v-for="srv in servers.slice(0, 8)"
+            :key="srv.id"
+            :to="`/servers/${srv.id}`"
+            class="fleet-tile"
+            :class="{ muted: srv.status !== 'active' }"
+          >
+            <div class="tile-top">
+              <span class="flag-badge">{{ regionCode(srv.region, srv.name) }}</span>
+              <span class="tile-name">{{ srv.name }}</span>
+              <i
+                class="status-dot"
+                :class="serverStatusInfo(srv.status).tone"
+                :title="serverStatusInfo(srv.status).label"
+              />
+            </div>
+            <div class="tile-metrics">
+              <div class="tile-met">
+                <div class="tile-met-row">
+                  <span>CPU</span>
+                  <span class="num">{{ srv.status === 'offline' ? '—' : `${Math.round(srv.cpu_percent)}%` }}</span>
+                </div>
+                <ProgressBar
+                  :percent="srv.status === 'offline' ? 0 : srv.cpu_percent"
+                  compact
+                />
+              </div>
+              <div class="tile-met">
+                <div class="tile-met-row">
+                  <span>内存</span>
+                  <span class="num">{{ srv.status === 'offline' ? '—' : `${Math.round(srv.memory_percent)}%` }}</span>
+                </div>
+                <ProgressBar
+                  :percent="srv.status === 'offline' ? 0 : srv.memory_percent"
+                  compact
+                />
+              </div>
+              <div class="tile-met">
+                <div class="tile-met-row">
+                  <span>月流量</span>
+                  <span class="num">{{ srv.traffic_limit_bytes > 0 ? `${serverTrafficPercent(srv)}%` : formatBytes(srv.monthly_used_bytes) }}</span>
+                </div>
+                <ProgressBar
+                  :percent="srv.traffic_limit_bytes > 0 ? serverTrafficPercent(srv) : 0"
+                  compact
+                />
+              </div>
+              <div class="tile-met-meta">
+                <span>在线 <strong class="num">{{ srv.online_users }}</strong></span>
+                <span>节点 <strong class="num">{{ srv.node_count }}</strong></span>
+              </div>
+            </div>
+          </RouterLink>
+        </div>
       </section>
+
       <section
         class="card rank-card"
-        aria-labelledby="user-rank-title"
+        aria-labelledby="rank-title"
       >
-        <div class="card-head">
-          <h2
-            id="user-rank-title"
-            class="card-title rank-title"
-          >
-            <Users
-              :size="16"
-              aria-hidden="true"
-            />
-            用户消耗排行
-          </h2>
+        <div class="card-head panel-head">
+          <div class="panel-head-left">
+            <h2
+              id="rank-title"
+              class="card-title"
+            >
+              流量排行
+            </h2>
+            <span
+              v-if="activeRankItems.length > 0"
+              class="rank-legend-inline"
+            >
+              <span><i class="swatch-down" />下载</span>
+              <span><i class="swatch-up" />上传</span>
+            </span>
+          </div>
+          <SegmentedControl
+            v-model="rankMode"
+            :items="rankModeOptions"
+            aria-label="排行维度"
+          />
         </div>
         <RankList
-          :items="userRankItems"
+          :items="activeRankItems"
           :loading="trafficInitialLoading"
-          empty-text="该范围内暂无用户流量"
+          :empty-text="rankMode === 'users' ? '该范围内暂无用户流量' : '该范围内暂无节点流量'"
+          @select="onRankSelect"
         />
       </section>
     </div>
 
-    <div class="data-workspace">
+    <div class="dash-grid single">
       <section
-        class="workspace-panel data-workspace-main"
+        class="card traffic-card"
         aria-labelledby="traffic-workspace-title"
       >
-        <div class="workspace-toolbar">
-          <div>
-            <h2 id="traffic-workspace-title">
-              用户流量
+        <div class="traffic-head">
+          <div class="panel-head-left">
+            <h2
+              id="traffic-workspace-title"
+              class="card-title"
+            >
+              用户流量明细
             </h2>
-            <p>{{ trafficRange === 'today' ? '今日，UTC 0 点起' : '累计使用量' }}</p>
+            <span class="panel-sub">{{ trafficRange === 'today' ? '今日 · UTC 0 点起' : '累计使用量' }}</span>
           </div>
-          <div class="workspace-controls">
+          <div class="traffic-controls">
             <SearchInput
               v-model="trafficQuery"
               placeholder="搜索用户"
@@ -465,6 +788,7 @@ onUnmounted(() => {
         </div>
 
         <ErrorBanner
+          v-if="trafficError"
           :message="trafficError"
           @dismiss="trafficError = ''"
         />
@@ -475,32 +799,45 @@ onUnmounted(() => {
           :row-key="(row) => row.user_id"
           :loading="trafficInitialLoading"
           :bordered="false"
+          clickable
           aria-label="用户流量表格"
           @row-click="onRowClick"
         >
           <template #cell-username="{ row }">
-            <span class="username">{{ row.username }}</span>
-            <span class="text-secondary user-id">#{{ row.user_id }}</span>
+            <div class="user-cell">
+              <span
+                class="mono-avatar small"
+                :style="{ background: avatarColor(row.user_id) }"
+              >{{ nameInitials(row.username) }}</span>
+              <RouterLink
+                :to="`/users/${row.user_id}`"
+                class="user-link"
+                @click.stop
+              >
+                {{ row.username }}
+              </RouterLink>
+            </div>
           </template>
           <template #cell-status="{ row }">
             <StatusBadge v-bind="userStatusInfo(row.status)" />
           </template>
           <template #cell-upload_bytes="{ row }">
-            {{ formatBytes(row.upload_bytes) }}
+            <span class="mono">{{ formatBytes(row.upload_bytes) }}</span>
           </template>
           <template #cell-download_bytes="{ row }">
-            {{ formatBytes(row.download_bytes) }}
+            <span class="mono">{{ formatBytes(row.download_bytes) }}</span>
           </template>
           <template #cell-total_bytes="{ row }">
-            {{ formatBytes(row.total_bytes) }}
+            <strong class="mono">{{ formatBytes(row.total_bytes) }}</strong>
           </template>
           <template #cell-quota="{ row }">
             <div class="quota-cell">
-              <span class="quota-text">{{ quotaText(row) }}</span>
               <ProgressBar
+                v-if="row.transfer_enable > 0"
                 :percent="quotaPercent(row)"
                 compact
               />
+              <span class="quota-text mono">{{ quotaText(row) }}</span>
             </div>
           </template>
           <template #cell-expand="{ row }">
@@ -512,7 +849,7 @@ onUnmounted(() => {
               @click.stop="toggleExpand(row.user_id)"
             >
               <ChevronRight
-                :size="15"
+                :size="14"
                 class="chevron"
                 :class="{ open: expandedUsers.has(row.user_id) }"
               />
@@ -528,27 +865,24 @@ onUnmounted(() => {
                   v-if="row.nodes.length === 0"
                   class="empty-tip"
                 >
-                  该范围内无流量记录
+                  该范围内无节点流量记录
                 </p>
                 <div
                   v-else
-                  class="node-table-wrap"
-                  role="region"
-                  tabindex="0"
-                  :aria-label="row.username + ' 的节点流量明细'"
+                  class="node-subtable-wrap"
                 >
-                  <table class="node-table">
+                  <table class="node-subtable">
                     <thead>
                       <tr>
                         <th>节点</th>
-                        <th>所属服务器</th>
-                        <th class="num">
-                          上传
+                        <th>服务器</th>
+                        <th class="r">
+                          ↑ 上传
                         </th>
-                        <th class="num">
-                          下载
+                        <th class="r">
+                          ↓ 下载
                         </th>
-                        <th class="num">
+                        <th class="r">
                           合计
                         </th>
                       </tr>
@@ -559,14 +893,16 @@ onUnmounted(() => {
                         :key="node.node_id"
                       >
                         <td>{{ node.node_name }}</td>
-                        <td>{{ node.server_name }}</td>
-                        <td class="num">
+                        <td class="text-secondary">
+                          {{ node.server_name }}
+                        </td>
+                        <td class="r mono">
                           {{ formatBytes(node.upload_bytes) }}
                         </td>
-                        <td class="num">
+                        <td class="r mono">
                           {{ formatBytes(node.download_bytes) }}
                         </td>
-                        <td class="num">
+                        <td class="r mono">
                           {{ formatBytes(node.total_bytes) }}
                         </td>
                       </tr>
@@ -580,224 +916,389 @@ onUnmounted(() => {
             {{ trafficQuery ? '没有匹配的用户' : '暂无用户流量数据' }}
           </template>
         </DataTable>
-        <div class="workspace-footer">
-          <span>共 {{ filteredTraffic.length }} 个用户</span>
-          <span>展开行可查看节点明细</span>
+
+        <div class="traffic-foot">
+          <span>共 {{ filteredTraffic.length }} 位用户</span>
+          <span>点击行可展开节点明细</span>
         </div>
       </section>
-
-      <aside class="attention-panel data-workspace-aside">
-        <div class="attention-head">
-          <div>
-            <h2>需要关注</h2>
-            <p>离线优先，其次按当前负载排序</p>
-          </div>
-          <span
-            class="attention-count"
-            :class="{ alert: attentionItems.length > 0 }"
-          >{{ attentionItems.length }}</span>
-        </div>
-
-        <ErrorBanner
-          v-if="attentionError"
-          :message="attentionError"
-          @dismiss="attentionError = ''"
-        />
-        <div
-          v-if="attentionLoading && attentionServers.length === 0"
-          class="attention-loading"
-          aria-label="正在加载服务器状态"
-        >
-          <span
-            v-for="n in 3"
-            :key="n"
-            class="skeleton attention-skeleton"
-          />
-        </div>
-        <p
-          v-else-if="attentionItems.length === 0 && attentionComplete"
-          class="attention-empty"
-        >
-          当前没有离线或高负载服务器
-        </p>
-        <article
-          v-for="item in attentionItems"
-          v-else
-          :key="item.server.id"
-          class="attention-item"
-        >
-          <div
-            class="attention-icon"
-            :class="item.kind"
-          >
-            <ServerOff
-              v-if="item.kind === 'offline'"
-              :size="15"
-            />
-            <Cpu
-              v-else
-              :size="15"
-            />
-          </div>
-          <div class="attention-body">
-            <strong>{{ item.server.name }}</strong>
-            <p>{{ item.detail }}</p>
-            <button
-              type="button"
-              class="btn link"
-              @click="router.push('/servers/' + item.server.id)"
-            >
-              查看服务器
-            </button>
-          </div>
-        </article>
-      </aside>
     </div>
 
-    <UserCreateDialog
-      :open="showCreate"
-      @close="showCreate = false"
-      @created="handleUserCreated"
+    <ServerFormDialog
+      :open="showCreateServer"
+      @close="showCreateServer = false"
+      @saved="loadServers"
+      @created="handleServerCreated"
     />
   </section>
 </template>
 
 <style scoped>
-.rank-grid {
+.dash-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
   gap: 16px;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
+  align-items: stretch;
 }
 
-.rank-grid > .card + .card {
+.dash-grid.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.dash-grid > .card + .card {
   margin-top: 0;
 }
 
-.rank-card .card-head {
-  margin-bottom: var(--spacing-md);
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--color-border);
+.panel-head {
+  margin-bottom: 14px;
 }
 
-.rank-title {
+.panel-head-left {
   display: flex;
-  align-items: center;
-  gap: var(--spacing-sm);
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
-.rank-title svg {
-  color: var(--color-primary);
+.panel-sub {
+  font-size: 12px;
+  color: var(--color-text-secondary);
 }
 
-@media (max-width: 900px) {
-  .rank-grid {
-    grid-template-columns: minmax(0, 1fr);
+.spin {
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 
-.workspace-panel,
-.attention-panel {
-  overflow: hidden;
+/* Fleet tiles */
+.fleet-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.fleet-skeleton {
+  height: 112px;
+  border-radius: 9px;
+}
+
+.fleet-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border-radius: 9px;
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.14s ease;
+}
+
+.fleet-tile:hover {
+  border-color: var(--color-border-strong);
   background: var(--color-surface);
-  box-shadow: var(--shadow-card);
+  color: var(--color-text);
+  transform: translateY(-1px);
 }
 
-.workspace-toolbar {
-  display: flex;
-  min-height: 58px;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-md);
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--color-border);
+.fleet-tile.muted {
+  opacity: 0.62;
 }
 
-.workspace-toolbar h2,
-.attention-head h2 {
-  margin: 0;
-  font-size: var(--font-size-md);
-  font-weight: 750;
-}
-
-.workspace-toolbar p,
-.attention-head p {
-  margin: 2px 0 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-}
-
-.workspace-controls {
+.tile-top {
   display: flex;
   align-items: center;
-  gap: var(--spacing-sm);
+  gap: 7px;
   min-width: 0;
 }
 
-.workspace-controls :deep(.search-input) {
-  width: 180px;
+.tile-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.workspace-panel :deep(.error-banner) {
-  margin: 10px 12px;
+.tile-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 10px;
 }
 
-.workspace-footer {
+.tile-met {
   display: flex;
-  min-height: 42px;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.tile-met-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.tile-met-row .num {
+  color: var(--color-text-ink-2);
+}
+
+.tile-met-meta {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.tile-met-meta span {
+  display: flex;
+  justify-content: space-between;
+}
+
+.tile-met-meta strong {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+/* Attention card */
+.attention-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.attention-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px 12px;
+}
+
+.attention-head .card-title {
+  margin: 0;
+}
+
+.attention-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.attention-badge.alert {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.attention-badge.ok {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.attention-sub {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.attention-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 16px 16px;
+}
+
+.attention-skeleton {
+  height: 44px;
+}
+
+.attention-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 180px;
+  padding: 24px 16px;
+  border-top: 1px solid var(--color-border);
+  text-align: center;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.attention-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text);
+  transition: background-color 0.12s ease;
+}
+
+.attention-row:hover {
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+}
+
+.attention-ic {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border-radius: 7px;
+}
+
+.attention-ic.danger {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.attention-ic.warning {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.attention-ic.info {
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+
+.attention-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.attention-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attention-copy span {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attention-go {
+  flex: none;
+  align-self: center;
+  color: var(--color-text-faint);
+}
+
+/* Traffic card */
+.traffic-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.traffic-card :deep(.data-table) {
+  min-width: 660px;
+}
+
+.traffic-head {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--spacing-md);
-  padding: 0 16px;
-  border-top: 1px solid var(--color-border);
-  background: var(--color-surface-muted);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--color-border);
 }
 
-.username {
-  font-weight: 650;
+.traffic-head .card-title {
+  margin: 0;
 }
 
-.user-id {
-  margin-left: var(--spacing-xs);
-  font-size: var(--font-size-xs);
+.traffic-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.traffic-controls :deep(.search-input) {
+  width: 170px;
+}
+
+.traffic-card :deep(.error-banner) {
+  margin: 12px 16px;
+}
+
+.user-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mono-avatar.small {
+  width: 22px;
+  height: 22px;
+  font-size: 10px;
+}
+
+.user-link {
+  font-weight: 600;
+}
+
+.user-link:hover {
+  color: var(--color-accent);
 }
 
 .quota-cell {
   display: flex;
-  min-width: 150px;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+  min-width: 135px;
 }
 
 .quota-text {
-  font-size: var(--font-size-xs);
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
 }
 
 .expand-btn {
-  display: inline-flex;
-  width: 26px;
-  height: 26px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-sm);
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--color-text-secondary);
   cursor: pointer;
 }
 
 .expand-btn:hover {
-  background: var(--color-primary-soft);
-  color: var(--color-primary);
+  background: var(--color-sunken);
+  color: var(--color-text);
 }
 
 .chevron {
-  transition: transform 0.15s ease;
+  transition: transform 0.14s ease;
 }
 
 .chevron.open {
@@ -805,208 +1306,104 @@ onUnmounted(() => {
 }
 
 .detail-row td {
-  padding: 10px 12px;
+  padding: 0 !important;
   background: var(--color-surface-muted);
 }
 
-.node-table-wrap {
+.node-subtable-wrap {
+  padding: 8px 16px 12px 44px;
   overflow-x: auto;
 }
 
-.node-table {
+.node-subtable {
   width: 100%;
-  min-width: 560px;
   border-collapse: collapse;
-  font-size: var(--font-size-sm);
+  font-size: 12.5px;
 }
 
-.node-table th,
-.node-table td {
-  padding: 7px var(--spacing-sm);
-  border-bottom: 1px solid var(--color-border);
+.node-subtable th {
+  padding: 6px 8px;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 560;
   text-align: left;
-}
-
-.node-table th {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-  font-weight: 700;
-}
-
-.node-table th.num,
-.node-table td.num {
-  text-align: right;
-}
-
-.node-table tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.attention-head {
-  display: flex;
-  min-height: 58px;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-sm);
-  padding: 12px 16px;
   border-bottom: 1px solid var(--color-border);
 }
 
-.attention-count {
-  display: grid;
-  min-width: 26px;
-  height: 24px;
-  padding: 0 7px;
-  place-items: center;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-full);
-  background: var(--color-surface-muted);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+.node-subtable td {
+  padding: 7px 8px;
+  border-bottom: 1px dashed var(--color-border);
 }
 
-.attention-count.alert {
-  border-color: var(--color-danger-border);
-  background: var(--color-danger-soft);
-  color: var(--color-danger);
-}
-
-.attention-item {
-  display: grid;
-  grid-template-columns: 30px minmax(0, 1fr);
-  gap: 9px;
-  padding: 12px;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.attention-item:last-child {
+.node-subtable tr:last-child td {
   border-bottom: 0;
 }
 
-.attention-icon {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  place-items: center;
-  border-radius: var(--radius-sm);
+.node-subtable .r {
+  text-align: right;
 }
 
-.attention-icon.offline {
-  background: var(--color-danger-soft);
-  color: var(--color-danger);
-}
-
-.attention-icon.load {
-  background: var(--color-warning-soft);
-  color: var(--color-warning);
-}
-
-.attention-body {
-  min-width: 0;
-}
-
-.attention-body strong {
-  display: block;
-  overflow: hidden;
-  font-size: var(--font-size-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.attention-body p {
-  margin: 4px 0 3px;
+.traffic-foot {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 16px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-  line-height: 1.55;
+  font-size: 12px;
 }
 
-.attention-body .btn.link {
-  font-size: var(--font-size-xs);
-}
-
-.attention-loading {
+/* Rank card */
+.rank-card {
   display: flex;
   flex-direction: column;
+}
+
+.rank-legend-inline {
+  display: inline-flex;
+  align-items: center;
   gap: 10px;
-  padding: 12px;
-}
-
-.attention-skeleton {
-  display: block;
-  width: 100%;
-  height: 58px;
-}
-
-.attention-panel :deep(.error-banner) {
-  margin: 10px 12px;
-}
-
-.attention-empty {
-  margin: 0;
-  padding: var(--spacing-lg) 12px;
+  font-size: 11px;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  text-align: center;
 }
 
-@media (max-width: 1280px) {
-  .attention-panel {
-    display: grid;
+.rank-legend-inline span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.swatch-down,
+.swatch-up {
+  display: inline-block;
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+.swatch-down {
+  background: var(--color-chart-down);
+}
+
+.swatch-up {
+  background: var(--color-chart-up);
+}
+
+@media (max-width: 1240px) {
+  .fleet-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
-  .attention-head,
-  .attention-empty,
-  .attention-loading {
-    grid-column: 1 / -1;
-  }
-
-  .attention-panel :deep(.error-banner) {
-    grid-column: 1 / -1;
-  }
-
-  .attention-item:nth-of-type(even) {
-    border-left: 1px solid var(--color-border);
-  }
 }
 
-@media (max-width: 700px) {
-  .workspace-toolbar {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .workspace-controls {
-    width: 100%;
-  }
-
-  .workspace-controls :deep(.search-input) {
-    flex: 1;
-    width: auto;
-  }
-
-  .workspace-footer {
-    align-items: flex-start;
-    flex-direction: column;
-    justify-content: center;
-    padding-block: 8px;
+@media (max-width: 1024px) {
+  .dash-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 560px) {
-  .workspace-controls {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .attention-panel {
+  .fleet-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .attention-item:nth-of-type(even) {
-    border-left: 0;
   }
 }
 </style>

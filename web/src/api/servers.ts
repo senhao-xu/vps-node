@@ -6,6 +6,8 @@ import type {
   Paged,
   Server,
   ServerDetail,
+  TrafficQueryParams,
+  TrafficSeries,
   UpdateServerInput,
 } from './types'
 
@@ -17,6 +19,15 @@ export function listServers(params: { page?: number; pageSize?: number } = {}): 
 
 export function getServer(serverId: number): Promise<ServerDetail> {
   return request<ServerDetail>(`/api/servers/${serverId}`)
+}
+
+export function getServerTraffic(
+  serverId: number,
+  params: TrafficQueryParams = {},
+): Promise<TrafficSeries> {
+  return request<TrafficSeries>(`/api/servers/${serverId}/traffic`, {
+    query: { from: params.from, to: params.to, bucket: params.bucket },
+  })
 }
 
 export function createServer(input: CreateServerInput): Promise<CreateServerResult> {
