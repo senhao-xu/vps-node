@@ -44,6 +44,7 @@ Start the panel first (choose one):
 ```sh
 docker compose up -d --build                       # build locally
 docker compose -f docker-compose.ghcr.yml up -d     # prebuilt image
+sh rebuild-dev.sh                                   # rebuild both images and restart panel + agent
 ```
 
 Then create the agent **from the panel** — the Agent Key can only be issued there:
@@ -138,6 +139,7 @@ cp .env.example .env      # 设置 PANEL_ADMIN_PASSWORD（必填）
 ```sh
 docker compose up -d --build                      # 本地构建
 docker compose -f docker-compose.ghcr.yml up -d    # 预构建镜像
+sh rebuild-dev.sh                                  # 重建两个镜像并重启面板与 agent
 ```
 
 然后**从面板创建 agent** —— Agent Key 只能由面板签发：
