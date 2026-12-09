@@ -13,17 +13,24 @@ import {
 } from 'lucide-vue-next'
 import { deleteCustomNode, listCustomNodes, updateCustomNode } from '@/api/customNodes'
 import { errorMessage } from '@/api/http'
-import type { CustomNode, NodeStatus } from '@/api/types'
+import type { CustomNode, CustomNodeTraffic, NodeStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CustomNodeFormDialog from '@/components/CustomNodeFormDialog.vue'
 import CustomNodeNodesDialog from '@/components/CustomNodeNodesDialog.vue'
 import CustomNodeShareDialog from '@/components/CustomNodeShareDialog.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
+import ProgressBar from '@/components/ProgressBar.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { useToastStore } from '@/stores/toast'
-import { formatDateTime, formatRelative } from '@/utils/format'
+import {
+  formatBytes,
+  formatDate,
+  formatDateTime,
+  formatRelative,
+  formatRemaining,
+} from '@/utils/format'
 import { customNodeSourceLabel } from '@/utils/labels'
 
 const toast = useToastStore()
@@ -68,6 +75,17 @@ const filteredItems = computed(() => {
 function openNodes(row: CustomNode, refresh: boolean) {
   viewRefreshOnOpen.value = refresh
   viewTarget.value = row
+}
+
+function trafficPercent(info: CustomNodeTraffic): number {
+  if (info.total_bytes <= 0) return 0
+  return Math.min(100, (info.used_bytes / info.total_bytes) * 100)
+}
+
+function isExpired(iso: string | null): boolean {
+  if (!iso) return false
+  const ms = new Date(iso).getTime()
+  return !Number.isNaN(ms) && ms <= Date.now()
 }
 
 async function load() {
@@ -249,6 +267,40 @@ onMounted(() => {
           >
             UA: {{ item.user_agent }}
           </span>
+        </div>
+
+        <div
+          v-if="item.source_type === 'subscription' && item.traffic"
+          class="cn-traffic"
+        >
+          <div class="cn-traffic-head">
+            <span class="cn-traffic-used num">
+              已用 <strong>{{ formatBytes(item.traffic.used_bytes) }}</strong>
+              <template v-if="item.traffic.total_bytes > 0">
+                / {{ formatBytes(item.traffic.total_bytes) }}
+              </template>
+              <template v-else>
+                · 不限流量
+              </template>
+            </span>
+            <span
+              v-if="item.traffic.expires_at"
+              class="cn-traffic-expiry num"
+              :class="{ expired: isExpired(item.traffic.expires_at) }"
+              :title="`到期时间：${formatDateTime(item.traffic.expires_at)}`"
+            >
+              {{ formatRemaining(item.traffic.expires_at) }}
+            </span>
+          </div>
+          <ProgressBar
+            v-if="item.traffic.total_bytes > 0"
+            :percent="trafficPercent(item.traffic)"
+            compact
+          />
+          <div class="cn-traffic-sub num">
+            <span>↑ {{ formatBytes(item.traffic.upload_bytes) }} · ↓ {{ formatBytes(item.traffic.download_bytes) }}</span>
+            <span v-if="item.traffic.expires_at">{{ formatDate(item.traffic.expires_at) }}</span>
+          </div>
         </div>
 
         <div class="cn-ft">
@@ -435,6 +487,45 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.cn-traffic {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+}
+
+.cn-traffic-head,
+.cn-traffic-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cn-traffic-used {
+  font-size: 12px;
+  color: var(--color-text-ink-2);
+}
+
+.cn-traffic-expiry {
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.cn-traffic-expiry.expired {
+  color: var(--color-danger);
+  font-weight: 550;
+}
+
+.cn-traffic-sub {
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
 }
 
 .cn-ft {

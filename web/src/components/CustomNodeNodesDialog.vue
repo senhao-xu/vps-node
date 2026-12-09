@@ -1,15 +1,32 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { RefreshCw } from 'lucide-vue-next'
-import { getCustomNodeEntries, refreshCustomNode } from '@/api/customNodes'
+import { Pencil, RefreshCw, RotateCcw } from 'lucide-vue-next'
+import {
+  getCustomNodeEntries,
+  refreshCustomNode,
+  resetCustomNodeEntry,
+} from '@/api/customNodes'
 import { errorMessage } from '@/api/http'
-import type { CustomNode, CustomNodeEntries, CustomNodeEntry } from '@/api/types'
+import type {
+  CustomNode,
+  CustomNodeEntries,
+  CustomNodeEntry,
+  CustomNodeTraffic,
+} from '@/api/types'
+import CustomNodeEntryEditDialog from '@/components/CustomNodeEntryEditDialog.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
+import ModalDialog from '@/components/ModalDialog.vue'
+import ProgressBar from '@/components/ProgressBar.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
-import ModalDialog from '@/components/ModalDialog.vue'
-import { formatDateTime } from '@/utils/format'
+import { useToastStore } from '@/stores/toast'
+import {
+  formatBytes,
+  formatDate,
+  formatDateTime,
+  formatRemaining,
+} from '@/utils/format'
 
 const props = withDefaults(
   defineProps<{
@@ -26,33 +43,52 @@ const emit = defineEmits<{
   (e: 'refreshed'): void
 }>()
 
+const toast = useToastStore()
+
 type EntryRow = CustomNodeEntry & { row_key: string }
 
 const columns: Column[] = [
-  { key: 'name', label: '名称', width: '36%' },
-  { key: 'type', label: '协议', width: '104px' },
+  { key: 'name', label: '名称', width: '32%' },
+  { key: 'type', label: '协议', width: '96px' },
   { key: 'server', label: '服务器' },
-  { key: 'port', label: '端口', width: '88px', align: 'right' },
+  { key: 'port', label: '端口', width: '76px', align: 'right' },
+  { key: 'actions', label: '操作', width: '84px', align: 'right' },
 ]
 
 const result = ref<CustomNodeEntries | null>(null)
 const loading = ref(false)
 const refreshing = ref(false)
 const error = ref('')
+const editTarget = ref<CustomNodeEntry | null>(null)
+const resettingKey = ref('')
 
 const isSubscription = computed(() => props.node?.source_type === 'subscription')
 const notFetched = computed(
   () => isSubscription.value && result.value !== null && !result.value.has_cache,
 )
+const traffic = computed<CustomNodeTraffic | null>(() =>
+  isSubscription.value && result.value?.has_cache ? result.value.traffic : null,
+)
 
-// DataTable forbids index keys; disambiguate exact duplicates from upstream.
+function trafficPercent(info: CustomNodeTraffic): number {
+  if (info.total_bytes <= 0) return 0
+  return Math.min(100, (info.used_bytes / info.total_bytes) * 100)
+}
+
+function isExpired(iso: string | null): boolean {
+  if (!iso) return false
+  const ms = new Date(iso).getTime()
+  return !Number.isNaN(ms) && ms <= Date.now()
+}
+
+// DataTable forbids index keys; key by stable entry_key plus occurrence count
+// so editing name/server never remounts rows.
 const entryRows = computed<EntryRow[]>(() => {
   const seen = new Map<string, number>()
   return (result.value?.entries ?? []).map((entry) => {
-    const base = `${entry.name}|${entry.type}|${entry.server}|${entry.port}`
-    const count = (seen.get(base) ?? 0) + 1
-    seen.set(base, count)
-    return { ...entry, row_key: count > 1 ? `${base}#${count}` : base }
+    const count = (seen.get(entry.key) ?? 0) + 1
+    seen.set(entry.key, count)
+    return { ...entry, row_key: count > 1 ? `${entry.key}#${count}` : entry.key }
   })
 })
 
@@ -99,12 +135,55 @@ async function doRefresh() {
   }
 }
 
+function applyUpdatedEntry(updated: CustomNodeEntry) {
+  if (!result.value) return
+  const nameOverride = updated.name !== updated.original_name ? updated.name : ''
+  const serverOverride = updated.server !== updated.original_server ? updated.server : ''
+  result.value = {
+    ...result.value,
+    entries: result.value.entries.map((item) => {
+      if (item.key !== updated.key) return item
+      return {
+        ...item,
+        name: nameOverride || item.original_name,
+        server: serverOverride || item.original_server,
+        has_override: updated.has_override,
+      }
+    }),
+  }
+  toast.show(updated.has_override ? '线路覆盖已保存' : '已恢复默认配置')
+}
+
+async function resetRow(row: EntryRow) {
+  const node = props.node
+  if (!node || resettingKey.value) return
+  resettingKey.value = row.key
+  error.value = ''
+  try {
+    await resetCustomNodeEntry(node.id, row.key)
+    applyUpdatedEntry({
+      ...row,
+      name: row.original_name,
+      server: row.original_server,
+      has_override: false,
+    })
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    resettingKey.value = ''
+  }
+}
+
 watch(
   () => props.open,
   (open) => {
-    if (!open) return
+    if (!open) {
+      editTarget.value = null
+      return
+    }
     result.value = null
     error.value = ''
+    editTarget.value = null
     if (props.refreshOnOpen) void doRefresh()
     else void loadEntries()
   },
@@ -116,7 +195,7 @@ watch(
     :open="props.open"
     :title="`节点列表 · ${props.node?.name ?? ''}`"
     :subtitle="subtitle"
-    :width="880"
+    :width="920"
     @close="emit('close')"
   >
     <ErrorBanner
@@ -139,25 +218,121 @@ watch(
     </template>
 
     <template v-else>
+      <div
+        v-if="traffic"
+        class="traffic-banner"
+      >
+        <div class="traffic-top">
+          <div class="traffic-usage">
+            <span class="traffic-label">上游流量</span>
+            <strong class="num">
+              {{ formatBytes(traffic.used_bytes) }}
+              <template v-if="traffic.total_bytes > 0">
+                / {{ formatBytes(traffic.total_bytes) }}
+              </template>
+            </strong>
+            <span
+              v-if="traffic.total_bytes === 0"
+              class="chip"
+            >不限流量</span>
+          </div>
+          <div class="traffic-meta num">
+            <span>↑ {{ formatBytes(traffic.upload_bytes) }}</span>
+            <span>↓ {{ formatBytes(traffic.download_bytes) }}</span>
+            <span
+              v-if="traffic.expires_at"
+              class="traffic-expiry"
+              :class="{ expired: isExpired(traffic.expires_at) }"
+              :title="formatDateTime(traffic.expires_at)"
+            >
+              到期 {{ formatDate(traffic.expires_at) }} · {{ formatRemaining(traffic.expires_at) }}
+            </span>
+            <span
+              v-else
+              class="traffic-expiry"
+            >
+              永不过期
+            </span>
+          </div>
+        </div>
+        <ProgressBar
+          v-if="traffic.total_bytes > 0"
+          :percent="trafficPercent(traffic)"
+        />
+      </div>
+
       <DataTable
         :columns="columns"
         :rows="entryRows"
         :row-key="(row) => row.row_key"
-        min-width="560px"
-        max-height="min(58dvh, 560px)"
+        min-width="640px"
+        max-height="min(56dvh, 540px)"
         aria-label="自定义节点条目"
       >
         <template #cell-name="{ row }">
-          <span class="entry-name">{{ row.name || '—' }}</span>
+          <div class="entry-cell">
+            <div class="entry-main">
+              <span class="entry-name">{{ row.name || '—' }}</span>
+              <span
+                v-if="row.has_override"
+                class="chip override-chip"
+              >已修改</span>
+            </div>
+            <span
+              v-if="row.name !== row.original_name"
+              class="entry-orig"
+            >
+              原：{{ row.original_name }}
+            </span>
+          </div>
         </template>
         <template #cell-type="{ row }">
           <span class="chip">{{ row.type }}</span>
         </template>
         <template #cell-server="{ row }">
-          <span class="mono entry-server">{{ row.server || '—' }}</span>
+          <div class="entry-cell">
+            <span class="mono entry-server">{{ row.server || '—' }}</span>
+            <span
+              v-if="row.server !== row.original_server"
+              class="mono entry-orig"
+            >
+              原：{{ row.original_server }}
+            </span>
+          </div>
         </template>
         <template #cell-port="{ row }">
           <span class="mono entry-port">{{ row.port }}</span>
+        </template>
+        <template #cell-actions="{ row }">
+          <div class="entry-actions">
+            <button
+              type="button"
+              class="entry-icon-btn"
+              title="编辑名称与 IP"
+              :aria-label="`编辑线路 ${row.name}`"
+              @click="editTarget = row"
+            >
+              <Pencil :size="13" />
+            </button>
+            <button
+              v-if="row.has_override"
+              type="button"
+              class="entry-icon-btn"
+              title="恢复默认"
+              :aria-label="`恢复线路 ${row.name} 默认值`"
+              :disabled="resettingKey === row.key"
+              @click="resetRow(row)"
+            >
+              <LoadingSpinner
+                v-if="resettingKey === row.key"
+                size="sm"
+              />
+              <RotateCcw
+                v-else
+                :size="13"
+              />
+            </button>
+          </div>
         </template>
         <template #empty>
           {{ isSubscription ? '订阅已缓存但未解析出节点' : '未解析出节点' }}
@@ -209,6 +384,14 @@ watch(
         {{ refreshing ? '更新中…' : '更新订阅' }}
       </button>
     </template>
+
+    <CustomNodeEntryEditDialog
+      :open="editTarget !== null"
+      :custom-node-id="props.node?.id ?? null"
+      :entry="editTarget"
+      @close="editTarget = null"
+      @saved="applyUpdatedEntry"
+    />
   </ModalDialog>
 </template>
 
@@ -219,8 +402,73 @@ watch(
   padding: var(--spacing-xl) 0;
 }
 
+.traffic-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-md);
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+}
+
+.traffic-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.traffic-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-size-sm);
+}
+
+.traffic-label {
+  color: var(--color-text-secondary);
+}
+
+.traffic-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.traffic-expiry.expired {
+  color: var(--color-danger);
+  font-weight: 550;
+}
+
+.entry-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.entry-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .entry-name {
   overflow-wrap: anywhere;
+}
+
+.override-chip {
+  flex: none;
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .entry-server {
@@ -228,8 +476,48 @@ watch(
   word-break: break-all;
 }
 
+.entry-orig {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
+}
+
 .entry-port {
   white-space: nowrap;
+}
+
+.entry-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.entry-icon-btn {
+  display: inline-grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.entry-icon-btn:hover:not(:disabled) {
+  background: var(--color-sunken);
+  color: var(--color-text);
+}
+
+.entry-icon-btn:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
+
+.entry-icon-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
 }
 
 .skipped {

@@ -4,9 +4,11 @@ import type {
   CustomNode,
   CustomNodeContent,
   CustomNodeEntries,
+  CustomNodeEntry,
   CustomNodeEntrySelection,
   CustomNodeResult,
   CustomNodeShare,
+  UpdateCustomNodeEntryInput,
   UpdateCustomNodeInput,
   UserCustomNodes,
 } from './types'
@@ -35,6 +37,26 @@ export async function deleteCustomNode(customNodeId: number): Promise<void> {
 
 export function getCustomNodeEntries(customNodeId: number): Promise<CustomNodeEntries> {
   return request<CustomNodeEntries>(`/api/custom-nodes/${customNodeId}/nodes`)
+}
+
+export function updateCustomNodeEntry(
+  customNodeId: number,
+  entryKey: string,
+  input: UpdateCustomNodeEntryInput,
+): Promise<CustomNodeEntry> {
+  return request<CustomNodeEntry>(`/api/custom-nodes/${customNodeId}/nodes/${entryKey}`, {
+    method: 'PUT',
+    body: input,
+  })
+}
+
+export async function resetCustomNodeEntry(
+  customNodeId: number,
+  entryKey: string,
+): Promise<void> {
+  await request<unknown>(`/api/custom-nodes/${customNodeId}/nodes/${entryKey}`, {
+    method: 'DELETE',
+  })
 }
 
 export function getCustomNodeShare(customNodeId: number): Promise<CustomNodeShare> {

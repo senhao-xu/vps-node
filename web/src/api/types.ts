@@ -428,6 +428,14 @@ export type UpdateNodeInput = {
 
 export type CustomNodeSourceType = 'links' | 'subscription'
 
+export type CustomNodeTraffic = {
+  upload_bytes: number
+  download_bytes: number
+  used_bytes: number
+  total_bytes: number
+  expires_at: string | null
+}
+
 export type CustomNode = {
   id: number
   name: string
@@ -437,6 +445,7 @@ export type CustomNode = {
   status: NodeStatus
   has_cache: boolean
   fetched_at: string | null
+  traffic: CustomNodeTraffic | null
   created_at: string
   updated_at: string
 }
@@ -447,19 +456,28 @@ export type CustomNodeEntry = {
   /** Stable per-entry identifier (HMAC-SHA256 hex over the connection params). */
   key: string
   name: string
+  original_name: string
   type: string
   server: string
+  original_server: string
   port: number
   /** False when the entry type has no sing-box outbound converter. */
   chain_supported: boolean
+  has_override: boolean
 }
 
 export type CustomNodeEntries = {
   source_type: CustomNodeSourceType
   has_cache: boolean
   fetched_at: string | null
+  traffic: CustomNodeTraffic | null
   entries: CustomNodeEntry[]
   skipped?: string[]
+}
+
+export type UpdateCustomNodeEntryInput = {
+  name: string
+  server: string
 }
 
 export type CustomNodeShare = {
