@@ -10,18 +10,17 @@ import (
 )
 
 type nodeUsersResponse struct {
-	UserIDs []int64   `json:"user_ids"`
-	Users   []userDTO `json:"users"`
+	UserIDs []int64 `json:"user_ids"`
+	// GroupUserIDs are users reaching this node through a permission group;
+	// they are read-only here (edit the group instead).
+	GroupUserIDs []int64   `json:"group_user_ids"`
+	Users        []userDTO `json:"users"`
 }
 
-func (h *Handler) nodeUsersPayload(ctx context.Context, nodeID int64) (nodeUsersResponse, error) {
-	userIDs, err := h.repo.ListUserIDsByNode(ctx, nodeID)
-	if err != nil {
-		return nodeUsersResponse{}, err
-	}
+func (h *Handler) listAllUserDTOs(ctx context.Context) ([]userDTO, error) {
 	users, err := h.repo.ListUsersAll(ctx)
 	if err != nil {
-		return nodeUsersResponse{}, err
+		return nil, err
 	}
 	ids := make([]int64, 0, len(users))
 	for _, u := range users {
@@ -29,13 +28,37 @@ func (h *Handler) nodeUsersPayload(ctx context.Context, nodeID int64) (nodeUsers
 	}
 	nodeCounts, err := h.repo.CountNodesByUserIDs(ctx, ids)
 	if err != nil {
-		return nodeUsersResponse{}, err
+		return nil, err
+	}
+	groupIDs, err := h.repo.ListGroupIDsByUserIDs(ctx, ids)
+	if err != nil {
+		return nil, err
 	}
 	items := make([]userDTO, 0, len(users))
 	for _, u := range users {
-		items = append(items, toUserDTO(u, nodeCounts[u.ID]))
+		dto := toUserDTO(u, nodeCounts[u.ID])
+		if g := groupIDs[u.ID]; g != nil {
+			dto.GroupIDs = g
+		}
+		items = append(items, dto)
 	}
-	return nodeUsersResponse{UserIDs: userIDs, Users: items}, nil
+	return items, nil
+}
+
+func (h *Handler) nodeUsersPayload(ctx context.Context, nodeID int64) (nodeUsersResponse, error) {
+	userIDs, err := h.repo.ListUserIDsByNode(ctx, nodeID)
+	if err != nil {
+		return nodeUsersResponse{}, err
+	}
+	groupUserIDs, err := h.repo.ListGroupUserIDsByNode(ctx, nodeID)
+	if err != nil {
+		return nodeUsersResponse{}, err
+	}
+	items, err := h.listAllUserDTOs(ctx)
+	if err != nil {
+		return nodeUsersResponse{}, err
+	}
+	return nodeUsersResponse{UserIDs: userIDs, GroupUserIDs: groupUserIDs, Users: items}, nil
 }
 
 func (h *Handler) handleNodeUsersGet(w http.ResponseWriter, r *http.Request) {

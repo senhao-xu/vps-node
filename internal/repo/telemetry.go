@@ -19,9 +19,8 @@ type UserTrafficDelta struct {
 
 func (r *Repo) ListUserNodePairsByServer(ctx context.Context, serverID int64) ([]UserNodePair, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT un.user_id, un.node_id FROM user_nodes un
-		 JOIN nodes n ON n.id = un.node_id
-		 WHERE n.server_id = ? ORDER BY un.user_id, un.node_id`, serverID)
+		`SELECT un.user_id, un.node_id FROM `+effectiveUserNodesByServerSQL()+` un
+		 ORDER BY un.user_id, un.node_id`, serverID, serverID)
 	if err != nil {
 		return nil, mapErr(err)
 	}

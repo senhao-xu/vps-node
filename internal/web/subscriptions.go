@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -272,7 +273,7 @@ func (h *Handler) customSourcesForUser(ctx context.Context, userID int64) ([]sub
 	if len(customNodes) == 0 {
 		return nil, nil
 	}
-	whitelists, err := h.repo.ListCustomNodeEntryKeysByUser(ctx, userID)
+	whitelists, err := h.repo.ListEffectiveCustomNodeEntryKeysByUser(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +374,12 @@ func (h *Handler) fetchCustomNodeContent(ctx context.Context, cn repo.CustomNode
 	if fetched.Userinfo != nil {
 		userinfo = fetched.Userinfo.Format()
 	}
-	if err := h.repo.UpdateCustomNodeCache(ctx, cn.ID, fetched.Content, userinfo, time.Now().Unix()); err != nil {
+	// The optimistic transactional write keeps lazy, manual, and background
+	// refreshes consistent: exactly one of them wins the cache write and the
+	// chained-server revision bump, so a slow in-flight render can never
+	// swallow the background refresher's bump or clobber a fresher cache or a
+	// concurrent admin edit. Losing the race is not an error.
+	if err := h.repo.UpdateCustomNodeCacheAndBump(ctx, cn.ID, cn, fetched.Content, userinfo, time.Now().Unix()); err != nil && !errors.Is(err, repo.ErrStaleCustomNodeCache) {
 		h.logger.Warn("custom node cache write failed", "custom_node_id", cn.ID, "error", err)
 	}
 	return fetched.Content

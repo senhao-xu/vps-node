@@ -34,6 +34,8 @@ export type User = {
   started_at: string | null
   expires_at: string | null
   node_count: number
+  /** Permission groups the user belongs to. */
+  group_ids: number[]
   created_at: string
 }
 
@@ -105,13 +107,47 @@ export type NodeShare = {
 }
 
 export type UserNodes = {
+  /** Direct (per-user) node grants; editable. */
   node_ids: number[]
+  /** Nodes inherited from the user's permission groups; read-only here. */
+  group_node_ids: number[]
   nodes: NodeBrief[]
 }
 
 export type NodeUsers = {
+  /** Users directly authorized on the node; editable. */
+  user_ids: number[]
+  /** Users reaching the node through a permission group; read-only here. */
+  group_user_ids: number[]
+  users: User[]
+}
+
+export type Group = {
+  id: number
+  name: string
+  description: string
+  node_ids: number[]
+  custom_node_ids: number[]
+  user_count: number
+  created_at: string
+  updated_at: string
+}
+
+export type GroupInput = {
+  name: string
+  description?: string
+  node_ids: number[]
+  custom_node_ids: number[]
+}
+
+export type GroupUsers = {
   user_ids: number[]
   users: User[]
+}
+
+export type UserGroups = {
+  group_ids: number[]
+  groups: Group[]
 }
 
 export type OnlineDevice = {
@@ -355,6 +391,7 @@ export type CreateUserInput = {
   started_at?: string | null
   expires_at?: string | null
   node_ids?: number[]
+  group_ids?: number[]
 }
 
 export type UpdateUserInput = {
@@ -528,6 +565,8 @@ export type UserCustomNodes = {
   custom_nodes: CustomNode[]
   /** Entry whitelists; only sources with a non-empty whitelist are listed. */
   custom_node_entries: CustomNodeEntrySelection[]
+  /** Sources inherited from permission groups (all entries, read-only here). */
+  group_custom_node_ids: number[]
 }
 
 export type DetectionType = 'ip' | 'unlock' | 'back_route'

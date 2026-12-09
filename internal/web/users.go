@@ -123,9 +123,19 @@ func (h *Handler) handleUserList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	groupIDs, err := h.repo.ListGroupIDsByUserIDs(r.Context(), ids)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+
 	items := make([]userDTO, 0, len(users))
 	for _, u := range users {
-		items = append(items, toUserDTO(u, nodeCounts[u.ID]))
+		dto := toUserDTO(u, nodeCounts[u.ID])
+		if g := groupIDs[u.ID]; g != nil {
+			dto.GroupIDs = g
+		}
+		items = append(items, dto)
 	}
 	writePage(w, items, total, page)
 }
@@ -138,6 +148,7 @@ type createUserRequest struct {
 	StartedAt      *string `json:"started_at"`
 	ExpiresAt      *string `json:"expires_at"`
 	NodeIDs        []int64 `json:"node_ids"`
+	GroupIDs       []int64 `json:"group_ids"`
 }
 
 type userCreatedDTO struct {
@@ -191,6 +202,11 @@ func (h *Handler) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	groupIDs, err := h.validateGroupIDs(r.Context(), req.GroupIDs)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 
 	uuid, err := newUUIDv4()
 	if err != nil {
@@ -208,7 +224,7 @@ func (h *Handler) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	id, err := h.repo.CreateUserWithNodesAndSubscription(r.Context(), repo.NewUser{
+	id, err := h.repo.CreateUserWithGrantsAndSubscription(r.Context(), repo.NewUser{
 		UUID:           uuid,
 		Username:       username,
 		TokenHash:      adminauth.HashToken(token),
@@ -218,7 +234,7 @@ func (h *Handler) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		DeviceLimit:    deviceLimit,
 		StartedAt:      startedAt,
 		ExpiresAt:      expiresAt,
-	}, nodeIDs, subHash, subEnc)
+	}, nodeIDs, groupIDs, subHash, subEnc)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -256,7 +272,13 @@ func (h *Handler) userDetail(ctx context.Context, id int64) (userDetailDTO, erro
 	if err != nil {
 		return userDetailDTO{}, err
 	}
-	return toUserDetailDTO(u, nodeMap[id]), nil
+	groupIDs, err := h.repo.ListGroupIDsByUser(ctx, id)
+	if err != nil {
+		return userDetailDTO{}, err
+	}
+	dto := toUserDetailDTO(u, nodeMap[id])
+	dto.GroupIDs = groupIDs
+	return dto, nil
 }
 
 func (h *Handler) handleUserGet(w http.ResponseWriter, r *http.Request) {

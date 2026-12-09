@@ -21,7 +21,7 @@ func (r *Repo) CountNodesByUserIDs(ctx context.Context, userIDs []int64) (map[in
 	if len(userIDs) == 0 {
 		return map[int64]int64{}, nil
 	}
-	query := `SELECT user_id, COUNT(*) FROM user_nodes WHERE user_id IN (` + inPlaceholders(len(userIDs)) + `) GROUP BY user_id`
+	query := `SELECT user_id, COUNT(*) FROM ` + effectiveUserNodesSQL + ` WHERE user_id IN (` + inPlaceholders(len(userIDs)) + `) GROUP BY user_id`
 	return r.groupedCount(ctx, query, int64Args(userIDs))
 }
 
@@ -45,7 +45,7 @@ func (r *Repo) CountUsersByNodeIDs(ctx context.Context, nodeIDs []int64) (map[in
 	if len(nodeIDs) == 0 {
 		return map[int64]int64{}, nil
 	}
-	query := `SELECT node_id, COUNT(*) FROM user_nodes WHERE node_id IN (` + inPlaceholders(len(nodeIDs)) + `) GROUP BY node_id`
+	query := `SELECT node_id, COUNT(*) FROM ` + effectiveUserNodesSQL + ` WHERE node_id IN (` + inPlaceholders(len(nodeIDs)) + `) GROUP BY node_id`
 	return r.groupedCount(ctx, query, int64Args(nodeIDs))
 }
 

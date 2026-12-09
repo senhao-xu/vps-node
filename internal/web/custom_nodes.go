@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
@@ -25,6 +27,10 @@ type customNodeTrafficDTO struct {
 	ExpiresAt     *string `json:"expires_at"`
 }
 
+// maxUserinfoExpireSeconds bounds the upstream `expire` field to the largest
+// unix second with a valid RFC3339 rendering (9999-12-31T23:59:59Z UTC).
+const maxUserinfoExpireSeconds = 253402300799
+
 func toCustomNodeTrafficDTO(sourceType, cachedUserinfo string) *customNodeTrafficDTO {
 	if sourceType != repo.CustomNodeSourceSubscription || cachedUserinfo == "" {
 		return nil
@@ -34,7 +40,9 @@ func toCustomNodeTrafficDTO(sourceType, cachedUserinfo string) *customNodeTraffi
 		return nil
 	}
 	var expiresAt *string
-	if u.Expire != nil && *u.Expire > 0 {
+	// ParseUserinfo already clamps expire, but legacy cached_userinfo rows
+	// could predate the clamp; keep the guard so time.Unix can never overflow.
+	if u.Expire != nil && *u.Expire > 0 && *u.Expire <= subscription.MaxUserinfoExpireSeconds {
 		t := time.Unix(*u.Expire, 0).UTC()
 		expiresAt = rfc3339Ptr(&t)
 	}
@@ -89,7 +97,7 @@ func toCustomNodeDTO(n repo.CustomNode) customNodeDTO {
 		AutoRefreshEnabled:         n.AutoRefreshEnabled,
 		AutoRefreshIntervalMinutes: n.AutoRefreshIntervalMinutes,
 		Status:                     n.Status,
-		HasCache:                   n.CachedContent != "",
+		HasCache:                   hasCache,
 		FetchedAt:                  fetchedAt,
 		Traffic:                    traffic,
 		CreatedAt:                  rfc3339(n.CreatedAt),
@@ -293,6 +301,15 @@ func validateEntryNameOverride(name string) error {
 	return nil
 }
 
+// maxHostnameLength is the longest presentation-format DNS name (RFC 1035:
+// 255 wire octets minus the root label byte).
+const maxHostnameLength = 253
+
+// normalizeAndValidateEntryServerOverride accepts a strict whitelist: a
+// bracketed IPv6 literal (normalized to the bare address), a bare IPv4/IPv6
+// address (no zone), or a strict DNS hostname (RFC 1035 labels). Everything
+// else — scheme, port, path, whitespace, control characters, zones, embedded
+// brackets/quotes/angle brackets/percent — is rejected.
 func normalizeAndValidateEntryServerOverride(raw string) (string, error) {
 	server := strings.TrimSpace(raw)
 	if server == "" {
@@ -300,31 +317,63 @@ func normalizeAndValidateEntryServerOverride(raw string) (string, error) {
 	}
 	if strings.HasPrefix(server, "[") || strings.HasSuffix(server, "]") {
 		if !(strings.HasPrefix(server, "[") && strings.HasSuffix(server, "]")) {
-			return "", errValidation("server must be a valid IP address or hostname")
+			return "", errValidation("bracketed server must be a valid IPv6 address")
 		}
 		inner := server[1 : len(server)-1]
 		addr, err := netip.ParseAddr(inner)
 		if err != nil || !addr.Is6() || addr.Zone() != "" {
 			return "", errValidation("bracketed server must be a valid IPv6 address")
 		}
-		server = addr.String()
+		return addr.Unmap().String(), nil
 	}
-	if len(server) > 255 {
-		return "", errValidation("server must be at most 255 characters")
-	}
-	for _, r := range server {
-		if r <= 0x20 || r == 0x7f || r == '/' || r == '?' || r == '#' || r == '@' || r == '\\' {
-			return "", errValidation("server must be a valid IP address or hostname without scheme, port or path")
+	if addr, err := netip.ParseAddr(server); err == nil {
+		if addr.Zone() != "" {
+			return "", errValidation("server must not carry an IPv6 zone identifier")
 		}
+		// Canonicalize (IPv4-mapped IPv6 collapses to its IPv4 form).
+		return addr.Unmap().String(), nil
 	}
-	if strings.Contains(server, ":") {
-		addr, err := netip.ParseAddr(server)
-		if err != nil || !addr.Is6() || addr.Zone() != "" {
-			return "", errValidation("server must be a valid IP address or hostname without port")
-		}
-		server = addr.String()
+	if err := validateDNSHostname(server); err != nil {
+		return "", err
 	}
 	return server, nil
+}
+
+// validateDNSHostname enforces the strict hostname whitelist: total length
+// ≤ 253 ASCII characters, dot-separated labels of 1–63 characters from
+// [A-Za-z0-9-] with no leading/trailing hyphen, and no embedded brackets,
+// percent, quotes, angle brackets, Unicode whitespace, or control characters.
+func validateDNSHostname(host string) error {
+	if host == "" {
+		return errValidation("server must be a valid IP address or hostname")
+	}
+	if len(host) > maxHostnameLength {
+		return errValidation("server hostname must be at most 253 characters")
+	}
+	for _, r := range host {
+		if r <= 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return errValidation("server must be a hostname without whitespace or control characters")
+		}
+		switch r {
+		case '[', ']', '%', '"', '<', '>':
+			return errValidation("server must be a valid IP address or hostname")
+		}
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) < 1 || len(label) > 63 {
+			return errValidation("server hostname labels must be 1-63 characters")
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return errValidation("server hostname labels must not start or end with a hyphen")
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+				return errValidation("server must be a valid IP address or hostname")
+			}
+		}
+	}
+	return nil
 }
 
 func (h *Handler) handleCustomNodeEntryOverridePut(w http.ResponseWriter, r *http.Request) {
@@ -386,11 +435,9 @@ func (h *Handler) handleCustomNodeEntryOverridePut(w http.ResponseWriter, r *htt
 	if serverOverride == target.Server {
 		serverOverride = ""
 	}
-	if err := h.repo.UpsertCustomNodeEntryOverride(r.Context(), cn.ID, key, nameOverride, serverOverride); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := h.bumpServersChainingCustomNode(r.Context(), cn.ID); err != nil {
+	// Write + chained-server revision bump share one transaction; a parent
+	// custom node deleted concurrently maps to 404 not_found, never 500.
+	if err := h.repo.UpsertCustomNodeEntryOverrideAndBump(r.Context(), cn.ID, key, nameOverride, serverOverride); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -418,11 +465,8 @@ func (h *Handler) handleCustomNodeEntryOverrideDelete(w http.ResponseWriter, r *
 		writeErr(w, err)
 		return
 	}
-	if err := h.repo.DeleteCustomNodeEntryOverride(r.Context(), id, key); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := h.bumpServersChainingCustomNode(r.Context(), id); err != nil {
+	// Delete + chained-server revision bump share one transaction.
+	if err := h.repo.DeleteCustomNodeEntryOverrideAndBump(r.Context(), id, key); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -568,11 +612,13 @@ func (h *Handler) handleCustomNodeRefresh(w http.ResponseWriter, r *http.Request
 	if fetched.Userinfo != nil {
 		userinfo = fetched.Userinfo.Format()
 	}
-	if err := h.repo.UpdateCustomNodeCache(r.Context(), cn.ID, fetched.Content, userinfo, time.Now().Unix()); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := h.bumpServersChainingCustomNode(r.Context(), cn.ID); err != nil {
+	// Cache write + chained-server revision bump share one transaction guarded
+	// by an optimistic condition on the snapshot loaded above, exactly like
+	// the lazy render fetch and the background auto-refresh: the revision only
+	// advances when the fetched content actually changed, and a concurrent
+	// fresher write (another refresh / lazy fetch) or admin edit skips the
+	// write instead of clobbering it. The response re-reads the winning row.
+	if err := h.repo.UpdateCustomNodeCacheAndBump(r.Context(), cn.ID, cn, fetched.Content, userinfo, time.Now().Unix()); err != nil && !errors.Is(err, repo.ErrStaleCustomNodeCache) {
 		writeErr(w, err)
 		return
 	}
@@ -834,7 +880,9 @@ func (h *Handler) handleCustomNodeUpdate(w http.ResponseWriter, r *http.Request)
 		autoRefreshInterval = repo.DefaultCustomNodeAutoRefreshMinutes
 	}
 	invalidateCache := contentEnc != nil || userAgent != existing.UserAgent || insecureSkipVerify != existing.InsecureSkipVerify
-	if err := h.repo.UpdateCustomNode(r.Context(), id, repo.UpdateCustomNodeParams{
+	// DB write + chained-server revision bump share one transaction; a node
+	// deleted concurrently surfaces as 404 not_found.
+	if err := h.repo.UpdateCustomNodeAndBump(r.Context(), id, repo.UpdateCustomNodeParams{
 		Name:                       name,
 		ContentEnc:                 contentEnc,
 		Status:                     status,
@@ -848,10 +896,6 @@ func (h *Handler) handleCustomNodeUpdate(w http.ResponseWriter, r *http.Request)
 			writeErr(w, errConflict("a custom node with this name already exists"))
 			return
 		}
-		writeErr(w, err)
-		return
-	}
-	if err := h.bumpServersChainingCustomNode(r.Context(), id); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -890,22 +934,6 @@ func (h *Handler) handleCustomNodeDelete(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// bumpServersChainingCustomNode refreshes every server whose entry nodes use
-// this source as their external chain exit, so their agent configs re-render
-// after the source content, status, or cache changes.
-func (h *Handler) bumpServersChainingCustomNode(ctx context.Context, customNodeID int64) error {
-	serverIDs, err := h.repo.ListServersChainingCustomNode(ctx, customNodeID)
-	if err != nil {
-		return err
-	}
-	for _, serverID := range serverIDs {
-		if _, err := h.repo.BumpServerRevision(ctx, serverID); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // customNodeEntrySelectionDTO is one source's entry-key whitelist. It is
 // returned (and accepted) only for sources whose whitelist is non-empty; a
 // source with no entry is authorized for every entry it contains.
@@ -918,6 +946,10 @@ type userCustomNodesResponse struct {
 	CustomNodeIDs     []int64                       `json:"custom_node_ids"`
 	CustomNodes       []customNodeDTO               `json:"custom_nodes"`
 	CustomNodeEntries []customNodeEntrySelectionDTO `json:"custom_node_entries"`
+	// GroupCustomNodeIDs are inherited from permission groups (read-only); a
+	// group-granted source always exposes all entries, overriding any direct
+	// entry whitelist for the same source.
+	GroupCustomNodeIDs []int64 `json:"group_custom_node_ids"`
 }
 
 // toEntrySelections renders the per-source whitelists in a stable order,
@@ -968,10 +1000,16 @@ func (h *Handler) handleUserCustomNodesGet(w http.ResponseWriter, r *http.Reques
 		writeErr(w, err)
 		return
 	}
+	groupCustomNodeIDs, err := h.repo.ListGroupCustomNodeIDsByUser(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, userCustomNodesResponse{
-		CustomNodeIDs:     customNodeIDs,
-		CustomNodes:       toCustomNodeDTOs(nodes),
-		CustomNodeEntries: toEntrySelections(entryKeys),
+		CustomNodeIDs:      customNodeIDs,
+		CustomNodes:        toCustomNodeDTOs(nodes),
+		CustomNodeEntries:  toEntrySelections(entryKeys),
+		GroupCustomNodeIDs: groupCustomNodeIDs,
 	})
 }
 
@@ -1022,10 +1060,16 @@ func (h *Handler) handleUserCustomNodesPut(w http.ResponseWriter, r *http.Reques
 		writeErr(w, err)
 		return
 	}
+	groupCustomNodeIDs, err := h.repo.ListGroupCustomNodeIDsByUser(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, userCustomNodesResponse{
-		CustomNodeIDs:     customNodeIDs,
-		CustomNodes:       toCustomNodeDTOs(nodes),
-		CustomNodeEntries: toEntrySelections(entryKeys),
+		CustomNodeIDs:      customNodeIDs,
+		CustomNodes:        toCustomNodeDTOs(nodes),
+		CustomNodeEntries:  toEntrySelections(entryKeys),
+		GroupCustomNodeIDs: groupCustomNodeIDs,
 	})
 }
 

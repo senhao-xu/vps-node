@@ -1,5 +1,6 @@
 import {
   Globe2,
+  Layers,
   LayoutDashboard,
   Link2,
   Server,
@@ -29,6 +30,12 @@ export const navigationItems: NavigationItem[] = [
   { to: '/servers', label: '服务器', keywords: 'servers fuwuqi', icon: Server },
   { to: '/nodes', label: '节点', keywords: 'nodes jiedian', icon: Waypoints },
   { to: '/users', label: '用户', keywords: 'users yonghu', icon: Users },
+  {
+    to: '/groups',
+    label: '权限组',
+    keywords: 'groups quanxianzu fenzu permission plan',
+    icon: Layers,
+  },
   {
     to: '/custom-nodes',
     label: '自定义节点',

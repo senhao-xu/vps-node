@@ -15,7 +15,7 @@ Single source of truth for Panel Admin API, Panel Agent API, and the Vue fronten
 
 | Scope  | Mechanism                                              | Applies to      |
 | ------ | ------------------------------------------------------ | --------------- |
-| admin  | HttpOnly session cookie `panel_session`, SameSite=Lax  | `/api/admin/*`, `/api/users/*`, `/api/servers/*`, `/api/nodes/*`, `/api/visits`, `/api/dashboard`, `/api/settings` |
+| admin  | HttpOnly session cookie `panel_session`, SameSite=Lax  | `/api/admin/*`, `/api/users/*`, `/api/groups/*`, `/api/servers/*`, `/api/nodes/*`, `/api/custom-nodes/*`, `/api/visits`, `/api/dashboard`, `/api/settings` |
 | agent  | `Authorization: Bearer <agent_key>`                    | `/api/agent/*`  |
 
 - Admin and Agent APIs share no middleware and no token space.
@@ -115,11 +115,12 @@ Response `200`: paginated list of:
   "started_at": "2026-01-01T00:00:00Z",
   "expires_at": "2026-12-01T00:00:00Z",
   "node_count": 3,
+  "group_ids": [1],
   "created_at": "2026-01-01T00:00:00Z"
 }
 ```
 
-`username` is required, globally unique, 1–64 chars from `[A-Za-z0-9_.-]`. `token` is never listed. `transfer_enable = 0` means unlimited. `used_bytes` is a derived convenience equal to `u + d`. `speed_limit` is in Mbps (`0` = unlimited). `device_limit` bounds distinct concurrent source IPs per user (`0` = unlimited). `online_count` reflects the current distinct source IPs reported by agents; `last_online_at` is the most recent report time.
+`username` is required, globally unique, 1–64 chars from `[A-Za-z0-9_.-]`. `token` is never listed. `transfer_enable = 0` means unlimited. `used_bytes` is a derived convenience equal to `u + d`. `speed_limit` is in Mbps (`0` = unlimited). `device_limit` bounds distinct concurrent source IPs per user (`0` = unlimited). `online_count` reflects the current distinct source IPs reported by agents; `last_online_at` is the most recent report time. `node_count` is the count of effective authorized nodes (`direct ∪ group`). `group_ids` lists the permission group IDs the user belongs to.
 
 ### POST /api/users
 
@@ -131,7 +132,8 @@ Response `200`: paginated list of:
   "device_limit": 3,
   "started_at": "2026-01-01T00:00:00Z",
   "expires_at": "2026-12-01T00:00:00Z",
-  "node_ids": [1, 2]
+  "node_ids": [1, 2],
+  "group_ids": [1]
 }
 ```
 
@@ -174,18 +176,85 @@ Response `200`: user DTO with `expires_at = now` (status becomes `expired`).
 Response `200`:
 
 ```json
-{ "node_ids": [1, 2, 5], "nodes": [ { "id": 1, "name": "HK-01", "server_id": 1, "protocol": "vless", "port": 443, "status": "active" } ] }
+{ "node_ids": [1, 2, 5], "group_node_ids": [3], "nodes": [ { "id": 1, "name": "HK-01", "server_id": 1, "protocol": "vless", "port": 443, "status": "active" } ] }
 ```
+
+`node_ids` are the direct per-user grants (editable via `PUT`). `group_node_ids` are nodes inherited from the user's permission groups (read-only here; edit the group or group membership instead).
 
 ### PUT /api/users/:id/nodes
 
-Full-set replacement:
+Full-set replacement of **direct** grants (group-inherited grants are untouched):
 
 ```json
 { "node_ids": [1, 2, 5] }
 ```
 
-Response `200`: same shape as GET. Idempotent; duplicates in `node_ids` do not create duplicate relations. Unknown `node_id` → `422 validation`. Any change bumps the affected servers' revisions.
+Response `200`: same shape as GET. Idempotent; duplicates in `node_ids` do not create duplicate relations. Unknown `node_id` → `422 validation`. An unchanged save writes and bumps nothing; any change bumps only the servers owning the added or removed nodes.
+
+### GET /api/nodes/:id/users
+
+Response `200`: `{ "user_ids": [1], "group_user_ids": [2], "users": [ ... ] }`. `user_ids` are direct grants; `group_user_ids` are users reaching the node via a permission group (read-only here).
+
+### PUT /api/nodes/:id/users
+
+Node-dimension diff update of **direct** grants: `{ "user_ids": [1, 3] }`. Response `200`: same shape as GET.
+
+## Permission Groups
+
+Permission groups bundle managed nodes and custom-node sources. A user may belong to multiple groups (`user_groups`), and effective authorization across agent config, eligibility, subscriptions, telemetry and counts is `direct ∪ group`.
+
+### GET /api/groups
+
+Response `200`: `{ "items": [ GroupDTO, ... ] }`, where `GroupDTO` is:
+
+```json
+{
+  "id": 1,
+  "name": "VIP",
+  "description": "All HK & JP nodes",
+  "node_ids": [1, 2],
+  "custom_node_ids": [3],
+  "user_count": 5,
+  "created_at": "2026-01-01T00:00:00Z",
+  "updated_at": "2026-01-01T00:00:00Z"
+}
+```
+
+### POST /api/groups
+
+```json
+{ "name": "VIP", "description": "...", "node_ids": [1, 2], "custom_node_ids": [3] }
+```
+
+`name` is required (1–64 chars, unique → `409 conflict`); `description` optional (max 256 chars). Unknown `node_id` or `custom_node_id` → `422 validation`; disabled nodes/sources are allowed for pre-provisioning (runtime read paths filter them). Response `201`: `GroupDTO`.
+
+### GET /api/groups/:id
+
+Response `200`: `GroupDTO`.
+
+### PUT /api/groups/:id
+
+Full update with the same body as create. `node_ids` and `custom_node_ids` must be present in the body (pass `[]` to clear); an omitted field is `400 invalid_request`, matching the other full-set authorization PUTs. If the group has members, every server owning an added or removed node gets its revision bumped atomically. Response `200`: `GroupDTO`.
+
+### DELETE /api/groups/:id
+
+Response `204`. Deletes the group (cascading grants and memberships); if it had members, bumps the revisions of servers owning its nodes. Direct per-user grants are untouched.
+
+### GET /api/groups/:id/users
+
+Response `200`: `{ "user_ids": [1, 2], "users": [ UserDTO, ... ] }`.
+
+### PUT /api/groups/:id/users
+
+Group-dimension diff update: `{ "user_ids": [1, 2] }`. Unknown `user_id` → `422 validation`. If membership changed, bumps revisions of servers owning the group's nodes. Response `200`: same shape as GET.
+
+### GET /api/users/:id/groups
+
+Response `200`: `{ "group_ids": [1], "groups": [ GroupDTO, ... ] }`.
+
+### PUT /api/users/:id/groups
+
+User-dimension full replacement: `{ "group_ids": [1, 2] }`. Unknown `group_id` → `422 validation`; unknown user → `404 not_found` (checked first). Bumps revisions of the servers owning nodes granted by the groups whose membership actually changed (custom-node-only groups never bump). No-op saves write nothing. Response `200`: same shape as GET.
 
 ## User Devices / Traffic / Visits
 
@@ -587,13 +656,15 @@ readable message and leaves the previous cache, `traffic` and `fetched_at` untou
 Response `200`:
 
 ```json
-{ "custom_node_ids": [1], "custom_nodes": [ { "id": 1, "name": "airport-A", "source_type": "links", "user_agent": "", "insecure_skip_verify": false, "status": "active", "has_cache": false, "fetched_at": null, "created_at": "...", "updated_at": "..." } ], "custom_node_entries": [ { "custom_node_id": 1, "entry_keys": ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] } ] }
+{ "custom_node_ids": [1], "custom_nodes": [ { "id": 1, "name": "airport-A", "source_type": "links", "user_agent": "", "insecure_skip_verify": false, "status": "active", "has_cache": false, "fetched_at": null, "created_at": "...", "updated_at": "..." } ], "custom_node_entries": [ { "custom_node_id": 1, "entry_keys": ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] } ], "group_custom_node_ids": [2] }
 ```
 
 `custom_node_entries` carries the per-source **entry whitelist** (the list of entry `key`s
 authorized for the user). An empty whitelist means “all entries of that source”. The array is
 always present but only contains sources with a **non-empty** whitelist; `entry_keys` are
-sorted.
+sorted. `group_custom_node_ids` lists custom-node sources inherited from the user's permission
+groups; a group-granted source always exposes all entries at subscription render time, overriding
+any direct entry whitelist on the same source.
 
 ### PUT /api/users/:id/custom-nodes
 

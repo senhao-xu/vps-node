@@ -26,15 +26,23 @@ const emit = defineEmits<{
 
 const users = ref<User[]>([])
 const authorizedIds = ref<number[]>([])
+const groupUserIds = ref<number[]>([])
 const selected = ref<number[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const savedTip = ref(false)
 
-const selectedCount = computed(() => selected.value.length)
+const effectiveCount = computed(
+  () => new Set([...selected.value, ...groupUserIds.value]).size,
+)
+const nonGroupUsers = computed(() =>
+  users.value.filter((u) => !groupUserIds.value.includes(u.id)),
+)
 const allSelected = computed(
-  () => users.value.length > 0 && selected.value.length === users.value.length,
+  () =>
+    selected.value.length > 0 &&
+    nonGroupUsers.value.every((u) => selected.value.includes(u.id)),
 )
 const someSelected = computed(() => selected.value.length > 0 && !allSelected.value)
 const dirty = computed(() => !sameIds(selected.value, authorizedIds.value))
@@ -44,8 +52,18 @@ function sameIds(a: number[], b: number[]): boolean {
 }
 
 function toggleAll(checked: boolean) {
-  selected.value = checked ? users.value.map((u) => u.id) : []
+  if (checked) {
+    const next = new Set(selected.value)
+    for (const u of nonGroupUsers.value) next.add(u.id)
+    selected.value = [...next]
+  } else {
+    selected.value = []
+  }
   savedTip.value = false
+}
+
+function viaGroupOnly(user: User): boolean {
+  return groupUserIds.value.includes(user.id) && !selected.value.includes(user.id)
 }
 
 function toggleUser(user: User, checked: boolean) {
@@ -68,6 +86,7 @@ async function load() {
     if (seq !== loadSeq) return
     users.value = result.users
     authorizedIds.value = [...result.user_ids]
+    groupUserIds.value = [...result.group_user_ids]
     selected.value = [...result.user_ids]
     savedTip.value = false
   } catch (err) {
@@ -80,19 +99,24 @@ async function load() {
 
 async function save() {
   const node = props.node
-  if (!node || !dirty.value) return
+  if (!props.open || !node || !dirty.value) return
+  const seq = ++loadSeq
   saving.value = true
   error.value = ''
   try {
     const result = await putNodeUsers(node.id, selected.value)
+    if (!props.open || seq !== loadSeq) return
+    users.value = result.users
     authorizedIds.value = [...result.user_ids]
+    groupUserIds.value = [...result.group_user_ids]
     selected.value = [...result.user_ids]
     savedTip.value = true
     emit('saved')
   } catch (err) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(err)
   } finally {
-    saving.value = false
+    if (seq === loadSeq) saving.value = false
   }
 }
 
@@ -106,6 +130,7 @@ watch(
     }
     users.value = []
     authorizedIds.value = []
+    groupUserIds.value = []
     selected.value = []
     void load()
   },
@@ -116,7 +141,7 @@ watch(
   <ModalDialog
     :open="props.open"
     :title="`节点用户授权 · ${props.node?.name ?? ''}`"
-    subtitle="勾选可访问该节点的用户；保存后立即生效，Agent 将在下次同步时应用。"
+    subtitle="勾选单独授权的用户；标记「权限组」的用户已通过权限组获得该节点。保存后立即生效，Agent 将在下次同步时应用。"
     :width="560"
     @close="emit('close')"
   >
@@ -146,12 +171,13 @@ watch(
             type="checkbox"
             :checked="allSelected"
             :indeterminate="someSelected"
-            aria-label="全选用户"
+            :disabled="nonGroupUsers.length === 0 && selected.length === 0"
+            aria-label="全选单独授权用户"
             @change="toggleAll(($event.target as HTMLInputElement).checked)"
           >
           <span>全选</span>
         </label>
-        <span class="count chip">已选 {{ selectedCount }} / {{ users.length }}</span>
+        <span class="count chip">已授权 {{ effectiveCount }} / {{ users.length }}</span>
         <span
           v-if="savedTip"
           class="saved-tip"
@@ -162,17 +188,23 @@ watch(
           v-for="user in users"
           :key="user.id"
           class="user-item"
-          :class="{ checked: selected.includes(user.id) }"
+          :class="{ checked: selected.includes(user.id), inherited: viaGroupOnly(user) }"
+          :title="viaGroupOnly(user) ? '通过权限组获得，需在权限组中修改' : undefined"
         >
           <input
             type="checkbox"
-            :checked="selected.includes(user.id)"
+            :checked="selected.includes(user.id) || viaGroupOnly(user)"
+            :disabled="viaGroupOnly(user)"
             @change="toggleUser(user, ($event.target as HTMLInputElement).checked)"
           >
           <span
             class="name"
             :title="user.username"
           >{{ user.username }}</span>
+          <span
+            v-if="groupUserIds.includes(user.id)"
+            class="meta chip inherit-chip"
+          >权限组</span>
           <StatusBadge
             :label="displayUserStatus(user).label"
             :tone="displayUserStatus(user).tone"
@@ -265,6 +297,16 @@ watch(
 .user-item.checked {
   border-color: var(--color-primary);
   background: var(--color-primary-soft);
+}
+
+.user-item.inherited {
+  border-style: dashed;
+  border-color: var(--color-primary);
+  cursor: default;
+}
+
+.inherit-chip {
+  color: var(--color-primary);
 }
 
 .user-item .name {

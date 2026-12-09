@@ -44,6 +44,7 @@ type userDTO struct {
 	StartedAt      *string `json:"started_at"`
 	ExpiresAt      *string `json:"expires_at"`
 	NodeCount      int64   `json:"node_count"`
+	GroupIDs       []int64 `json:"group_ids"`
 	CreatedAt      string  `json:"created_at"`
 }
 
@@ -70,6 +71,7 @@ func toUserDTO(u repo.User, nodeCount int64) userDTO {
 		StartedAt:      rfc3339Ptr(u.StartedAt),
 		ExpiresAt:      rfc3339Ptr(u.ExpiresAt),
 		NodeCount:      nodeCount,
+		GroupIDs:       []int64{},
 		CreatedAt:      rfc3339(u.CreatedAt),
 	}
 }

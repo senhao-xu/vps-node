@@ -3,6 +3,7 @@ package repo_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"vps-node/internal/repo"
@@ -502,5 +503,174 @@ func TestCustomNodeAutoRefreshRepo(t *testing.T) {
 	gotOn, _ := r.GetCustomNode(ctx, subEnabled)
 	if !gotOn.AutoRefreshEnabled || gotOn.AutoRefreshIntervalMinutes != 120 || gotOn.CachedContent != "body" || gotOn.CachedUserinfo != "upload=1; download=1; total=10" {
 		t.Fatalf("auto refresh update should preserve cache: %+v", gotOn)
+	}
+}
+
+// seedChainedServer returns a server owning one node whose external chain exit
+// is the given custom node, so revision bumps can be observed.
+func seedChainedServer(t *testing.T, r *repo.Repo, customNodeID int64, name string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	serverID, err := r.CreateServer(ctx, name, repo.ServerStatusActive)
+	if err != nil {
+		t.Fatalf("create server %s: %v", name, err)
+	}
+	entryKey := strings.Repeat("ab", 32)
+	if _, err := r.CreateNodeAndBump(ctx, repo.NewNode{
+		ServerID: serverID, Address: "entry.example.com", Name: name + "-entry", Protocol: repo.ProtocolShadowsocks,
+		Port: 8388, ProtocolSettings: `{"cipher":"2022-blake3-aes-128-gcm"}`, Rate: 1, Tags: "[]",
+		ChainCustomNodeID: &customNodeID, ChainCustomEntryKey: entryKey,
+	}); err != nil {
+		t.Fatalf("create chained node for %s: %v", name, err)
+	}
+	return serverID
+}
+
+func TestUpdateCustomNodeCacheAndBumpOptimisticTransaction(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	sub := mustCreateCustomNode(t, r, "cache-bump-sub", repo.CustomNodeSourceSubscription)
+	serverID := seedChainedServer(t, r, sub, "cache-bump-srv")
+	revision := func() int64 {
+		rev, err := r.GetServerRevision(ctx, serverID)
+		if err != nil {
+			t.Fatalf("get revision: %v", err)
+		}
+		return rev
+	}
+
+	snap, err := r.GetCustomNode(ctx, sub)
+	if err != nil {
+		t.Fatalf("get custom node: %v", err)
+	}
+
+	// Changed content: cache stored and chained revision bumped in one commit.
+	if err := r.UpdateCustomNodeCacheAndBump(ctx, sub, snap, "body-v1", "upload=1; download=2; total=10", 1_000); err != nil {
+		t.Fatalf("first cache write: %v", err)
+	}
+	revV1 := revision()
+	got, _ := r.GetCustomNode(ctx, sub)
+	if got.CachedContent != "body-v1" || got.CachedUserinfo != "upload=1; download=2; total=10" || got.FetchedAt.Unix() != 1_000 {
+		t.Fatalf("cache not stored: %+v", got)
+	}
+	if revV1 == 0 {
+		t.Fatalf("content change must bump the chained server revision")
+	}
+
+	// An in-flight fetch that finished BEFORE the stored cache (older
+	// fetched_at) must be rejected without touching the row: the background
+	// refresher must never swallow a fresher lazy/manual write.
+	if err := r.UpdateCustomNodeCacheAndBump(ctx, sub, snap, "body-v2", "", 999); !errors.Is(err, repo.ErrStaleCustomNodeCache) {
+		t.Fatalf("older fetched_at write must be skipped, got %v", err)
+	}
+	got, _ = r.GetCustomNode(ctx, sub)
+	if got.CachedContent != "body-v1" || got.FetchedAt.Unix() != 1_000 {
+		t.Fatalf("stale write must not clobber the row: %+v", got)
+	}
+	if revision() != revV1 {
+		t.Fatalf("rejected write must not bump the revision")
+	}
+
+	// Fresh snapshot, unchanged content: cache/fetched_at advance, no bump.
+	fresh, _ := r.GetCustomNode(ctx, sub)
+	if err := r.UpdateCustomNodeCacheAndBump(ctx, sub, fresh, "body-v1", "", 2_000); err != nil {
+		t.Fatalf("unchanged-content write: %v", err)
+	}
+	if rev := revision(); rev != revV1 {
+		t.Fatalf("unchanged content must not bump the revision: %d -> %d", revV1, rev)
+	}
+	got, _ = r.GetCustomNode(ctx, sub)
+	if got.CachedContent != "body-v1" || got.CachedUserinfo != "" || got.FetchedAt.Unix() != 2_000 {
+		t.Fatalf("unchanged-content write must still update the cache: %+v", got)
+	}
+
+	// An older fetched_at than the stored one is rejected (fetched_at <= guard).
+	current, _ := r.GetCustomNode(ctx, sub)
+	if err := r.UpdateCustomNodeCacheAndBump(ctx, sub, current, "body-v3", "", 1_999); !errors.Is(err, repo.ErrStaleCustomNodeCache) {
+		t.Fatalf("older fetched_at must be rejected, got %v", err)
+	}
+
+	// An admin edit advances updated_at: the pre-edit snapshot loses the race.
+	// (updated_at has second granularity, so the edit is applied directly to
+	// avoid a same-second tie between fixture writes.)
+	preEdit, _ := r.GetCustomNode(ctx, sub)
+	if _, err := r.DB.ExecContext(ctx, `UPDATE custom_nodes SET updated_at = updated_at + 10 WHERE id = ?`, sub); err != nil {
+		t.Fatalf("advance updated_at: %v", err)
+	}
+	revAfterEdit := revision()
+	if err := r.UpdateCustomNodeCacheAndBump(ctx, sub, preEdit, "body-v4", "", 3_000); !errors.Is(err, repo.ErrStaleCustomNodeCache) {
+		t.Fatalf("pre-edit snapshot must be rejected after an admin edit, got %v", err)
+	}
+	if got, _ = r.GetCustomNode(ctx, sub); got.CachedContent != "body-v1" {
+		t.Fatalf("admin edit must survive an in-flight stale fetch: %+v", got)
+	}
+	if revision() != revAfterEdit {
+		t.Fatalf("rejected write must not bump the revision after an edit")
+	}
+
+	// The optimistic guard is subscription-only: links sources never match.
+	links := mustCreateCustomNode(t, r, "cache-bump-links", repo.CustomNodeSourceLinks)
+	linksSnap, _ := r.GetCustomNode(ctx, links)
+	if err := r.UpdateCustomNodeCacheAndBump(ctx, links, linksSnap, "x", "", 1); !errors.Is(err, repo.ErrStaleCustomNodeCache) {
+		t.Fatalf("links source must be rejected by the source_type guard, got %v", err)
+	}
+
+	// A concurrently deleted node also lands on the stale sentinel.
+	orphan := mustCreateCustomNode(t, r, "cache-bump-orphan", repo.CustomNodeSourceSubscription)
+	orphanSnap, _ := r.GetCustomNode(ctx, orphan)
+	if err := r.DeleteCustomNode(ctx, orphan); err != nil {
+		t.Fatalf("delete custom node: %v", err)
+	}
+	if err := r.UpdateCustomNodeCacheAndBump(ctx, orphan, orphanSnap, "body-v5", "", 4_000); !errors.Is(err, repo.ErrStaleCustomNodeCache) {
+		t.Fatalf("write to a deleted node must be skipped, got %v", err)
+	}
+}
+
+func TestCustomNodeOverrideAndBumpTransaction(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	sub := mustCreateCustomNode(t, r, "ov-bump-sub", repo.CustomNodeSourceSubscription)
+	serverID := seedChainedServer(t, r, sub, "ov-bump-srv")
+	revision := func() int64 {
+		rev, err := r.GetServerRevision(ctx, serverID)
+		if err != nil {
+			t.Fatalf("get revision: %v", err)
+		}
+		return rev
+	}
+
+	revBefore := revision()
+	if err := r.UpsertCustomNodeEntryOverrideAndBump(ctx, sub, "key-1", "HK Opt", "1.2.3.4"); err != nil {
+		t.Fatalf("upsert and bump: %v", err)
+	}
+	if revision() != revBefore+1 {
+		t.Fatalf("override write must bump the chained server revision: %d -> %d", revBefore, revision())
+	}
+	overrides, err := r.ListCustomNodeEntryOverrides(ctx, sub)
+	if err != nil || overrides["key-1"].NameOverride != "HK Opt" || overrides["key-1"].ServerOverride != "1.2.3.4" {
+		t.Fatalf("override not stored: %+v %v", overrides, err)
+	}
+
+	if err := r.DeleteCustomNodeEntryOverrideAndBump(ctx, sub, "key-1"); err != nil {
+		t.Fatalf("delete and bump: %v", err)
+	}
+	if overrides, _ = r.ListCustomNodeEntryOverrides(ctx, sub); len(overrides) != 0 {
+		t.Fatalf("override not removed: %+v", overrides)
+	}
+
+	// Unknown parent id → ErrNotFound (404), never a raw FK 500.
+	if err := r.UpsertCustomNodeEntryOverrideAndBump(ctx, 9999, "key-1", "n", "1.2.3.4"); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("unknown parent must be not_found, got %v", err)
+	}
+
+	// Parent deleted concurrently (row gone) → ErrNotFound as well.
+	other := mustCreateCustomNode(t, r, "ov-bump-other", repo.CustomNodeSourceSubscription)
+	if err := r.DeleteCustomNode(ctx, other); err != nil {
+		t.Fatalf("delete parent: %v", err)
+	}
+	if err := r.UpsertCustomNodeEntryOverrideAndBump(ctx, other, "key-2", "", "1.2.3.4"); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("deleted parent must be not_found, got %v", err)
 	}
 }

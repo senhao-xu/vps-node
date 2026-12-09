@@ -34,7 +34,7 @@ func bumpRevisionExec(ctx context.Context, q execer, serverID int64) error {
 
 func listServerIDsByUserExec(ctx context.Context, q execer, userID int64) ([]int64, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT DISTINCT n.server_id FROM user_nodes un JOIN nodes n ON n.id = un.node_id WHERE un.user_id = ?`, userID)
+		`SELECT DISTINCT n.server_id FROM `+effectiveUserNodesSQL+` un JOIN nodes n ON n.id = un.node_id WHERE un.user_id = ?`, userID)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -251,9 +251,16 @@ func (r *Repo) SetUserNodesAndBump(ctx context.Context, userID int64, nodeIDs []
 		if _, err := getUserExec(ctx, tx, userID); err != nil {
 			return err
 		}
-		oldServers, err := listServerIDsByUserExec(ctx, tx, userID)
+		current, err := queryInt64s(ctx, tx, `SELECT node_id FROM user_nodes WHERE user_id = ?`, userID)
 		if err != nil {
 			return err
+		}
+		changed := symmetricDiff(current, unique)
+		if len(changed) == 0 {
+			// No-op saves (e.g. a companion empty PUT /nodes next to a
+			// custom-node save) must not bump the servers of this user's
+			// group-inherited grants.
+			return nil
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ?`, userID); err != nil {
 			return mapErr(err)
@@ -265,16 +272,8 @@ func (r *Repo) SetUserNodesAndBump(ctx context.Context, userID int64, nodeIDs []
 				return mapErr(err)
 			}
 		}
-		newServers, err := listServerIDsByNodesExec(ctx, tx, unique)
-		if err != nil {
-			return err
-		}
-		for _, serverID := range unionInt64(oldServers, newServers) {
-			if err := bumpRevisionExec(ctx, tx, serverID); err != nil {
-				return err
-			}
-		}
-		return nil
+		// Only the added/removed nodes' servers need to resync.
+		return bumpServersOfNodesExec(ctx, tx, changed)
 	})
 	if err != nil {
 		return nil, err

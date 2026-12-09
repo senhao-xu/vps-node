@@ -38,6 +38,12 @@ export const router = createRouter({
       meta: { title: '用户详情', parentTitle: '用户', parentPath: '/users' },
     },
     {
+      path: '/groups',
+      name: 'groups',
+      component: () => import('@/pages/GroupsPage.vue'),
+      meta: { title: '权限组' },
+    },
+    {
       path: '/servers',
       name: 'servers',
       component: () => import('@/pages/ServersPage.vue'),

@@ -1,0 +1,519 @@
+package repo
+
+import (
+	"context"
+	"database/sql"
+	"time"
+)
+
+// Effective authorization = direct per-user grants UNION permission-group
+// grants. These subqueries are the single source of truth for every runtime
+// read path (agent config, eligibility, subscriptions, telemetry, counts).
+// Admin edit endpoints keep reading the direct tables (user_nodes,
+// user_custom_nodes) because they edit the direct layer only.
+//
+// They are Go constants rather than SQL VIEWs so future table-rebuild
+// migrations (create-copy-drop-rename) never trip over dependent views.
+const effectiveUserNodesSQL = `(SELECT user_id, node_id FROM user_nodes
+	UNION SELECT ug.user_id, gn.node_id FROM user_groups ug JOIN group_nodes gn ON gn.group_id = ug.group_id)`
+
+const effectiveUserCustomNodesSQL = `(SELECT user_id, custom_node_id FROM user_custom_nodes
+	UNION SELECT ug.user_id, gc.custom_node_id FROM user_groups ug JOIN group_custom_nodes gc ON gc.group_id = ug.group_id)`
+
+// effectiveUserNodesByServerSQL is effectiveUserNodesSQL filtered to a single
+// server (two `?` placeholders for server_id) inside BOTH UNION branches.
+// Joining the unfiltered UNION makes SQLite materialize every grant in the
+// system — under the global write lock or on every telemetry report — before
+// applying `n.server_id = ?`; per-branch filters keep the scan bounded.
+func effectiveUserNodesByServerSQL() string {
+	return `(SELECT un.user_id, un.node_id FROM user_nodes un JOIN nodes n ON n.id = un.node_id WHERE n.server_id = ?
+	UNION SELECT ug.user_id, gn.node_id FROM user_groups ug JOIN group_nodes gn ON gn.group_id = ug.group_id
+		JOIN nodes n ON n.id = gn.node_id WHERE n.server_id = ?)`
+}
+
+type Group struct {
+	ID            int64
+	Name          string
+	Description   string
+	NodeIDs       []int64
+	CustomNodeIDs []int64
+	UserCount     int64
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type GroupParams struct {
+	Name          string
+	Description   string
+	NodeIDs       []int64
+	CustomNodeIDs []int64
+}
+
+func queryInt64s(ctx context.Context, q execer, query string, args ...any) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, mapErr(err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func queryInt64Pairs(ctx context.Context, q execer, query string, args ...any) (map[int64][]int64, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	out := map[int64][]int64{}
+	for rows.Next() {
+		var k, v int64
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, mapErr(err)
+		}
+		out[k] = append(out[k], v)
+	}
+	return out, rows.Err()
+}
+
+// --- groups CRUD ---
+
+func (r *Repo) ListGroups(ctx context.Context) ([]Group, error) {
+	rows, err := r.DB.QueryContext(ctx,
+		`SELECT g.id, g.name, g.description, g.created_at, g.updated_at,
+		        (SELECT COUNT(*) FROM user_groups ug WHERE ug.group_id = g.id)
+		 FROM permission_groups g ORDER BY g.id`)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	groups := []Group{}
+	for rows.Next() {
+		g, err := scanGroup(rows.Scan)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		groups = append(groups, g)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, mapErr(err)
+	}
+	rows.Close()
+
+	nodes, err := queryInt64Pairs(ctx, r.DB, `SELECT group_id, node_id FROM group_nodes ORDER BY group_id, node_id`)
+	if err != nil {
+		return nil, err
+	}
+	customs, err := queryInt64Pairs(ctx, r.DB, `SELECT group_id, custom_node_id FROM group_custom_nodes ORDER BY group_id, custom_node_id`)
+	if err != nil {
+		return nil, err
+	}
+	for i := range groups {
+		groups[i].NodeIDs = nonNil(nodes[groups[i].ID])
+		groups[i].CustomNodeIDs = nonNil(customs[groups[i].ID])
+	}
+	return groups, nil
+}
+
+func (r *Repo) GetGroup(ctx context.Context, id int64) (Group, error) {
+	return getGroupExec(ctx, r.DB, id)
+}
+
+func getGroupExec(ctx context.Context, q execer, id int64) (Group, error) {
+	row := q.QueryRowContext(ctx,
+		`SELECT g.id, g.name, g.description, g.created_at, g.updated_at,
+		        (SELECT COUNT(*) FROM user_groups ug WHERE ug.group_id = g.id)
+		 FROM permission_groups g WHERE g.id = ?`, id)
+	g, err := scanGroup(row.Scan)
+	if err != nil {
+		return Group{}, err
+	}
+	if g.NodeIDs, err = queryInt64s(ctx, q, `SELECT node_id FROM group_nodes WHERE group_id = ? ORDER BY node_id`, id); err != nil {
+		return Group{}, err
+	}
+	if g.CustomNodeIDs, err = queryInt64s(ctx, q, `SELECT custom_node_id FROM group_custom_nodes WHERE group_id = ? ORDER BY custom_node_id`, id); err != nil {
+		return Group{}, err
+	}
+	return g, nil
+}
+
+func scanGroup(scan func(...any) error) (Group, error) {
+	var g Group
+	var created, updated int64
+	if err := scan(&g.ID, &g.Name, &g.Description, &created, &updated, &g.UserCount); err != nil {
+		return Group{}, mapErr(err)
+	}
+	g.CreatedAt, g.UpdatedAt = toTime(created), toTime(updated)
+	return g, nil
+}
+
+// CreateGroup inserts a group with its node / custom-node grants. A new group
+// has no members, so no server revision changes.
+func (r *Repo) CreateGroup(ctx context.Context, p GroupParams) (int64, error) {
+	var id int64
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		now := nowUnix()
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO permission_groups (name, description, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+			p.Name, p.Description, now, now)
+		if err != nil {
+			return mapErr(err)
+		}
+		if id, err = res.LastInsertId(); err != nil {
+			return err
+		}
+		if err := insertGroupGrantsExec(ctx, tx, id, dedupeInt64(p.NodeIDs), dedupeInt64(p.CustomNodeIDs), now); err != nil {
+			return err
+		}
+		return nil
+	})
+	return id, err
+}
+
+func insertGroupGrantsExec(ctx context.Context, q execer, groupID int64, nodeIDs, customNodeIDs []int64, now int64) error {
+	for _, nodeID := range nodeIDs {
+		if _, err := q.ExecContext(ctx,
+			`INSERT INTO group_nodes (group_id, node_id, created_at) VALUES (?, ?, ?)`, groupID, nodeID, now); err != nil {
+			return mapErr(err)
+		}
+	}
+	for _, customNodeID := range customNodeIDs {
+		if _, err := q.ExecContext(ctx,
+			`INSERT INTO group_custom_nodes (group_id, custom_node_id, created_at) VALUES (?, ?, ?)`, groupID, customNodeID, now); err != nil {
+			return mapErr(err)
+		}
+	}
+	return nil
+}
+
+// UpdateGroupAndBump replaces a group's name/description and full grant sets.
+// When the group has members, every server owning an added or removed node
+// gets its revision bumped in the same tx (revocation must be atomic).
+func (r *Repo) UpdateGroupAndBump(ctx context.Context, id int64, p GroupParams) error {
+	nodeIDs := dedupeInt64(p.NodeIDs)
+	customNodeIDs := dedupeInt64(p.CustomNodeIDs)
+	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		current, err := getGroupExec(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		now := nowUnix()
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE permission_groups SET name = ?, description = ?, updated_at = ? WHERE id = ?`,
+			p.Name, p.Description, now, id); err != nil {
+			return mapErr(err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM group_nodes WHERE group_id = ?`, id); err != nil {
+			return mapErr(err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM group_custom_nodes WHERE group_id = ?`, id); err != nil {
+			return mapErr(err)
+		}
+		if err := insertGroupGrantsExec(ctx, tx, id, nodeIDs, customNodeIDs, now); err != nil {
+			return err
+		}
+		if current.UserCount == 0 {
+			return nil
+		}
+		changed := symmetricDiff(current.NodeIDs, nodeIDs)
+		return bumpServersOfNodesExec(ctx, tx, changed)
+	})
+}
+
+// DeleteGroupAndBump removes a group; members lose its grants, so servers of
+// its nodes are bumped when it had members.
+func (r *Repo) DeleteGroupAndBump(ctx context.Context, id int64) error {
+	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		current, err := getGroupExec(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM permission_groups WHERE id = ?`, id); err != nil {
+			return mapErr(err)
+		}
+		if current.UserCount == 0 {
+			return nil
+		}
+		return bumpServersOfNodesExec(ctx, tx, current.NodeIDs)
+	})
+}
+
+func bumpServersOfNodesExec(ctx context.Context, q execer, nodeIDs []int64) error {
+	serverIDs, err := listServerIDsByNodesExec(ctx, q, nodeIDs)
+	if err != nil {
+		return err
+	}
+	for _, serverID := range serverIDs {
+		if err := bumpRevisionExec(ctx, q, serverID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func symmetricDiff(a, b []int64) []int64 {
+	inA := make(map[int64]bool, len(a))
+	for _, v := range a {
+		inA[v] = true
+	}
+	inB := make(map[int64]bool, len(b))
+	for _, v := range b {
+		inB[v] = true
+	}
+	out := []int64{}
+	for _, v := range a {
+		if !inB[v] {
+			out = append(out, v)
+		}
+	}
+	for _, v := range b {
+		if !inA[v] {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func nonNil(ids []int64) []int64 {
+	if ids == nil {
+		return []int64{}
+	}
+	return ids
+}
+
+// --- membership ---
+
+func (r *Repo) ListUserIDsByGroup(ctx context.Context, groupID int64) ([]int64, error) {
+	return queryInt64s(ctx, r.DB, `SELECT user_id FROM user_groups WHERE group_id = ? ORDER BY user_id`, groupID)
+}
+
+func (r *Repo) ListGroupIDsByUser(ctx context.Context, userID int64) ([]int64, error) {
+	return queryInt64s(ctx, r.DB, `SELECT group_id FROM user_groups WHERE user_id = ? ORDER BY group_id`, userID)
+}
+
+func (r *Repo) ListGroupIDsByUserIDs(ctx context.Context, userIDs []int64) (map[int64][]int64, error) {
+	if len(userIDs) == 0 {
+		return map[int64][]int64{}, nil
+	}
+	return queryInt64Pairs(ctx, r.DB,
+		`SELECT user_id, group_id FROM user_groups WHERE user_id IN (`+inPlaceholders(len(userIDs))+`) ORDER BY user_id, group_id`,
+		int64Args(userIDs)...)
+}
+
+func (r *Repo) ListGroupsByIDs(ctx context.Context, ids []int64) ([]Group, error) {
+	unique := dedupeInt64(ids)
+	if len(unique) == 0 {
+		return []Group{}, nil
+	}
+	rows, err := r.DB.QueryContext(ctx,
+		`SELECT g.id, g.name, g.description, g.created_at, g.updated_at,
+		        (SELECT COUNT(*) FROM user_groups ug WHERE ug.group_id = g.id)
+		 FROM permission_groups g WHERE g.id IN (`+inPlaceholders(len(unique))+`) ORDER BY g.id`,
+		int64Args(unique)...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	groups := []Group{}
+	for rows.Next() {
+		g, err := scanGroup(rows.Scan)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		groups = append(groups, g)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, mapErr(err)
+	}
+	rows.Close()
+
+	nodes, err := queryInt64Pairs(ctx, r.DB,
+		`SELECT group_id, node_id FROM group_nodes WHERE group_id IN (`+inPlaceholders(len(unique))+`) ORDER BY group_id, node_id`,
+		int64Args(unique)...)
+	if err != nil {
+		return nil, err
+	}
+	customs, err := queryInt64Pairs(ctx, r.DB,
+		`SELECT group_id, custom_node_id FROM group_custom_nodes WHERE group_id IN (`+inPlaceholders(len(unique))+`) ORDER BY group_id, custom_node_id`,
+		int64Args(unique)...)
+	if err != nil {
+		return nil, err
+	}
+	for i := range groups {
+		groups[i].NodeIDs = nonNil(nodes[groups[i].ID])
+		groups[i].CustomNodeIDs = nonNil(customs[groups[i].ID])
+	}
+	return groups, nil
+}
+
+// SetGroupUsersAndBump is the group-dimension diff update of user_groups.
+// Servers of the group's nodes are bumped only when membership changed.
+func (r *Repo) SetGroupUsersAndBump(ctx context.Context, groupID int64, userIDs []int64) ([]int64, error) {
+	unique := dedupeInt64(userIDs)
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		group, err := getGroupExec(ctx, tx, groupID)
+		if err != nil {
+			return err
+		}
+		current, err := queryInt64s(ctx, tx, `SELECT user_id FROM user_groups WHERE group_id = ?`, groupID)
+		if err != nil {
+			return err
+		}
+		changed := symmetricDiff(current, unique)
+		if len(changed) == 0 {
+			return nil
+		}
+		next := make(map[int64]bool, len(unique))
+		for _, id := range unique {
+			next[id] = true
+		}
+		now := nowUnix()
+		for _, id := range changed {
+			if next[id] {
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO user_groups (user_id, group_id, created_at) VALUES (?, ?, ?)`, id, groupID, now); err != nil {
+					return mapErr(err)
+				}
+				continue
+			}
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM user_groups WHERE user_id = ? AND group_id = ?`, id, groupID); err != nil {
+				return mapErr(err)
+			}
+		}
+		return bumpServersOfNodesExec(ctx, tx, group.NodeIDs)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return unique, nil
+}
+
+// SetUserGroupsAndBump is the user-dimension full overwrite of user_groups.
+// It writes only the added/removed membership rows (unchanged members keep
+// their created_at) and bumps only the servers owning nodes of groups whose
+// membership actually changed — a group carrying only custom-node grants
+// never touches an agent.
+func (r *Repo) SetUserGroupsAndBump(ctx context.Context, userID int64, groupIDs []int64) ([]int64, error) {
+	unique := dedupeInt64(groupIDs)
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		if _, err := getUserExec(ctx, tx, userID); err != nil {
+			return err
+		}
+		current, err := queryInt64s(ctx, tx, `SELECT group_id FROM user_groups WHERE user_id = ?`, userID)
+		if err != nil {
+			return err
+		}
+		changed := symmetricDiff(current, unique)
+		if len(changed) == 0 {
+			return nil
+		}
+		next := make(map[int64]bool, len(unique))
+		for _, id := range unique {
+			next[id] = true
+		}
+		now := nowUnix()
+		for _, groupID := range changed {
+			if next[groupID] {
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO user_groups (user_id, group_id, created_at) VALUES (?, ?, ?)`, userID, groupID, now); err != nil {
+					return mapErr(err)
+				}
+				continue
+			}
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM user_groups WHERE user_id = ? AND group_id = ?`, userID, groupID); err != nil {
+				return mapErr(err)
+			}
+		}
+		return bumpServersOfGroupsExec(ctx, tx, changed)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return unique, nil
+}
+
+// bumpServersOfGroupsExec bumps the servers owning the managed nodes of the
+// given groups. Group custom-node grants never require a revision bump.
+func bumpServersOfGroupsExec(ctx context.Context, q execer, groupIDs []int64) error {
+	if len(groupIDs) == 0 {
+		return nil
+	}
+	nodeIDs, err := queryInt64s(ctx, q,
+		`SELECT DISTINCT node_id FROM group_nodes WHERE group_id IN (`+inPlaceholders(len(groupIDs))+`)`,
+		int64Args(groupIDs)...)
+	if err != nil {
+		return err
+	}
+	return bumpServersOfNodesExec(ctx, q, nodeIDs)
+}
+
+func insertUserGroupsExec(ctx context.Context, q execer, userID int64, groupIDs []int64, now int64) error {
+	for _, groupID := range groupIDs {
+		if _, err := q.ExecContext(ctx,
+			`INSERT INTO user_groups (user_id, group_id, created_at) VALUES (?, ?, ?)`, userID, groupID, now); err != nil {
+			return mapErr(err)
+		}
+	}
+	return nil
+}
+
+// --- effective / inherited reads ---
+
+// ListEffectiveNodeIDsByUser returns direct ∪ group node ids for a user.
+func (r *Repo) ListEffectiveNodeIDsByUser(ctx context.Context, userID int64) ([]int64, error) {
+	return queryInt64s(ctx, r.DB,
+		`SELECT node_id FROM `+effectiveUserNodesSQL+` WHERE user_id = ? ORDER BY node_id`, userID)
+}
+
+// ListGroupNodeIDsByUser returns node ids the user inherits from groups only.
+func (r *Repo) ListGroupNodeIDsByUser(ctx context.Context, userID int64) ([]int64, error) {
+	return queryInt64s(ctx, r.DB,
+		`SELECT DISTINCT gn.node_id FROM user_groups ug JOIN group_nodes gn ON gn.group_id = ug.group_id
+		 WHERE ug.user_id = ? ORDER BY gn.node_id`, userID)
+}
+
+// ListGroupCustomNodeIDsByUser returns custom-node ids the user inherits from groups.
+func (r *Repo) ListGroupCustomNodeIDsByUser(ctx context.Context, userID int64) ([]int64, error) {
+	return queryInt64s(ctx, r.DB,
+		`SELECT DISTINCT gc.custom_node_id FROM user_groups ug JOIN group_custom_nodes gc ON gc.group_id = ug.group_id
+		 WHERE ug.user_id = ? ORDER BY gc.custom_node_id`, userID)
+}
+
+// ListGroupUserIDsByNode returns user ids that reach a node through a group.
+func (r *Repo) ListGroupUserIDsByNode(ctx context.Context, nodeID int64) ([]int64, error) {
+	return queryInt64s(ctx, r.DB,
+		`SELECT DISTINCT ug.user_id FROM group_nodes gn JOIN user_groups ug ON ug.group_id = gn.group_id
+		 WHERE gn.node_id = ? ORDER BY ug.user_id`, nodeID)
+}
+
+// ListEffectiveCustomNodeEntryKeysByUser returns the entry whitelists that
+// actually apply at render time: a source granted by any group is fully
+// allowed, so its direct whitelist is dropped.
+func (r *Repo) ListEffectiveCustomNodeEntryKeysByUser(ctx context.Context, userID int64) (map[int64]map[string]struct{}, error) {
+	entries, err := r.ListCustomNodeEntryKeysByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 {
+		return entries, nil
+	}
+	groupGranted, err := r.ListGroupCustomNodeIDsByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range groupGranted {
+		delete(entries, id)
+	}
+	return entries, nil
+}

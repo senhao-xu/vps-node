@@ -2,6 +2,8 @@ package subscription
 
 import (
 	"math"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -65,6 +67,40 @@ func TestParseUserinfo(t *testing.T) {
 			if u, ok := ParseUserinfo(raw); ok || u != nil {
 				t.Fatalf("expected invalid for %q, got %+v", raw, u)
 			}
+		}
+	})
+
+	t.Run("bounds expire to representable RFC3339 seconds", func(t *testing.T) {
+		// In-range values survive parsing and Format round-trip.
+		for _, exp := range []int64{1, 1798761600, 253402300799} {
+			u, ok := ParseUserinfo("upload=1; expire=" + strconv.FormatInt(exp, 10))
+			if !ok || u == nil || u.Expire == nil || *u.Expire != exp {
+				t.Fatalf("expire %d must be kept, got %+v ok=%v", exp, u, ok)
+			}
+			reparsed, ok := ParseUserinfo(u.Format())
+			if !ok || reparsed.Expire == nil || *reparsed.Expire != exp {
+				t.Fatalf("expire %d round-trip failed: %q %+v", exp, u.Format(), reparsed)
+			}
+		}
+		// Out-of-range values mean "no expiry" (nil), and Format drops them so
+		// a persisted value can never re-surface as a 5-digit year.
+		for _, exp := range []int64{0, -1, 253402300800, 1798761600000, 9223372036854775807} {
+			u, ok := ParseUserinfo("upload=1; expire=" + strconv.FormatInt(exp, 10))
+			if !ok || u == nil || u.Expire != nil {
+				t.Fatalf("expire %d must be treated as no expiry, got %+v ok=%v", exp, u, ok)
+			}
+			if strings.Contains(u.Format(), "expire") {
+				t.Fatalf("format must omit out-of-range expire %d: %q", exp, u.Format())
+			}
+		}
+		// Scientific-notation overflow (e.g. millisecond-style floats).
+		if u, ok := ParseUserinfo("upload=1; expire=1.7987616e12"); !ok || u == nil || u.Expire != nil {
+			t.Fatalf("float out-of-range expire must be nil, got %+v ok=%v", u, ok)
+		}
+		huge := int64(math.MaxInt64)
+		u := Userinfo{Upload: 1, Expire: &huge}
+		if strings.Contains(u.Format(), "expire") {
+			t.Fatalf("format must drop unrepresentable expire: %q", u.Format())
 		}
 	})
 

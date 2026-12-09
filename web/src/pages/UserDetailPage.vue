@@ -3,13 +3,16 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Power, Trash2 } from 'lucide-vue-next'
 import { deleteUser, getUser, getUserNodes, updateUser } from '@/api/users'
+import { fetchAllPages } from '@/api/pagination'
 import { listNodes } from '@/api/nodes'
 import { getUserCustomNodes, listCustomNodes } from '@/api/customNodes'
 import { listServers } from '@/api/servers'
+import { listGroups } from '@/api/groups'
 import { errorMessage } from '@/api/http'
 import type {
   CustomNode,
   CustomNodeEntrySelection,
+  Group,
   NodeBrief,
   Server,
   UserDetail,
@@ -26,6 +29,7 @@ import UserDetailExpiry from '@/components/user/UserDetailExpiry.vue'
 import UserDetailLimits from '@/components/user/UserDetailLimits.vue'
 import UserDetailTraffic from '@/components/user/UserDetailTraffic.vue'
 import UserDevices from '@/components/user/UserDevices.vue'
+import UserGroupAuth from '@/components/user/UserGroupAuth.vue'
 import UserNodeAuth from '@/components/user/UserNodeAuth.vue'
 import UserTrafficStats from '@/components/user/UserTrafficStats.vue'
 import UserVisits from '@/components/user/UserVisits.vue'
@@ -45,6 +49,9 @@ const customNodes = ref<CustomNode[]>([])
 const authorizedNodeIds = ref<number[]>([])
 const authorizedCustomNodeIds = ref<number[]>([])
 const customNodeEntries = ref<CustomNodeEntrySelection[]>([])
+const groups = ref<Group[]>([])
+const groupNodeIds = ref<number[]>([])
+const groupCustomNodeIds = ref<number[]>([])
 const loading = ref(false)
 const error = ref('')
 
@@ -60,24 +67,29 @@ const userId = computed(() => {
 
 const accountStatus = computed(() => (user.value ? displayUserStatus(user.value) : null))
 
+let loadSeq = 0
+
 async function loadCore() {
   const id = userId.value
   if (id === null) {
     error.value = '无效的用户 ID'
     return
   }
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
-    const [detail, nodePage, serverPage, userNodes, customNodeList, userCustomNodes] =
+    const [detail, nodePage, serverPage, userNodes, customNodeList, userCustomNodes, groupList] =
       await Promise.all([
         getUser(id),
-        listNodes({ page: 1, pageSize: 100 }),
-        listServers({ page: 1, pageSize: 100 }),
+        fetchAllPages((page) => listNodes({ page, pageSize: 100 })),
+        fetchAllPages((page) => listServers({ page, pageSize: 100 })),
         getUserNodes(id),
         listCustomNodes(),
         getUserCustomNodes(id),
+        listGroups(),
       ])
+    if (seq !== loadSeq || id !== userId.value) return
     user.value = detail
     nodes.value = nodePage.items
     servers.value = serverPage.items
@@ -85,13 +97,32 @@ async function loadCore() {
     authorizedNodeIds.value = userNodes.node_ids
     authorizedCustomNodeIds.value = userCustomNodes.custom_node_ids
     customNodeEntries.value = userCustomNodes.custom_node_entries
+    groups.value = groupList.items
+    groupNodeIds.value = userNodes.group_node_ids
+    groupCustomNodeIds.value = userCustomNodes.group_custom_node_ids
   } catch (err) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(err)
     if ((err as { status?: number }).status === 404) {
       void router.replace('/users')
     }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
+  }
+}
+
+// Refresh only the inherited markers after a group save: a full loadCore()
+// would clobber the other panel's unsaved checkboxes.
+async function refreshGroupGrants() {
+  const id = userId.value
+  if (id === null) return
+  try {
+    const [userNodes, userCustomNodes] = await Promise.all([getUserNodes(id), getUserCustomNodes(id)])
+    if (id !== userId.value) return
+    groupNodeIds.value = userNodes.group_node_ids
+    groupCustomNodeIds.value = userCustomNodes.group_custom_node_ids
+  } catch {
+    // Non-fatal: the panels keep their current inherited markers.
   }
 }
 
@@ -108,7 +139,14 @@ function onNodesSaved(
   authorizedCustomNodeIds.value = customNodeIds
   customNodeEntries.value = customNodeEntriesValue
   toast.show('节点授权已保存', 'success')
-  void loadCore()
+}
+
+function onGroupsSaved(groupIds: number[]) {
+  if (user.value) {
+    user.value = { ...user.value, group_ids: groupIds }
+  }
+  toast.show('权限组已保存', 'success')
+  void refreshGroupGrants()
 }
 
 async function toggleUserStatus() {
@@ -243,6 +281,12 @@ onMounted(() => {
         :user="user"
         @updated="onUserUpdated"
       />
+      <UserGroupAuth
+        :user-id="user.id"
+        :groups="groups"
+        :group-ids="user.group_ids"
+        @saved="onGroupsSaved"
+      />
       <UserNodeAuth
         :user-id="user.id"
         :nodes="nodes"
@@ -251,6 +295,8 @@ onMounted(() => {
         :custom-nodes="customNodes"
         :custom-node-ids="authorizedCustomNodeIds"
         :custom-node-entries="customNodeEntries"
+        :group-node-ids="groupNodeIds"
+        :group-custom-node-ids="groupCustomNodeIds"
         @saved="onNodesSaved"
       />
       <UserDevices

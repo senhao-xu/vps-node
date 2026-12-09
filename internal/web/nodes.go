@@ -689,7 +689,7 @@ func (h *Handler) handleNodeShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	authorized := false
-	nodeIDs, err := h.repo.ListNodeIDsByUser(r.Context(), userID)
+	nodeIDs, err := h.repo.ListEffectiveNodeIDsByUser(r.Context(), userID)
 	if err != nil {
 		writeErr(w, err)
 		return

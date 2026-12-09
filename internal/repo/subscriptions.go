@@ -25,7 +25,15 @@ func insertSubscriptionExec(ctx context.Context, q execer, userID int64, tokenHa
 }
 
 func (r *Repo) CreateUserWithNodesAndSubscription(ctx context.Context, n NewUser, nodeIDs []int64, tokenHash string, tokenEnc []byte) (int64, error) {
+	return r.CreateUserWithGrantsAndSubscription(ctx, n, nodeIDs, nil, tokenHash, tokenEnc)
+}
+
+// CreateUserWithGrantsAndSubscription creates a user with direct node grants,
+// permission-group memberships and a subscription credential in one tx, and
+// bumps every server the user can reach (direct ∪ group).
+func (r *Repo) CreateUserWithGrantsAndSubscription(ctx context.Context, n NewUser, nodeIDs, groupIDs []int64, tokenHash string, tokenEnc []byte) (int64, error) {
 	unique := dedupeInt64(nodeIDs)
+	groups := dedupeInt64(groupIDs)
 	var id int64
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		var err error
@@ -42,7 +50,10 @@ func (r *Repo) CreateUserWithNodesAndSubscription(ctx context.Context, n NewUser
 				return mapErr(err)
 			}
 		}
-		serverIDs, err := listServerIDsByNodesExec(ctx, tx, unique)
+		if err := insertUserGroupsExec(ctx, tx, id, groups, now); err != nil {
+			return err
+		}
+		serverIDs, err := listServerIDsByUserExec(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -88,7 +99,7 @@ func (r *Repo) ResolveSubscription(ctx context.Context, tokenHash string) (User,
 
 func (r *Repo) ListSubscriptionNodes(ctx context.Context, userID int64) ([]SubscriptionNode, error) {
 	rows, err := r.DB.QueryContext(ctx, `SELECT n.id, n.server_id, n.address, n.ipv6_enabled, n.ipv6_address, n.name, n.protocol, n.port, n.protocol_settings, n.secret_enc, n.status, n.created_at, n.updated_at
-		FROM nodes n JOIN user_nodes un ON un.node_id = n.id JOIN servers s ON s.id = n.server_id
+		FROM nodes n JOIN `+effectiveUserNodesSQL+` un ON un.node_id = n.id JOIN servers s ON s.id = n.server_id
 		WHERE un.user_id = ? AND n.status = 'active' AND s.status = 'active' ORDER BY n.id`, userID)
 	if err != nil {
 		return nil, mapErr(err)

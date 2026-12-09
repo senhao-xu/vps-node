@@ -744,11 +744,11 @@ func TestRevisionBumpsOnMutations(t *testing.T) {
 	}
 
 	_, _ = e.do(t, "PUT", fmt.Sprintf("/api/users/%d/nodes", userID), map[string]any{"node_ids": []int64{node1}}, cookie)
-	if rev := e.revision(t, server1); rev != 5 {
-		t.Fatalf("authorization change must bump kept server, got %d", rev)
+	if rev := e.revision(t, server1); rev != 4 {
+		t.Fatalf("authorization change must not bump the kept server, got %d", rev)
 	}
 	if rev := e.revision(t, server2); rev != 5 {
-		t.Fatalf("authorization change must bump removed server, got %d", rev)
+		t.Fatalf("authorization change must bump the removed server, got %d", rev)
 	}
 
 	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
@@ -759,32 +759,32 @@ func TestRevisionBumpsOnMutations(t *testing.T) {
 		t.Fatalf("node create: %d %s", resp.StatusCode, body)
 	}
 	node3 := int64(jsonMap(t, body)["id"].(float64))
-	if rev := e.revision(t, server1); rev != 6 {
+	if rev := e.revision(t, server1); rev != 5 {
 		t.Fatalf("node create must bump revision, got %d", rev)
 	}
 
 	_, _ = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", node3), map[string]any{"name": "n3b"}, cookie)
-	if rev := e.revision(t, server1); rev != 7 {
+	if rev := e.revision(t, server1); rev != 6 {
 		t.Fatalf("node update must bump revision, got %d", rev)
 	}
 
 	_, _ = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", node3), map[string]any{"status": "disabled"}, cookie)
-	if rev := e.revision(t, server1); rev != 8 {
+	if rev := e.revision(t, server1); rev != 7 {
 		t.Fatalf("node status change must bump revision, got %d", rev)
 	}
 
 	_, _ = e.do(t, "DELETE", fmt.Sprintf("/api/nodes/%d", node3), nil, cookie)
-	if rev := e.revision(t, server1); rev != 9 {
+	if rev := e.revision(t, server1); rev != 8 {
 		t.Fatalf("node delete must bump revision, got %d", rev)
 	}
 
 	_, _ = e.do(t, "PUT", fmt.Sprintf("/api/servers/%d", server1), map[string]any{"status": "disabled"}, cookie)
-	if rev := e.revision(t, server1); rev != 10 {
+	if rev := e.revision(t, server1); rev != 9 {
 		t.Fatalf("server status change must bump own revision, got %d", rev)
 	}
 
 	_, _ = e.do(t, "DELETE", fmt.Sprintf("/api/users/%d", userID), nil, cookie)
-	if rev := e.revision(t, server1); rev != 11 {
+	if rev := e.revision(t, server1); rev != 10 {
 		t.Fatalf("user delete must bump authorized server revision, got %d", rev)
 	}
 }

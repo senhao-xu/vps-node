@@ -7,8 +7,10 @@ import (
 )
 
 type userNodesResponse struct {
-	NodeIDs []int64   `json:"node_ids"`
-	Nodes   []nodeDTO `json:"nodes"`
+	NodeIDs []int64 `json:"node_ids"`
+	// GroupNodeIDs are inherited from the user's permission groups (read-only).
+	GroupNodeIDs []int64   `json:"group_node_ids"`
+	Nodes        []nodeDTO `json:"nodes"`
 }
 
 func (h *Handler) handleUserNodesGet(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +33,12 @@ func (h *Handler) handleUserNodesGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, userNodesResponse{NodeIDs: nodeIDs, Nodes: toNodeDTOs(nodes)})
+	groupNodeIDs, err := h.repo.ListGroupNodeIDsByUser(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, userNodesResponse{NodeIDs: nodeIDs, GroupNodeIDs: groupNodeIDs, Nodes: toNodeDTOs(nodes)})
 }
 
 func (h *Handler) handleUserNodesPut(w http.ResponseWriter, r *http.Request) {
@@ -66,5 +73,10 @@ func (h *Handler) handleUserNodesPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, userNodesResponse{NodeIDs: nodeIDs, Nodes: toNodeDTOs(nodes)})
+	groupNodeIDs, err := h.repo.ListGroupNodeIDsByUser(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, userNodesResponse{NodeIDs: nodeIDs, GroupNodeIDs: groupNodeIDs, Nodes: toNodeDTOs(nodes)})
 }

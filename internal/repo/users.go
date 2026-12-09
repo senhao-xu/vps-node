@@ -182,14 +182,12 @@ func (r *Repo) ListEligibleUsersByServer(ctx context.Context, serverID int64, no
 	rows, err := r.DB.QueryContext(ctx,
 		`SELECT u.id, u.uuid, u.username, u.token_hash, u.status, u.transfer_enable, u.u, u.d, u.speed_limit, u.device_limit, u.online_count, u.last_online_at, u.started_at, u.expires_at, u.created_at, u.updated_at
 		 FROM users u
-		 JOIN user_nodes un ON un.user_id = u.id
-		 JOIN nodes n ON n.id = un.node_id
-		 WHERE n.server_id = ?
-		   AND u.status = 'active'
+		 JOIN `+effectiveUserNodesByServerSQL()+` un ON un.user_id = u.id
+		 WHERE u.status = 'active'
 		   AND (u.started_at IS NULL OR u.started_at <= ?)
 		   AND (u.expires_at IS NULL OR u.expires_at > ?)
 		   AND (u.transfer_enable = 0 OR (u.u + u.d) < u.transfer_enable)
-		 GROUP BY u.id ORDER BY u.id`, serverID, now.Unix(), now.Unix())
+		 GROUP BY u.id ORDER BY u.id`, serverID, serverID, now.Unix(), now.Unix())
 	if err != nil {
 		return nil, mapErr(err)
 	}

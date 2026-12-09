@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { putUserNodes } from '@/api/users'
 import { putUserCustomNodes } from '@/api/customNodes'
 import { errorMessage } from '@/api/http'
@@ -17,6 +17,9 @@ const props = defineProps<{
   customNodes: CustomNode[]
   customNodeIds: number[]
   customNodeEntries: CustomNodeEntrySelection[]
+  /** Inherited from permission groups (read-only here). */
+  groupNodeIds: number[]
+  groupCustomNodeIds: number[]
 }>()
 
 const emit = defineEmits<{
@@ -33,6 +36,14 @@ const savedTip = ref(false)
 
 const pickerOpen = ref(false)
 const pickerSource = ref<CustomNode | null>(null)
+
+const effectiveNodeCount = computed(
+  () => new Set([...selected.value, ...props.groupNodeIds]).size,
+)
+
+function customInherited(id: number): boolean {
+  return props.groupCustomNodeIds.includes(id) && !selectedCustom.value.includes(id)
+}
 
 function entryMap(entries: CustomNodeEntrySelection[]): Record<number, string[]> {
   const map: Record<number, string[]> = {}
@@ -64,6 +75,17 @@ function entriesEqual(
 watch(
   () => [props.userId, props.nodeIds, props.customNodeIds, props.customNodeEntries] as const,
   () => {
+    // A successful save echoes the freshly saved values back through the
+    // props; that echo must keep the local selections and the saved tip.
+    // Only an external change (reload, user switch) resets them.
+    if (
+      sameIds(props.nodeIds, selected.value) &&
+      sameIds(props.customNodeIds, selectedCustom.value) &&
+      entriesEqual(selectedCustomEntries.value, props.customNodeEntries)
+    ) {
+      dirty.value = false
+      return
+    }
     selected.value = [...props.nodeIds]
     selectedCustom.value = [...props.customNodeIds]
     selectedCustomEntries.value = entryMap(props.customNodeEntries)
@@ -92,7 +114,11 @@ function onSelectionChange(value: number[]) {
 }
 
 function selectAllActive(on: boolean) {
-  selected.value = on ? props.nodes.filter((n) => n.status === 'active').map((n) => n.id) : []
+  selected.value = on
+    ? props.nodes
+      .filter((n) => n.status === 'active' && !props.groupNodeIds.includes(n.id))
+      .map((n) => n.id)
+    : []
   refreshDirty()
 }
 
@@ -118,8 +144,18 @@ function entrySummary(customNodeId: number): string {
   return count > 0 ? `已选 ${count} 条` : '全部线路'
 }
 
+function customViaGroup(id: number): boolean {
+  return props.groupCustomNodeIds.includes(id)
+}
+
 function openEntryPicker(customNode: CustomNode) {
-  if (!selectedCustom.value.includes(customNode.id) || customNode.status !== 'active') return
+  if (
+    !selectedCustom.value.includes(customNode.id) ||
+    customNode.status !== 'active' ||
+    customViaGroup(customNode.id)
+  ) {
+    return
+  }
   pickerSource.value = customNode
   pickerOpen.value = true
 }
@@ -136,6 +172,8 @@ function onEntriesConfirmed(entryKeys: string[]) {
 }
 
 async function save() {
+  const userId = props.userId
+  if (!userId) return
   saving.value = true
   error.value = ''
   try {
@@ -143,9 +181,10 @@ async function save() {
       .filter((id) => entrySelectionCount(id) > 0)
       .map((id) => ({ custom_node_id: id, entry_keys: [...(selectedCustomEntries.value[id] ?? [])] }))
     const [nodesResult, customResult] = await Promise.all([
-      putUserNodes(props.userId, selected.value),
-      putUserCustomNodes(props.userId, selectedCustom.value, entriesPayload),
+      putUserNodes(userId, selected.value),
+      putUserCustomNodes(userId, selectedCustom.value, entriesPayload),
     ])
+    if (userId !== props.userId) return
     emit(
       'saved',
       nodesResult.node_ids,
@@ -169,7 +208,7 @@ async function save() {
         <h2 class="card-title">
           节点授权
         </h2>
-        <span class="count-badge">{{ selected.length }} / {{ nodes.length }}</span>
+        <span class="count-badge">{{ effectiveNodeCount }} / {{ nodes.length }}</span>
       </div>
       <div class="card-head-actions">
         <span
@@ -202,7 +241,7 @@ async function save() {
       </div>
     </div>
     <p class="text-secondary tip">
-      用户只能使用被授权的节点；保存后立即生效，Agent 将在下次同步时应用。自定义节点仅影响订阅输出。
+      这里是用户的单独授权，与所属权限组的授权取并集；虚线标记「权限组」的项来自权限组，需在权限组中修改。保存后立即生效，Agent 将在下次同步时应用。自定义节点仅影响订阅输出。
     </p>
     <ErrorBanner
       :message="error"
@@ -212,6 +251,7 @@ async function save() {
       :nodes="props.nodes"
       :servers="props.servers"
       :model-value="selected"
+      :inherited-ids="props.groupNodeIds"
       variant="list"
       @update:model-value="onSelectionChange"
     />
@@ -225,16 +265,17 @@ async function save() {
           :key="customNode.id"
           class="custom-node-item"
           :class="{
-            disabled: customNode.status !== 'active' && !selectedCustom.includes(customNode.id),
+            disabled: customNode.status !== 'active' && !selectedCustom.includes(customNode.id) && !customInherited(customNode.id),
             checked: selectedCustom.includes(customNode.id),
+            inherited: customInherited(customNode.id),
           }"
         >
           <div class="custom-node-head">
             <label class="custom-node-toggle">
               <input
                 type="checkbox"
-                :checked="selectedCustom.includes(customNode.id)"
-                :disabled="customNode.status !== 'active' && !selectedCustom.includes(customNode.id)"
+                :checked="selectedCustom.includes(customNode.id) || customInherited(customNode.id)"
+                :disabled="customInherited(customNode.id) || (customNode.status !== 'active' && !selectedCustom.includes(customNode.id))"
                 @change="toggleCustom(customNode, ($event.target as HTMLInputElement).checked)"
               >
               <span
@@ -242,17 +283,25 @@ async function save() {
                 :title="customNode.name"
               >{{ customNode.name }}</span>
             </label>
+            <span
+              v-if="props.groupCustomNodeIds.includes(customNode.id)"
+              class="meta chip inherit-chip"
+              title="权限组授予该来源的全部线路，单独的线路筛选不生效"
+            >权限组 · 全部线路</span>
             <span class="meta chip">{{ customNodeSourceLabel(customNode.source_type) }}</span>
           </div>
           <div
             v-if="selectedCustom.includes(customNode.id)"
             class="custom-node-actions"
           >
-            <span class="meta chip">{{ entrySummary(customNode.id) }}</span>
+            <span class="meta chip">
+              {{ customViaGroup(customNode.id) ? '已由权限组授予全部线路' : entrySummary(customNode.id) }}
+            </span>
             <button
               type="button"
               class="btn small secondary"
-              :disabled="customNode.status !== 'active'"
+              :disabled="customNode.status !== 'active' || customViaGroup(customNode.id)"
+              :title="customViaGroup(customNode.id) ? '所属权限组已授予全部线路，单独线路筛选不生效' : undefined"
               @click="openEntryPicker(customNode)"
             >
               选择线路
@@ -323,6 +372,19 @@ async function save() {
 .custom-node-item.checked {
   border-color: var(--color-primary);
   background: var(--color-surface-muted);
+}
+
+.custom-node-item.inherited {
+  border-style: dashed;
+  border-color: var(--color-primary);
+}
+
+.custom-node-item.inherited .custom-node-toggle {
+  cursor: default;
+}
+
+.inherit-chip {
+  color: var(--color-primary);
 }
 
 .custom-node-item.disabled {

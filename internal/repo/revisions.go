@@ -41,11 +41,20 @@ func (r *Repo) ReconcileServerExpiry(ctx context.Context, serverID int64, now ti
 			return nil
 		}
 		var expired bool
+		// Two EXISTS branches (direct UNION group, each pre-filtered to this
+		// server) keep first-row short-circuit inside the write lock instead
+		// of materializing the whole effective-grant UNION.
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 			SELECT 1 FROM users u JOIN user_nodes un ON un.user_id = u.id JOIN nodes n ON n.id = un.node_id
 			WHERE n.server_id = ? AND u.status = 'active'
 			  AND ((u.expires_at > ? AND u.expires_at <= ?) OR (u.started_at > ? AND u.started_at <= ?))
-		)`, serverID, checkedAt, now.Unix(), checkedAt, now.Unix()).Scan(&expired); err != nil {
+		) OR EXISTS (
+			SELECT 1 FROM users u JOIN user_groups ug ON ug.user_id = u.id
+				JOIN group_nodes gn ON gn.group_id = ug.group_id JOIN nodes n ON n.id = gn.node_id
+			WHERE n.server_id = ? AND u.status = 'active'
+			  AND ((u.expires_at > ? AND u.expires_at <= ?) OR (u.started_at > ? AND u.started_at <= ?))
+		)`, serverID, checkedAt, now.Unix(), checkedAt, now.Unix(),
+			serverID, checkedAt, now.Unix(), checkedAt, now.Unix()).Scan(&expired); err != nil {
 			return mapErr(err)
 		}
 		if expired {

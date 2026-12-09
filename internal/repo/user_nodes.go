@@ -75,9 +75,8 @@ func (r *Repo) ListUserIDsByNode(ctx context.Context, nodeID int64) ([]int64, er
 
 func (r *Repo) ListNodeIDsByServerWithUsers(ctx context.Context, serverID int64) ([]int64, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT DISTINCT un.node_id FROM user_nodes un
-		 JOIN nodes n ON n.id = un.node_id
-		 WHERE n.server_id = ? ORDER BY un.node_id`, serverID)
+		`SELECT DISTINCT un.node_id FROM `+effectiveUserNodesByServerSQL()+` un
+		 ORDER BY un.node_id`, serverID, serverID)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -96,13 +95,13 @@ func (r *Repo) ListNodeIDsByServerWithUsers(ctx context.Context, serverID int64)
 
 func (r *Repo) CountNodesByUser(ctx context.Context, userID int64) (int64, error) {
 	var n int64
-	err := r.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_nodes WHERE user_id = ?`, userID).Scan(&n)
+	err := r.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+effectiveUserNodesSQL+` WHERE user_id = ?`, userID).Scan(&n)
 	return n, mapErr(err)
 }
 
 func (r *Repo) CountUsersByNode(ctx context.Context, nodeID int64) (int64, error) {
 	var n int64
-	err := r.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_nodes WHERE node_id = ?`, nodeID).Scan(&n)
+	err := r.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+effectiveUserNodesSQL+` WHERE node_id = ?`, nodeID).Scan(&n)
 	return n, mapErr(err)
 }
 

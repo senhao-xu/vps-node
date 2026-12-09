@@ -39,3 +39,13 @@ func IsUniqueViolation(err error) bool {
 	}
 	return strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
+
+// IsFKViolation reports whether err is a SQLite FOREIGN KEY constraint
+// failure. Callers use it to translate a parent row deleted concurrently into
+// 404 not_found instead of 500 internal.
+func IsFKViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
+}

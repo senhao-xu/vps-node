@@ -387,9 +387,17 @@ func TestCustomNodeDeleteProtectionAndRevisionBumps(t *testing.T) {
 		t.Fatalf("unreferenced source delete must be 204, got %d %s", resp.StatusCode, body)
 	}
 
-	// A refresh of a referenced subscription source bumps the entry server.
+	// A refresh of a referenced subscription source bumps the entry server
+	// only when the upstream content changed: cache write and revision bump
+	// share one transactional diff gate shared with lazy/background refresh.
+	var upstreamVersion atomic.Int32
+	upstreamVersion.Store(1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(testExternalSSLink + "\n"))))
+		payload := testExternalSSLink
+		if upstreamVersion.Load() == 2 {
+			payload = testExternalSSLink + "\nss://aes-128-gcm:ext-secret@203.0.113.10:8388#EXT-SS-2"
+		}
+		_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(payload + "\n"))))
 	}))
 	defer upstream.Close()
 	resp, body = e.do(t, "POST", "/api/custom-nodes", map[string]any{
@@ -419,8 +427,16 @@ func TestCustomNodeDeleteProtectionAndRevisionBumps(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("second refresh: %d %s", resp.StatusCode, body)
 	}
+	if e.revision(t, serverID) != revBefore {
+		t.Fatal("refreshing with unchanged upstream content must not bump the entry server revision")
+	}
+	upstreamVersion.Store(2)
+	resp, body = e.do(t, "POST", "/api/custom-nodes/"+formatID(subID)+"/refresh", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("changed-content refresh: %d %s", resp.StatusCode, body)
+	}
 	if e.revision(t, serverID) <= revBefore {
-		t.Fatal("refreshing a referenced source must bump the entry server revision")
+		t.Fatal("refreshing a referenced source with changed content must bump the entry server revision")
 	}
 
 	// Deleting the referenced subscription source is blocked too.

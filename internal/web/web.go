@@ -208,6 +208,16 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/users/{id}/custom-nodes", h.requireAdmin(h.handleUserCustomNodesGet))
 	mux.HandleFunc("PUT /api/users/{id}/custom-nodes", h.requireAdmin(h.handleUserCustomNodesPut))
 
+	mux.HandleFunc("GET /api/groups", h.requireAdmin(h.handleGroupList))
+	mux.HandleFunc("POST /api/groups", h.requireAdmin(h.handleGroupCreate))
+	mux.HandleFunc("GET /api/groups/{id}", h.requireAdmin(h.handleGroupGet))
+	mux.HandleFunc("PUT /api/groups/{id}", h.requireAdmin(h.handleGroupUpdate))
+	mux.HandleFunc("DELETE /api/groups/{id}", h.requireAdmin(h.handleGroupDelete))
+	mux.HandleFunc("GET /api/groups/{id}/users", h.requireAdmin(h.handleGroupUsersGet))
+	mux.HandleFunc("PUT /api/groups/{id}/users", h.requireAdmin(h.handleGroupUsersPut))
+	mux.HandleFunc("GET /api/users/{id}/groups", h.requireAdmin(h.handleUserGroupsGet))
+	mux.HandleFunc("PUT /api/users/{id}/groups", h.requireAdmin(h.handleUserGroupsPut))
+
 	mux.HandleFunc("GET /api/dashboard", h.requireAdmin(h.handleDashboard))
 	mux.HandleFunc("GET /api/dashboard/traffic", h.requireAdmin(h.handleDashboardTraffic))
 	mux.HandleFunc("GET /api/dashboard/user-traffic", h.requireAdmin(h.handleDashboardUserTraffic))

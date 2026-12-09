@@ -118,7 +118,7 @@ func (h *Handler) buildAgentConfigPayload(ctx context.Context, server repo.Serve
 	usersByNode := make(map[int64][]singbox.User, len(users))
 	nodesByUser := make(map[int64][]int64, len(users))
 	for _, u := range users {
-		nodeIDs, err := h.repo.ListNodeIDsByUser(ctx, u.ID)
+		nodeIDs, err := h.repo.ListEffectiveNodeIDsByUser(ctx, u.ID)
 		if err != nil {
 			return agentConfigPayload{}, err
 		}

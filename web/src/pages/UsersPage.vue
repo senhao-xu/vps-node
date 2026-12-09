@@ -3,8 +3,10 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, X } from 'lucide-vue-next'
 import { deleteUser, listUsers, updateUser } from '@/api/users'
+import { fetchAllPages } from '@/api/pagination'
+import { listGroups } from '@/api/groups'
 import { errorMessage } from '@/api/http'
-import type { Paged, User, UserExpiryFilter, UserStatus } from '@/api/types'
+import type { Group, User, UserExpiryFilter, UserStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -26,6 +28,7 @@ const router = useRouter()
 const toast = useToastStore()
 
 const items = ref<User[]>([])
+const groups = ref<Group[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
@@ -57,6 +60,7 @@ const filterPills: Array<{ key: QuickFilter; label: string }> = [
 const columns: Column[] = [
   { key: 'username', label: '用户', width: '210px', sortable: true },
   { key: 'status', label: '状态', width: '92px' },
+  { key: 'groups', label: '权限组', width: '150px' },
   { key: 'traffic', label: '流量', width: '195px', sortable: true },
   { key: 'expires_at', label: '到期', width: '145px', sortable: true },
   { key: 'nodes', label: '节点', align: 'right', width: '64px' },
@@ -66,11 +70,36 @@ const columns: Column[] = [
   { key: 'actions', label: '', width: '44px' },
 ]
 
+const groupNameById = computed(() => new Map(groups.value.map((g) => [g.id, g.name])))
+
+function userGroupNames(user: User): string[] {
+  return (user.group_ids ?? [])
+    .map((id) => groupNameById.value.get(id))
+    .filter((name): name is string => Boolean(name))
+}
+
 function daysLeft(iso: string | null): number | null {
   if (!iso) return null
   const ms = new Date(iso).getTime()
   if (Number.isNaN(ms)) return null
   return Math.ceil((ms - Date.now()) / 86_400_000)
+}
+
+/** Table cell copy for the expiry column ("0 days" reads wrong for a fresh expiry). */
+function expiryCellText(iso: string | null): string {
+  const d = daysLeft(iso)
+  if (d === null) return ''
+  if (d > 0) return `剩 ${d} 天`
+  if (d === 0) return '刚刚过期'
+  return `已过期 ${Math.abs(d)} 天`
+}
+
+function expiryCellTone(iso: string | null): string {
+  const d = daysLeft(iso)
+  if (d === null) return 'text-secondary'
+  if (d <= 0) return 'text-danger'
+  if (d <= 7) return 'text-warning'
+  return 'text-secondary'
 }
 
 function isExpiringSoon(u: User): boolean {
@@ -85,10 +114,12 @@ function isNearQuota(u: User): boolean {
 
 function backendFilterParams(): { status?: UserStatus; expiry?: UserExpiryFilter } {
   switch (activeFilter.value) {
+    // "正常" and the client-side quick filters must exclude already-expired
+    // accounts, whose status still reads "active" until the backend flips it.
     case 'active':
     case 'expiring':
     case 'online':
-      return { status: 'active' }
+      return { status: 'active', expiry: 'valid' }
     case 'disabled':
       return { status: 'disabled' }
     case 'expired':
@@ -148,23 +179,41 @@ function rowActions(row: User): OverflowMenuItem[] {
   ]
 }
 
+let loadSeq = 0
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   selectedIds.value = []
   try {
     const params = backendFilterParams()
+    // online/expiring/quota are decided client-side, so the backend filter can
+    // only narrow the candidates — the full active list has to be loaded,
+    // otherwise rows past the first page (or the 100-item cap) vanish.
     const isClientFilter =
       activeFilter.value === 'online' ||
       activeFilter.value === 'expiring' ||
       activeFilter.value === 'quota'
-    const result: Paged<User> = await listUsers({
-      query: query.value.trim() || undefined,
-      status: params.status,
-      expiry: params.expiry,
-      page: page.value,
-      pageSize: isClientFilter ? 100 : pageSize.value,
-    })
+    const listRequest = isClientFilter
+      ? fetchAllPages((reqPage) =>
+          listUsers({
+            query: query.value.trim() || undefined,
+            status: params.status,
+            expiry: params.expiry,
+            page: reqPage,
+            pageSize: 100,
+          }),
+        )
+      : listUsers({
+          query: query.value.trim() || undefined,
+          status: params.status,
+          expiry: params.expiry,
+          page: page.value,
+          pageSize: pageSize.value,
+        })
+    const result = await listRequest
+    if (seq !== loadSeq) return
     items.value = result.items
     total.value = result.total
     if (result.items.length === 0 && result.total > 0 && page.value > 1) {
@@ -172,9 +221,21 @@ async function load() {
       void load()
     }
   } catch (err) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
+  }
+}
+
+// Group names decorate the table only: load them once instead of re-fetching
+// on every search keystroke or page turn, and never let a group-list failure
+// fail the whole user list.
+async function loadGroups() {
+  try {
+    groups.value = (await listGroups()).items
+  } catch {
+    // Non-fatal: group chips render as "—" until the next successful load.
   }
 }
 
@@ -255,6 +316,7 @@ async function confirmDelete() {
 }
 
 onMounted(() => {
+  void loadGroups()
   void load()
 })
 </script>
@@ -354,6 +416,24 @@ onMounted(() => {
         <StatusBadge v-bind="displayUserStatus(row)" />
       </template>
 
+      <template #cell-groups="{ row }">
+        <div
+          v-if="userGroupNames(row).length > 0"
+          class="group-tags"
+        >
+          <span
+            v-for="gname in userGroupNames(row)"
+            :key="gname"
+            class="chip group-tag"
+            :title="gname"
+          >{{ gname }}</span>
+        </div>
+        <span
+          v-else
+          class="text-faint"
+        >—</span>
+      </template>
+
       <template #cell-traffic="{ row }">
         <div class="traffic-cell">
           <ProgressBar
@@ -374,20 +454,8 @@ onMounted(() => {
           class="exp-cell"
         >
           <span class="num">{{ formatDate(row.expires_at) }}</span>
-          <small
-            :class="
-              (daysLeft(row.expires_at) ?? 0) <= 0
-                ? 'text-danger'
-                : (daysLeft(row.expires_at) ?? 99) <= 7
-                  ? 'text-warning'
-                  : 'text-secondary'
-            "
-          >
-            {{
-              (daysLeft(row.expires_at) ?? 0) <= 0
-                ? `已过期 ${Math.abs(daysLeft(row.expires_at) ?? 0)} 天`
-                : `剩 ${daysLeft(row.expires_at)} 天`
-            }}
+          <small :class="expiryCellTone(row.expires_at)">
+            {{ expiryCellText(row.expires_at) }}
           </small>
         </div>
         <span
@@ -564,6 +632,19 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.group-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.group-tag {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .floating-batch {

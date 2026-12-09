@@ -16,6 +16,17 @@ type Userinfo struct {
 	Expire   *int64
 }
 
+const (
+	// minUserinfoExpireSeconds is the smallest representable expiry (1s after
+	// the Go/SQLite time zero); 0 already means "no expiry".
+	minUserinfoExpireSeconds = 1
+	// MaxUserinfoExpireSeconds is 9999-12-31T23:59:59Z UTC — the largest unix
+	// second that still formats as a 4-digit RFC3339 year. Values above it
+	// (millisecond timestamps, math.MaxInt64, …) are treated as "no expiry"
+	// instead of overflowing time.Unix.
+	MaxUserinfoExpireSeconds = 253402300799
+)
+
 // ParseUserinfo parses a Subscription-Userinfo header value (e.g.
 // "upload=1024; download=2048; total=10737418240; expire=1798761600").
 // Keys are matched case-insensitively; unknown or invalid fields are ignored.
@@ -53,7 +64,10 @@ func ParseUserinfo(raw string) (*Userinfo, bool) {
 			matched = true
 		case "expire":
 			matched = true
-			if n > 0 {
+			// Out-of-range values (e.g. millisecond timestamps) would format
+			// as a 5-digit year or overflow time.Unix into negative years;
+			// treat them as "no expiry".
+			if n >= minUserinfoExpireSeconds && n <= MaxUserinfoExpireSeconds {
 				exp := n
 				out.Expire = &exp
 			} else {
@@ -68,10 +82,11 @@ func ParseUserinfo(raw string) (*Userinfo, bool) {
 }
 
 // Format serializes the userinfo into a canonical Subscription-Userinfo header
-// string safe for database persistence.
+// string safe for database persistence. Out-of-range expire values are
+// omitted, so a persisted value always re-parses to the same expiry.
 func (u Userinfo) Format() string {
 	value := fmt.Sprintf("upload=%d; download=%d; total=%d", u.Upload, u.Download, u.Total)
-	if u.Expire != nil && *u.Expire > 0 {
+	if u.Expire != nil && *u.Expire >= minUserinfoExpireSeconds && *u.Expire <= MaxUserinfoExpireSeconds {
 		value += fmt.Sprintf("; expire=%d", *u.Expire)
 	}
 	return value

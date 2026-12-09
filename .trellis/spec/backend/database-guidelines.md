@@ -86,6 +86,11 @@ repo.IngestTrafficBatch(ctx, agentID, seq, records)
 - `SetNodeUsersAndBump(nodeID, userIDs)` is **node-dimension** diff update: computes added/removed vs current rows, writes only the delta, bumps the owning server's revision only when something changed.
 - Both bump `server_revisions` inside the same tx as the writes (agents poll revision; revocation must be atomic with the delete).
 - Disabled nodes/users MAY be authorized (pre-provisioning is legal); the read paths (`ListSubscriptionNodes`, `ListEligibleUsersByServer`) already filter them. `validateNodeIDs` (user-side PUT) additionally requires node active — that strictness is user-side only, do not copy it to node-side handlers.
+- Permission groups (`permission_groups`, `group_nodes`, `group_custom_nodes`, `user_groups`; migration `0022_user_groups.sql`) follow the same split:
+  - Runtime read paths (agent config, eligibility, subscriptions, telemetry, expiry check, counts) MUST query `effectiveUserNodesSQL` / `effectiveUserCustomNodesSQL` (`direct UNION group`) rather than raw `user_nodes` / `user_custom_nodes`. Keep them as Go subquery constants (not SQL `VIEW`s) so future SQLite table-rebuild migrations cannot fail on dependent views.
+  - Admin edit paths (`GET/PUT /api/users/:id/nodes`, `/api/nodes/:id/users`, `/api/users/:id/custom-nodes`) read/write ONLY the direct layer and expose inherited grants separately (`group_node_ids`, `group_user_ids`, `group_custom_node_ids`).
+  - `SetGroupUsersAndBump` is group-dimension diff update; `SetUserGroupsAndBump` is user-dimension full overwrite; `UpdateGroupAndBump` / `DeleteGroupAndBump` bump affected servers whenever the group has members.
+  - Custom-node entry whitelists apply only to direct-only grants (`ListEffectiveCustomNodeEntryKeysByUser` drops sources granted by any group).
 
 ## Convention: Server observed_ip resolution order
 
