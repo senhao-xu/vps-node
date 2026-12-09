@@ -128,6 +128,8 @@ export type Group = {
   description: string
   node_ids: number[]
   custom_node_ids: number[]
+  /** Per-source entry whitelists; only non-empty whitelists are echoed (absent = all entries). */
+  custom_node_entries: CustomNodeEntrySelection[]
   user_count: number
   created_at: string
   updated_at: string
@@ -138,6 +140,8 @@ export type GroupInput = {
   description?: string
   node_ids: number[]
   custom_node_ids: number[]
+  /** Omitted clears every entry whitelist (full-replace contract). */
+  custom_node_entries?: CustomNodeEntrySelection[]
 }
 
 export type GroupUsers = {
@@ -570,8 +574,10 @@ export type UserCustomNodes = {
   custom_nodes: CustomNode[]
   /** Entry whitelists; only sources with a non-empty whitelist are listed. */
   custom_node_entries: CustomNodeEntrySelection[]
-  /** Sources inherited from permission groups (all entries, read-only here). */
+  /** Sources inherited from permission groups (read-only here). */
   group_custom_node_ids: number[]
+  /** Per-source entry scope the user's permission groups impose (absent = all entries). */
+  group_custom_node_entries: CustomNodeEntrySelection[]
 }
 
 export type DetectionType = 'ip' | 'unlock' | 'back_route'

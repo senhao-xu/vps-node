@@ -203,6 +203,8 @@ Node-dimension diff update of **direct** grants: `{ "user_ids": [1, 3] }`. Respo
 
 Permission groups bundle managed nodes and custom-node sources. A user may belong to multiple groups (`user_groups`), and effective authorization across agent config, eligibility, subscriptions, telemetry and counts is `direct ∪ group`.
 
+A group can restrict each granted custom-node source to specific lines (`custom_node_entries`, mirroring the per-user entry whitelist): the absence of whitelist rows for a `(group, source)` pair means **all entries**. At subscription render time a source granted through any group follows the group scope only — the direct per-user whitelist of the same source is ignored. If **any** granting group leaves the source unrestricted (no whitelist rows), the source is fully allowed (the unrestricted grant wins over restricting ones); otherwise the effective whitelist is the **union** of the restricting groups' whitelists. Sources granted only directly keep their direct whitelist. Entry changes never bump server revisions (custom nodes never reach agent config).
+
 ### GET /api/groups
 
 Response `200`: `{ "items": [ GroupDTO, ... ] }`, where `GroupDTO` is:
@@ -214,19 +216,22 @@ Response `200`: `{ "items": [ GroupDTO, ... ] }`, where `GroupDTO` is:
   "description": "All HK & JP nodes",
   "node_ids": [1, 2],
   "custom_node_ids": [3],
+  "custom_node_entries": [ { "custom_node_id": 3, "entry_keys": ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] } ],
   "user_count": 5,
   "created_at": "2026-01-01T00:00:00Z",
   "updated_at": "2026-01-01T00:00:00Z"
 }
 ```
 
+`custom_node_entries` echoes the per-source entry whitelist; only sources with a **non-empty** whitelist are listed (`entry_keys` sorted), so an absent source means "all entries".
+
 ### POST /api/groups
 
 ```json
-{ "name": "VIP", "description": "...", "node_ids": [1, 2], "custom_node_ids": [3] }
+{ "name": "VIP", "description": "...", "node_ids": [1, 2], "custom_node_ids": [3], "custom_node_entries": [ { "custom_node_id": 3, "entry_keys": ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] } ] }
 ```
 
-`name` is required (1–64 chars, unique → `409 conflict`); `description` optional (max 256 chars). Unknown `node_id` or `custom_node_id` → `422 validation`; disabled nodes/sources are allowed for pre-provisioning (runtime read paths filter them). Response `201`: `GroupDTO`.
+`name` is required (1–64 chars, unique → `409 conflict`); `description` optional (max 256 chars). Unknown `node_id` or `custom_node_id` → `422 validation`; disabled nodes/sources are allowed for pre-provisioning (runtime read paths filter them). `custom_node_entries` is optional and mirrors the user-side validation: every `custom_node_id` it references must also appear in `custom_node_ids` and every `entry_key` must be a 64-char lowercase hex digest, otherwise `422 validation`; duplicates and blank keys are dropped, and an empty `entry_keys` array means "all entries". Response `201`: `GroupDTO`.
 
 ### GET /api/groups/:id
 
@@ -234,7 +239,7 @@ Response `200`: `GroupDTO`.
 
 ### PUT /api/groups/:id
 
-Full update with the same body as create. `node_ids` and `custom_node_ids` must be present in the body (pass `[]` to clear); an omitted field is `400 invalid_request`, matching the other full-set authorization PUTs. If the group has members, every server owning an added or removed node gets its revision bumped atomically. Response `200`: `GroupDTO`.
+Full update with the same body as create. `node_ids` and `custom_node_ids` must be present in the body (pass `[]` to clear); an omitted field is `400 invalid_request`, matching the other full-set authorization PUTs. `custom_node_entries` stays optional: omitting it clears every entry whitelist (each granted source then means "all entries"), while the grant sets themselves are replaced as usual. If the group has members, every server owning an added or removed **node** gets its revision bumped atomically — entry whitelist changes never bump. Response `200`: `GroupDTO`.
 
 ### DELETE /api/groups/:id
 
@@ -668,15 +673,16 @@ readable message and leaves the previous cache, `traffic` and `fetched_at` untou
 Response `200`:
 
 ```json
-{ "custom_node_ids": [1], "custom_nodes": [ { "id": 1, "name": "airport-A", "source_type": "links", "user_agent": "", "insecure_skip_verify": false, "status": "active", "has_cache": false, "fetched_at": null, "created_at": "...", "updated_at": "..." } ], "custom_node_entries": [ { "custom_node_id": 1, "entry_keys": ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] } ], "group_custom_node_ids": [2] }
+{ "custom_node_ids": [1], "custom_nodes": [ { "id": 1, "name": "airport-A", "source_type": "links", "user_agent": "", "insecure_skip_verify": false, "status": "active", "has_cache": false, "fetched_at": null, "created_at": "...", "updated_at": "..." } ], "custom_node_entries": [ { "custom_node_id": 1, "entry_keys": ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] } ], "group_custom_node_ids": [2], "group_custom_node_entries": [ { "custom_node_id": 2, "entry_keys": ["0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"] } ] }
 ```
 
 `custom_node_entries` carries the per-source **entry whitelist** (the list of entry `key`s
 authorized for the user). An empty whitelist means “all entries of that source”. The array is
 always present but only contains sources with a **non-empty** whitelist; `entry_keys` are
 sorted. `group_custom_node_ids` lists custom-node sources inherited from the user's permission
-groups; a group-granted source always exposes all entries at subscription render time, overriding
-any direct entry whitelist on the same source.
+groups. `group_custom_node_entries` (read-only) is the entry scope those groups impose — the
+union of the restricting groups' whitelists, with sources that any granting group leaves
+unrestricted omitted (= all entries). It is managed in the permission group, not here.
 
 ### PUT /api/users/:id/custom-nodes
 
@@ -697,7 +703,9 @@ reach agent config, this does **not** bump any server revision. Response `200`: 
 Entries whose `entry_key` no longer exists in the source (upstream content changed) are kept
 but inert: the render filters each source's entries down to the intersection of the whitelist
 and the currently parsed entries. Unparseable `links` lines cannot be whitelisted and are
-dropped while a whitelist is active.
+dropped while a whitelist is active. For a source granted through any permission group the
+group scope decides (see [Permission Groups](#permission-groups)); the direct whitelist above
+stays stored but is ignored at render time, and `group_custom_node_entries` reflects that scope.
 
 ## Dashboard
 

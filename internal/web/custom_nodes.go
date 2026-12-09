@@ -946,10 +946,12 @@ type userCustomNodesResponse struct {
 	CustomNodeIDs     []int64                       `json:"custom_node_ids"`
 	CustomNodes       []customNodeDTO               `json:"custom_nodes"`
 	CustomNodeEntries []customNodeEntrySelectionDTO `json:"custom_node_entries"`
-	// GroupCustomNodeIDs are inherited from permission groups (read-only); a
-	// group-granted source always exposes all entries, overriding any direct
-	// entry whitelist for the same source.
+	// GroupCustomNodeIDs are inherited from permission groups (read-only).
 	GroupCustomNodeIDs []int64 `json:"group_custom_node_ids"`
+	// GroupCustomNodeEntries is the per-source entry scope the user's groups
+	// impose (union of restricting groups, sources some group leaves
+	// unrestricted are omitted = all entries). Read-only; managed in the group.
+	GroupCustomNodeEntries []customNodeEntrySelectionDTO `json:"group_custom_node_entries"`
 }
 
 // toEntrySelections renders the per-source whitelists in a stable order,
@@ -1005,11 +1007,17 @@ func (h *Handler) handleUserCustomNodesGet(w http.ResponseWriter, r *http.Reques
 		writeErr(w, err)
 		return
 	}
+	groupEntries, err := h.repo.ListGroupCustomNodeEntryScopeByUser(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, userCustomNodesResponse{
-		CustomNodeIDs:      customNodeIDs,
-		CustomNodes:        toCustomNodeDTOs(nodes),
-		CustomNodeEntries:  toEntrySelections(entryKeys),
-		GroupCustomNodeIDs: groupCustomNodeIDs,
+		CustomNodeIDs:          customNodeIDs,
+		CustomNodes:            toCustomNodeDTOs(nodes),
+		CustomNodeEntries:      toEntrySelections(entryKeys),
+		GroupCustomNodeIDs:     groupCustomNodeIDs,
+		GroupCustomNodeEntries: toEntrySelections(groupEntries),
 	})
 }
 
@@ -1065,11 +1073,17 @@ func (h *Handler) handleUserCustomNodesPut(w http.ResponseWriter, r *http.Reques
 		writeErr(w, err)
 		return
 	}
+	groupEntries, err := h.repo.ListGroupCustomNodeEntryScopeByUser(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, userCustomNodesResponse{
-		CustomNodeIDs:      customNodeIDs,
-		CustomNodes:        toCustomNodeDTOs(nodes),
-		CustomNodeEntries:  toEntrySelections(entryKeys),
-		GroupCustomNodeIDs: groupCustomNodeIDs,
+		CustomNodeIDs:          customNodeIDs,
+		CustomNodes:            toCustomNodeDTOs(nodes),
+		CustomNodeEntries:      toEntrySelections(entryKeys),
+		GroupCustomNodeIDs:     groupCustomNodeIDs,
+		GroupCustomNodeEntries: toEntrySelections(groupEntries),
 	})
 }
 

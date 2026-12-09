@@ -49,6 +49,7 @@ const customNodes = ref<CustomNode[]>([])
 const authorizedNodeIds = ref<number[]>([])
 const authorizedCustomNodeIds = ref<number[]>([])
 const customNodeEntries = ref<CustomNodeEntrySelection[]>([])
+const groupCustomNodeEntries = ref<CustomNodeEntrySelection[]>([])
 const groups = ref<Group[]>([])
 const groupNodeIds = ref<number[]>([])
 const groupCustomNodeIds = ref<number[]>([])
@@ -100,6 +101,7 @@ async function loadCore() {
     groups.value = groupList.items
     groupNodeIds.value = userNodes.group_node_ids
     groupCustomNodeIds.value = userCustomNodes.group_custom_node_ids
+    groupCustomNodeEntries.value = userCustomNodes.group_custom_node_entries
   } catch (err) {
     if (seq !== loadSeq) return
     error.value = errorMessage(err)
@@ -121,6 +123,7 @@ async function refreshGroupGrants() {
     if (id !== userId.value) return
     groupNodeIds.value = userNodes.group_node_ids
     groupCustomNodeIds.value = userCustomNodes.group_custom_node_ids
+    groupCustomNodeEntries.value = userCustomNodes.group_custom_node_entries
   } catch {
     // Non-fatal: the panels keep their current inherited markers.
   }
@@ -134,10 +137,12 @@ function onNodesSaved(
   nodeIds: number[],
   customNodeIds: number[],
   customNodeEntriesValue: CustomNodeEntrySelection[],
+  groupCustomNodeEntriesValue: CustomNodeEntrySelection[],
 ) {
   authorizedNodeIds.value = nodeIds
   authorizedCustomNodeIds.value = customNodeIds
   customNodeEntries.value = customNodeEntriesValue
+  groupCustomNodeEntries.value = groupCustomNodeEntriesValue
   toast.show('节点授权已保存', 'success')
 }
 
@@ -297,6 +302,7 @@ onMounted(() => {
         :custom-node-entries="customNodeEntries"
         :group-node-ids="groupNodeIds"
         :group-custom-node-ids="groupCustomNodeIds"
+        :group-custom-node-entries="groupCustomNodeEntries"
         @saved="onNodesSaved"
       />
       <UserDevices

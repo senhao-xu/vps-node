@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Full quality gate definition (go test, go vet, web typecheck/lint/build)"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify migration idempotency + table-list test updates"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Frontend forbidden patterns for the Vue edits"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Verify effective-whitelist semantics consistent across repo/web/render/UI"}

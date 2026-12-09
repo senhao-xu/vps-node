@@ -17,14 +17,29 @@ const (
 )
 
 type groupDTO struct {
-	ID            int64   `json:"id"`
-	Name          string  `json:"name"`
-	Description   string  `json:"description"`
-	NodeIDs       []int64 `json:"node_ids"`
-	CustomNodeIDs []int64 `json:"custom_node_ids"`
-	UserCount     int64   `json:"user_count"`
-	CreatedAt     string  `json:"created_at"`
-	UpdatedAt     string  `json:"updated_at"`
+	ID                int64                         `json:"id"`
+	Name              string                        `json:"name"`
+	Description       string                        `json:"description"`
+	NodeIDs           []int64                       `json:"node_ids"`
+	CustomNodeIDs     []int64                       `json:"custom_node_ids"`
+	CustomNodeEntries []customNodeEntrySelectionDTO `json:"custom_node_entries"`
+	UserCount         int64                         `json:"user_count"`
+	CreatedAt         string                        `json:"created_at"`
+	UpdatedAt         string                        `json:"updated_at"`
+}
+
+// toEntrySelectionDTOs converts the repo's source → keys map into the stable
+// echo shape (only non-empty whitelists, sorted).
+func toEntrySelectionDTOs(entries map[int64][]string) []customNodeEntrySelectionDTO {
+	sets := make(map[int64]map[string]struct{}, len(entries))
+	for id, keys := range entries {
+		set := make(map[string]struct{}, len(keys))
+		for _, key := range keys {
+			set[key] = struct{}{}
+		}
+		sets[id] = set
+	}
+	return toEntrySelections(sets)
 }
 
 func toGroupDTO(g repo.Group) groupDTO {
@@ -37,14 +52,15 @@ func toGroupDTO(g repo.Group) groupDTO {
 		customNodeIDs = []int64{}
 	}
 	return groupDTO{
-		ID:            g.ID,
-		Name:          g.Name,
-		Description:   g.Description,
-		NodeIDs:       nodeIDs,
-		CustomNodeIDs: customNodeIDs,
-		UserCount:     g.UserCount,
-		CreatedAt:     rfc3339(g.CreatedAt),
-		UpdatedAt:     rfc3339(g.UpdatedAt),
+		ID:                g.ID,
+		Name:              g.Name,
+		Description:       g.Description,
+		NodeIDs:           nodeIDs,
+		CustomNodeIDs:     customNodeIDs,
+		CustomNodeEntries: toEntrySelectionDTOs(g.CustomNodeEntries),
+		UserCount:         g.UserCount,
+		CreatedAt:         rfc3339(g.CreatedAt),
+		UpdatedAt:         rfc3339(g.UpdatedAt),
 	}
 }
 
@@ -57,10 +73,11 @@ func toGroupDTOs(groups []repo.Group) []groupDTO {
 }
 
 type groupRequest struct {
-	Name          string  `json:"name"`
-	Description   string  `json:"description"`
-	NodeIDs       []int64 `json:"node_ids"`
-	CustomNodeIDs []int64 `json:"custom_node_ids"`
+	Name              string                        `json:"name"`
+	Description       string                        `json:"description"`
+	NodeIDs           []int64                       `json:"node_ids"`
+	CustomNodeIDs     []int64                       `json:"custom_node_ids"`
+	CustomNodeEntries []customNodeEntrySelectionDTO `json:"custom_node_entries"`
 }
 
 func (h *Handler) parseGroupRequest(ctx context.Context, req groupRequest) (repo.GroupParams, error) {
@@ -83,7 +100,13 @@ func (h *Handler) parseGroupRequest(ctx context.Context, req groupRequest) (repo
 	if err != nil {
 		return repo.GroupParams{}, err
 	}
-	return repo.GroupParams{Name: name, Description: description, NodeIDs: nodeIDs, CustomNodeIDs: customNodeIDs}, nil
+	// Optional field: omitted (nil) yields an empty map, which the full-replace
+	// write path treats as "clear every entry whitelist".
+	customNodeEntries, err := validateCustomNodeEntries(req.CustomNodeEntries, customNodeIDs)
+	if err != nil {
+		return repo.GroupParams{}, err
+	}
+	return repo.GroupParams{Name: name, Description: description, NodeIDs: nodeIDs, CustomNodeIDs: customNodeIDs, CustomNodeEntries: customNodeEntries}, nil
 }
 
 // validateGroupNodeIDs only requires existence: disabled nodes may be

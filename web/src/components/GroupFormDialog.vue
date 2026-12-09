@@ -2,10 +2,11 @@
 import { computed, ref, watch } from 'vue'
 import { createGroup, updateGroup } from '@/api/groups'
 import { errorMessage } from '@/api/http'
-import type { CustomNode, Group, NodeBrief, Server } from '@/api/types'
+import type { CustomNode, CustomNodeEntrySelection, Group, NodeBrief, Server } from '@/api/types'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import NodeChecklist from '@/components/NodeChecklist.vue'
+import CustomNodeEntryPickerDialog from '@/components/user/CustomNodeEntryPickerDialog.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import { customNodeSourceLabel } from '@/utils/labels'
 
@@ -29,8 +30,12 @@ const name = ref('')
 const description = ref('')
 const selectedNodeIds = ref<number[]>([])
 const selectedCustomNodeIds = ref<number[]>([])
+const selectedCustomEntries = ref<Record<number, string[]>>({})
 const submitting = ref(false)
 const error = ref('')
+
+const pickerOpen = ref(false)
+const pickerSource = ref<CustomNode | null>(null)
 
 const isEdit = computed(() => props.group !== null)
 const title = computed(() => (isEdit.value ? '编辑权限组' : '新建权限组'))
@@ -39,6 +44,14 @@ const subtitle = computed(() =>
     ? '修改节点授权后，组内全部成员将立即同步变更（自定义节点仅影响订阅输出）。'
     : '将节点与自定义节点归入权限组，分配给用户即可批量授权。',
 )
+
+function entryMap(entries: CustomNodeEntrySelection[]): Record<number, string[]> {
+  const map: Record<number, string[]> = {}
+  for (const selection of entries) {
+    if (selection.entry_keys.length > 0) map[selection.custom_node_id] = [...selection.entry_keys]
+  }
+  return map
+}
 
 watch(
   () => [props.open, props.group] as const,
@@ -50,11 +63,13 @@ watch(
       description.value = group.description
       selectedNodeIds.value = [...group.node_ids]
       selectedCustomNodeIds.value = [...group.custom_node_ids]
+      selectedCustomEntries.value = entryMap(group.custom_node_entries)
     } else {
       name.value = ''
       description.value = ''
       selectedNodeIds.value = []
       selectedCustomNodeIds.value = []
+      selectedCustomEntries.value = {}
     }
   },
 )
@@ -67,10 +82,40 @@ function toggleCustom(id: number, checked: boolean) {
   selectedCustomNodeIds.value = checked
     ? [...selectedCustomNodeIds.value, id]
     : selectedCustomNodeIds.value.filter((v) => v !== id)
+  if (!checked) {
+    const next = { ...selectedCustomEntries.value }
+    delete next[id]
+    selectedCustomEntries.value = next
+  }
 }
 
 function selectAllCustom(on: boolean) {
-  selectedCustomNodeIds.value = on ? props.customNodes.map((c) => c.id) : []
+  if (on) {
+    selectedCustomNodeIds.value = props.customNodes.map((c) => c.id)
+    return
+  }
+  selectedCustomNodeIds.value = []
+  selectedCustomEntries.value = {}
+}
+
+function entrySummary(customNodeId: number): string {
+  const count = selectedCustomEntries.value[customNodeId]?.length ?? 0
+  return count > 0 ? `已选 ${count} 条` : '全部线路'
+}
+
+function openEntryPicker(customNode: CustomNode) {
+  pickerSource.value = customNode
+  pickerOpen.value = true
+}
+
+function onEntriesConfirmed(entryKeys: string[]) {
+  const source = pickerSource.value
+  pickerOpen.value = false
+  if (!source) return
+  const next = { ...selectedCustomEntries.value }
+  if (entryKeys.length === 0) delete next[source.id]
+  else next[source.id] = [...entryKeys]
+  selectedCustomEntries.value = next
 }
 
 async function submit() {
@@ -92,11 +137,15 @@ async function submit() {
   submitting.value = true
   error.value = ''
   try {
+    const custom_node_entries: CustomNodeEntrySelection[] = selectedCustomNodeIds.value
+      .filter((id) => (selectedCustomEntries.value[id]?.length ?? 0) > 0)
+      .map((id) => ({ custom_node_id: id, entry_keys: [...(selectedCustomEntries.value[id] ?? [])] }))
     const payload = {
       name: trimmedName,
       description: trimmedDesc,
       node_ids: selectedNodeIds.value,
       custom_node_ids: selectedCustomNodeIds.value,
+      custom_node_entries,
     }
     const saved = props.group
       ? await updateGroup(props.group.id, payload)
@@ -186,7 +235,7 @@ async function submit() {
       >
         <div class="field-head">
           <label>
-            自定义节点（授予整个来源的全部线路）
+            自定义节点
             <span class="count-badge">{{ selectedCustomNodeIds.length }} / {{ customNodes.length }}</span>
           </label>
           <div class="field-actions">
@@ -207,30 +256,53 @@ async function submit() {
           </div>
         </div>
         <div class="custom-list">
-          <label
+          <div
             v-for="cn in customNodes"
             :key="cn.id"
             class="custom-item"
             :class="{ checked: selectedCustomNodeIds.includes(cn.id) }"
           >
-            <input
-              type="checkbox"
-              :checked="selectedCustomNodeIds.includes(cn.id)"
-              @change="toggleCustom(cn.id, ($event.target as HTMLInputElement).checked)"
+            <label class="custom-item-main">
+              <input
+                type="checkbox"
+                :checked="selectedCustomNodeIds.includes(cn.id)"
+                @change="toggleCustom(cn.id, ($event.target as HTMLInputElement).checked)"
+              >
+              <span
+                class="name"
+                :title="cn.name"
+              >{{ cn.name }}</span>
+              <span
+                v-if="cn.status !== 'active'"
+                class="meta chip"
+              >已停用</span>
+              <span class="meta chip">{{ customNodeSourceLabel(cn.source_type) }}</span>
+            </label>
+            <div
+              v-if="selectedCustomNodeIds.includes(cn.id)"
+              class="custom-item-actions"
             >
-            <span
-              class="name"
-              :title="cn.name"
-            >{{ cn.name }}</span>
-            <span
-              v-if="cn.status !== 'active'"
-              class="meta chip"
-            >已停用</span>
-            <span class="meta chip">{{ customNodeSourceLabel(cn.source_type) }}</span>
-          </label>
+              <span class="meta chip">{{ entrySummary(cn.id) }}</span>
+              <button
+                type="button"
+                class="btn small secondary"
+                @click="openEntryPicker(cn)"
+              >
+                选择线路
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
+
+    <CustomNodeEntryPickerDialog
+      :open="pickerOpen"
+      :node="pickerSource"
+      :selected-keys="pickerSource ? selectedCustomEntries[pickerSource.id] ?? [] : []"
+      @close="pickerOpen = false"
+      @confirm="onEntriesConfirmed"
+    />
 
     <template #footer>
       <button
@@ -292,14 +364,13 @@ async function submit() {
 
 .custom-item {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: var(--spacing-sm);
   min-width: 0;
   padding: 8px 10px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
-  cursor: pointer;
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 
@@ -312,12 +383,20 @@ async function submit() {
   background: var(--color-surface-muted);
 }
 
-.custom-item input {
+.custom-item-main {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-width: 0;
+  cursor: pointer;
+}
+
+.custom-item-main input {
   flex: none;
   accent-color: var(--color-primary);
 }
 
-.custom-item .name {
+.custom-item-main .name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -327,7 +406,21 @@ async function submit() {
   font-weight: 500;
 }
 
-.custom-item .meta {
+.custom-item-main .meta,
+.custom-item-actions .meta {
   white-space: nowrap;
+}
+
+.custom-item-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  padding-top: var(--spacing-sm);
+  border-top: 1px dashed var(--color-border);
+}
+
+.custom-item-actions .btn {
+  flex: none;
 }
 </style>

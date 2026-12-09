@@ -20,7 +20,9 @@ func TestUserGroupsMigrationUpgrade(t *testing.T) {
 		t.Fatalf("re-migrate must be idempotent: %v", err)
 	}
 	for _, name := range []string{"permission_groups", "group_nodes", "group_custom_nodes", "user_groups",
-		"idx_group_nodes_node", "idx_group_custom_nodes_node", "idx_user_groups_group"} {
+		"group_custom_node_entries",
+		"idx_group_nodes_node", "idx_group_custom_nodes_node", "idx_user_groups_group",
+		"idx_group_custom_node_entries_node"} {
 		var n int
 		if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("%s missing: n=%d err=%v", name, n, err)
@@ -30,8 +32,10 @@ func TestUserGroupsMigrationUpgrade(t *testing.T) {
 	// Cascades: deleting a user or group removes memberships.
 	stmts := []string{
 		`INSERT INTO users (id, uuid, username, token_hash, created_at, updated_at) VALUES (1, 'u', 'u', 'h', 1, 1)`,
+		`INSERT INTO custom_nodes (id, name, source_type, content_enc, created_at, updated_at) VALUES (1, 'c1', 'links', X'01', 1, 1)`,
 		`INSERT INTO permission_groups (id, name, created_at, updated_at) VALUES (1, 'g', 1, 1)`,
 		`INSERT INTO user_groups (user_id, group_id, created_at) VALUES (1, 1, 1)`,
+		`INSERT INTO group_custom_node_entries (group_id, custom_node_id, entry_key, created_at) VALUES (1, 1, 'abc', 1)`,
 		`DELETE FROM permission_groups WHERE id = 1`,
 	}
 	for _, s := range stmts {
@@ -128,7 +132,9 @@ func TestUserGroupsMigrationFromV21(t *testing.T) {
 		t.Fatalf("migration 0022 not recorded: n=%d err=%v", hasV22, err)
 	}
 	for _, name := range []string{"permission_groups", "group_nodes", "group_custom_nodes", "user_groups",
-		"idx_group_nodes_node", "idx_group_custom_nodes_node", "idx_user_groups_group"} {
+		"group_custom_node_entries",
+		"idx_group_nodes_node", "idx_group_custom_nodes_node", "idx_user_groups_group",
+		"idx_group_custom_node_entries_node"} {
 		var n int
 		if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("%s missing after upgrade: n=%d err=%v", name, n, err)
@@ -144,11 +150,13 @@ func TestUserGroupsMigrationFromV21(t *testing.T) {
 		t.Fatalf("user_custom_nodes must survive: n=%d err=%v", legacy, err)
 	}
 
-	// Group grants + membership, then exercise every cascade into the new tables.
+	// Group grants + membership + entry whitelist, then exercise every cascade
+	// into the new tables.
 	stmts = []string{
 		`INSERT INTO permission_groups (id, name, created_at, updated_at) VALUES (1, 'g1', 1, 1)`,
 		`INSERT INTO group_nodes (group_id, node_id, created_at) VALUES (1, 1, 1)`,
 		`INSERT INTO group_custom_nodes (group_id, custom_node_id, created_at) VALUES (1, 1, 1)`,
+		`INSERT INTO group_custom_node_entries (group_id, custom_node_id, entry_key, created_at) VALUES (1, 1, 'abc', 1)`,
 		`INSERT INTO user_groups (user_id, group_id, created_at) VALUES (1, 1, 1)`,
 		`DELETE FROM custom_nodes WHERE id = 1`,
 		`DELETE FROM nodes WHERE id = 1`,
@@ -163,9 +171,10 @@ func TestUserGroupsMigrationFromV21(t *testing.T) {
 		table string
 		want  int
 	}{
-		{"group_custom_nodes", 0}, // custom_nodes delete cascades
-		{"group_nodes", 0},        // nodes delete cascades
-		{"user_groups", 0},        // users delete cascades
+		{"group_custom_nodes", 0},        // custom_nodes delete cascades
+		{"group_custom_node_entries", 0}, // custom_nodes delete cascades
+		{"group_nodes", 0},               // nodes delete cascades
+		{"user_groups", 0},               // users delete cascades
 	} {
 		var n int
 		if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+check.table).Scan(&n); err != nil || n != check.want {

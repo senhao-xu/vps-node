@@ -90,7 +90,7 @@ repo.IngestTrafficBatch(ctx, agentID, seq, records)
   - Runtime read paths (agent config, eligibility, subscriptions, telemetry, expiry check, counts) MUST query `effectiveUserNodesSQL` / `effectiveUserCustomNodesSQL` (`direct UNION group`) rather than raw `user_nodes` / `user_custom_nodes`. Keep them as Go subquery constants (not SQL `VIEW`s) so future SQLite table-rebuild migrations cannot fail on dependent views.
   - Admin edit paths (`GET/PUT /api/users/:id/nodes`, `/api/nodes/:id/users`, `/api/users/:id/custom-nodes`) read/write ONLY the direct layer and expose inherited grants separately (`group_node_ids`, `group_user_ids`, `group_custom_node_ids`).
   - `SetGroupUsersAndBump` is group-dimension diff update; `SetUserGroupsAndBump` is user-dimension full overwrite; `UpdateGroupAndBump` / `DeleteGroupAndBump` bump affected servers whenever the group has members.
-  - Custom-node entry whitelists apply only to direct-only grants (`ListEffectiveCustomNodeEntryKeysByUser` drops sources granted by any group).
+  - Custom-node entry whitelists (`user_custom_node_entries` / `group_custom_node_entries`) are per-source "missing rows = all entries". `ListEffectiveCustomNodeEntryKeysByUser` applies the group scope to any group-granted source: restricting groups union their whitelists (that union wins over the direct whitelist of the same source), and any granting group without whitelist rows makes the source fully allowed (unrestricted wins over restricting ones); direct-only sources keep their direct whitelist.
 
 ## Convention: Server observed_ip resolution order
 

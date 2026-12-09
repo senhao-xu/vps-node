@@ -33,8 +33,8 @@ func TestMigrateIdempotent(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 24 {
-		t.Fatalf("expected 24 applied migrations, got %d", count)
+	if count != 25 {
+		t.Fatalf("expected 25 applied migrations, got %d", count)
 	}
 
 	for _, table := range []string{
@@ -45,6 +45,7 @@ func TestMigrateIdempotent(t *testing.T) {
 		"visit_batches", "custom_nodes", "user_custom_nodes",
 		"user_custom_node_entries", "custom_node_entry_overrides",
 		"permission_groups", "group_nodes", "group_custom_nodes", "user_groups",
+		"group_custom_node_entries",
 		"server_traffic_daily",
 		"detection_runs", "ip_detection_results", "unlock_detection_results",
 		"backroute_detection_results", "server_detection_epochs",

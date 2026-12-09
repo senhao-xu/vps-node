@@ -20,10 +20,18 @@ const props = defineProps<{
   /** Inherited from permission groups (read-only here). */
   groupNodeIds: number[]
   groupCustomNodeIds: number[]
+  /** Entry scope the user's permission groups impose (absent = all entries). */
+  groupCustomNodeEntries: CustomNodeEntrySelection[]
 }>()
 
 const emit = defineEmits<{
-  (e: 'saved', nodeIds: number[], customNodeIds: number[], customNodeEntries: CustomNodeEntrySelection[]): void
+  (
+    e: 'saved',
+    nodeIds: number[],
+    customNodeIds: number[],
+    customNodeEntries: CustomNodeEntrySelection[],
+    groupCustomNodeEntries: CustomNodeEntrySelection[],
+  ): void
 }>()
 
 const selected = ref<number[]>([])
@@ -148,6 +156,11 @@ function customViaGroup(id: number): boolean {
   return props.groupCustomNodeIds.includes(id)
 }
 
+function groupEntrySummary(id: number): string {
+  const count = props.groupCustomNodeEntries.find((s) => s.custom_node_id === id)?.entry_keys.length ?? 0
+  return count > 0 ? `权限组 · ${count} 条线路` : '权限组 · 全部线路'
+}
+
 function openEntryPicker(customNode: CustomNode) {
   if (
     !selectedCustom.value.includes(customNode.id) ||
@@ -190,6 +203,7 @@ async function save() {
       nodesResult.node_ids,
       customResult.custom_node_ids,
       customResult.custom_node_entries,
+      customResult.group_custom_node_entries,
     )
     dirty.value = false
     savedTip.value = true
@@ -286,8 +300,8 @@ async function save() {
             <span
               v-if="props.groupCustomNodeIds.includes(customNode.id)"
               class="meta chip inherit-chip"
-              title="权限组授予该来源的全部线路，单独的线路筛选不生效"
-            >权限组 · 全部线路</span>
+              title="线路范围由权限组决定，请在权限组中修改"
+            >{{ groupEntrySummary(customNode.id) }}</span>
             <span class="meta chip">{{ customNodeSourceLabel(customNode.source_type) }}</span>
           </div>
           <div
@@ -295,13 +309,13 @@ async function save() {
             class="custom-node-actions"
           >
             <span class="meta chip">
-              {{ customViaGroup(customNode.id) ? '已由权限组授予全部线路' : entrySummary(customNode.id) }}
+              {{ customViaGroup(customNode.id) ? groupEntrySummary(customNode.id) : entrySummary(customNode.id) }}
             </span>
             <button
               type="button"
               class="btn small secondary"
               :disabled="customNode.status !== 'active' || customViaGroup(customNode.id)"
-              :title="customViaGroup(customNode.id) ? '所属权限组已授予全部线路，单独线路筛选不生效' : undefined"
+              :title="customViaGroup(customNode.id) ? '线路范围由权限组决定，请在权限组中修改' : undefined"
               @click="openEntryPicker(customNode)"
             >
               选择线路

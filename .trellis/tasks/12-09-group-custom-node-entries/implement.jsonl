@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "SQLite migration invariants (naming, idempotency, table lists in db tests) for 0025_group_custom_node_entries.sql"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Validation envelope + 422 semantics for the new custom_node_entries field"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Code standards and validation commands for Go changes"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Vue component patterns for GroupFormDialog/UserNodeAuth edits"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "API type conventions for types.ts additions"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Feature spans db/repo/web/api/frontend; check the data flow end to end"}

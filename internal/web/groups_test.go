@@ -2,8 +2,10 @@ package web_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -426,5 +428,380 @@ func TestGroupAgentConfigAndAuthBoundary(t *testing.T) {
 		if got := len(usersRaw.([]any)); got != 0 {
 			t.Fatalf("expected 0 users after group revocation, got %d", got)
 		}
+	}
+}
+
+// Group create/update echo the per-source entry whitelists, an omitted
+// custom_node_entries field clears them (full-replace contract), entry-only
+// changes never bump a server revision, and invalid payloads get 422.
+func TestGroupCustomNodeEntriesEchoAndValidation(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+	s1 := e.seedServer(t, "s1")
+	n1 := e.seedNode(t, s1, "n1", 443)
+	u1 := e.seedUser(t, "u-entries")
+	c1, err := e.repo.CreateCustomNode(ctx, repo.NewCustomNode{Name: "c1", SourceType: repo.CustomNodeSourceLinks, ContentEnc: []byte{1}})
+	if err != nil {
+		t.Fatalf("custom node: %v", err)
+	}
+	keyA := fmt.Sprintf("%064x", 1)
+	keyB := fmt.Sprintf("%064x", 2)
+
+	entryPayload := func(keys ...string) []any {
+		return []any{map[string]any{"custom_node_id": c1, "entry_keys": keys}}
+	}
+
+	resp, body := e.do(t, "POST", "/api/groups", map[string]any{
+		"name": "g", "node_ids": []int64{n1}, "custom_node_ids": []int64{c1},
+		"custom_node_entries": entryPayload(keyA),
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %s", resp.StatusCode, body)
+	}
+	groupID := int64(jsonMap(t, body)["id"].(float64))
+	entries := jsonMap(t, body)["custom_node_entries"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("create echo: %s", body)
+	}
+	first := entries[0].(map[string]any)
+	if int64(first["custom_node_id"].(float64)) != c1 {
+		t.Fatalf("create echo source: %s", body)
+	}
+	keys := asStrings(t, first["entry_keys"])
+	if len(keys) != 1 || keys[0] != keyA {
+		t.Fatalf("create echo keys: %s", body)
+	}
+
+	// Membership join bumps, then an entry-only update must not bump again.
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/groups/%d/users", groupID), map[string]any{"user_ids": []int64{u1}}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("join: %d %s", resp.StatusCode, body)
+	}
+	rev := e.revision(t, s1)
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/groups/%d", groupID), map[string]any{
+		"name": "g", "node_ids": []int64{n1}, "custom_node_ids": []int64{c1},
+		"custom_node_entries": entryPayload(keyB),
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update: %d %s", resp.StatusCode, body)
+	}
+	if e.revision(t, s1) != rev {
+		t.Fatal("entry-only group update must not bump the server revision")
+	}
+	if got, err := e.repo.GetGroup(ctx, groupID); err != nil || len(got.CustomNodeEntries[c1]) != 1 || got.CustomNodeEntries[c1][0] != keyB {
+		t.Fatalf("stored entries = %+v %v", got.CustomNodeEntries, err)
+	}
+
+	// Omitting custom_node_entries clears the whitelists.
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/groups/%d", groupID), map[string]any{
+		"name": "g", "node_ids": []int64{n1}, "custom_node_ids": []int64{c1},
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update without entries: %d %s", resp.StatusCode, body)
+	}
+	if got := jsonMap(t, body)["custom_node_entries"].([]any); len(got) != 0 {
+		t.Fatalf("omitted custom_node_entries must clear whitelists: %s", body)
+	}
+	if got, err := e.repo.GetGroup(ctx, groupID); err != nil || len(got.CustomNodeEntries) != 0 {
+		t.Fatalf("cleared entries = %+v %v", got.CustomNodeEntries, err)
+	}
+
+	// Validation: a whitelist for a source outside custom_node_ids.
+	for name, payload := range map[string]map[string]any{
+		"create ungranted source": {
+			"name": "g-bad", "custom_node_ids": []int64{},
+			"custom_node_entries": entryPayload(keyA),
+		},
+		"create other source": {
+			"name": "g-bad2", "custom_node_ids": []int64{c1},
+			"custom_node_entries": []any{map[string]any{"custom_node_id": c1 + 100, "entry_keys": []string{keyA}}},
+		},
+		"create short key": {
+			"name": "g-bad3", "custom_node_ids": []int64{c1},
+			"custom_node_entries": entryPayload("abc"),
+		},
+		"create uppercase key": {
+			"name": "g-bad4", "custom_node_ids": []int64{c1},
+			"custom_node_entries": entryPayload(strings.ToUpper(fmt.Sprintf("%064x", 0xabcdef))),
+		},
+	} {
+		resp, body = e.do(t, "POST", "/api/groups", payload, cookie)
+		if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+			t.Fatalf("%s: %d %s", name, resp.StatusCode, body)
+		}
+	}
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/groups/%d", groupID), map[string]any{
+		"name": "g", "node_ids": []int64{n1}, "custom_node_ids": []int64{},
+		"custom_node_entries": entryPayload(keyA),
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("update ungranted source: %d %s", resp.StatusCode, body)
+	}
+	if got, err := e.repo.GetGroup(ctx, groupID); err != nil || len(got.CustomNodeEntries) != 0 || len(got.NodeIDs) != 1 {
+		t.Fatalf("failed update must not mutate grants: %+v %v", got.CustomNodeEntries, err)
+	}
+}
+
+func asStrings(t *testing.T, v any) []string {
+	t.Helper()
+	raw, ok := v.([]any)
+	if !ok {
+		t.Fatalf("expected array, got %#v", v)
+	}
+	out := make([]string, 0, len(raw))
+	for _, x := range raw {
+		out = append(out, x.(string))
+	}
+	return out
+}
+
+// Effective entry-whitelist semantics:
+//   - group whitelist overrides the direct whitelist of the same source
+//   - two restricting groups union (never intersect)
+//   - one unrestricted group wins over restricting ones
+//   - direct-only sources keep their direct whitelist
+func TestGroupCustomNodeEntryScopeMatrix(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+	u1 := e.seedUser(t, "u-matrix")
+	u2 := e.seedUser(t, "u-direct-only")
+
+	c1, err := e.repo.CreateCustomNode(ctx, repo.NewCustomNode{Name: "c1", SourceType: repo.CustomNodeSourceLinks, ContentEnc: []byte{1}})
+	if err != nil {
+		t.Fatalf("custom node: %v", err)
+	}
+	c2, err := e.repo.CreateCustomNode(ctx, repo.NewCustomNode{Name: "c2", SourceType: repo.CustomNodeSourceLinks, ContentEnc: []byte{2}})
+	if err != nil {
+		t.Fatalf("custom node: %v", err)
+	}
+	c3, err := e.repo.CreateCustomNode(ctx, repo.NewCustomNode{Name: "c3", SourceType: repo.CustomNodeSourceLinks, ContentEnc: []byte{3}})
+	if err != nil {
+		t.Fatalf("custom node: %v", err)
+	}
+	keyA := fmt.Sprintf("%064x", 1)
+	keyB := fmt.Sprintf("%064x", 2)
+	// keyC is only in u1's direct whitelist — never in any group whitelist —
+	// so the effective scope proves the group side wins (no direct∪group).
+	keyC := fmt.Sprintf("%064x", 3)
+
+	// u1 direct: c1 restricted to {A,C}, c3 restricted to {A} (c3 direct-only).
+	if err := e.repo.SetUserCustomNodesAndEntries(ctx, u1, []int64{c1, c3}, map[int64][]string{c1: {keyA, keyC}, c3: {keyA}}); err != nil {
+		t.Fatalf("direct grant: %v", err)
+	}
+	// u2 direct: c1 restricted to {B}, no groups.
+	if err := e.repo.SetUserCustomNodesAndEntries(ctx, u2, []int64{c1}, map[int64][]string{c1: {keyB}}); err != nil {
+		t.Fatalf("direct grant: %v", err)
+	}
+
+	// g1: c1 restricted to {A} (union member), c2 restricted to {A,B}.
+	resp, body := e.do(t, "POST", "/api/groups", map[string]any{
+		"name": "g1", "custom_node_ids": []int64{c1, c2},
+		"custom_node_entries": []any{
+			map[string]any{"custom_node_id": c1, "entry_keys": []string{keyA}},
+			map[string]any{"custom_node_id": c2, "entry_keys": []string{keyA, keyB}},
+		},
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create g1: %d %s", resp.StatusCode, body)
+	}
+	g1 := int64(jsonMap(t, body)["id"].(float64))
+	// g2: c2 granted without a whitelist → unrestricted.
+	resp, body = e.do(t, "POST", "/api/groups", map[string]any{
+		"name": "g2", "custom_node_ids": []int64{c2},
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create g2: %d %s", resp.StatusCode, body)
+	}
+	g2 := int64(jsonMap(t, body)["id"].(float64))
+	// g3: c1 restricted to {B} (union member).
+	resp, body = e.do(t, "POST", "/api/groups", map[string]any{
+		"name": "g3", "custom_node_ids": []int64{c1},
+		"custom_node_entries": []any{map[string]any{"custom_node_id": c1, "entry_keys": []string{keyB}}},
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create g3: %d %s", resp.StatusCode, body)
+	}
+	g3 := int64(jsonMap(t, body)["id"].(float64))
+
+	u3 := e.seedUser(t, "u-groups-only")
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(u1)+"/groups", map[string]any{"group_ids": []int64{g1, g2, g3}}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("join groups: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(u3)+"/groups", map[string]any{"group_ids": []int64{g1, g3}}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("join groups (u3): %d %s", resp.StatusCode, body)
+	}
+
+	// Effective render scope: c1 = {A,B} (group union wins over direct {A,C}),
+	// c2 unrestricted (g2 wins over g1's restriction), c3 direct-only {A}.
+	wl, err := e.repo.ListEffectiveCustomNodeEntryKeysByUser(ctx, u1)
+	if err != nil {
+		t.Fatalf("effective: %v", err)
+	}
+	if len(wl[c1]) != 2 || wl[c1][keyA] != struct{}{} || wl[c1][keyB] != struct{}{} {
+		t.Fatalf("c1 must be the union of the restricting groups: %v", wl[c1])
+	}
+	if _, ok := wl[c1][keyC]; ok {
+		t.Fatalf("group scope must win over the direct whitelist: %v", wl[c1])
+	}
+	if _, ok := wl[c2]; ok {
+		t.Fatalf("c2 must be fully allowed by the unrestricted group: %v", wl)
+	}
+	if len(wl[c3]) != 1 || wl[c3][keyA] != struct{}{} {
+		t.Fatalf("direct-only c3 must keep its whitelist: %v", wl[c3])
+	}
+	if len(wl) != 2 {
+		t.Fatalf("unexpected effective entries: %v", wl)
+	}
+
+	// The group scope the user custom-nodes API exposes: c1 restricted, c2 absent.
+	scope, err := e.repo.ListGroupCustomNodeEntryScopeByUser(ctx, u1)
+	if err != nil {
+		t.Fatalf("scope: %v", err)
+	}
+	if len(scope[c1]) != 2 {
+		t.Fatalf("scope c1 = %v", scope[c1])
+	}
+	if _, ok := scope[c2]; ok {
+		t.Fatalf("unrestricted c2 must be absent from the scope: %v", scope)
+	}
+
+	resp, body = e.do(t, "GET", "/api/users/"+formatID(u1)+"/custom-nodes", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("user custom nodes: %d %s", resp.StatusCode, body)
+	}
+	m := jsonMap(t, body)
+	groupEntries := m["group_custom_node_entries"].([]any)
+	if len(groupEntries) != 1 {
+		t.Fatalf("group_custom_node_entries echo: %s", body)
+	}
+	echo := groupEntries[0].(map[string]any)
+	if int64(echo["custom_node_id"].(float64)) != c1 {
+		t.Fatalf("group echo source: %s", body)
+	}
+	keys := asStrings(t, echo["entry_keys"])
+	if len(keys) != 2 || keys[0] != keyA || keys[1] != keyB {
+		t.Fatalf("group echo keys: %s", body)
+	}
+	directEntries := m["custom_node_entries"].([]any)
+	if len(directEntries) != 2 {
+		t.Fatalf("direct layer must stay untouched: %s", body)
+	}
+	// The direct whitelist {A,C} stays stored verbatim even though the render
+	// ignores it for the group-granted c1.
+	for _, raw := range directEntries {
+		entry := raw.(map[string]any)
+		if int64(entry["custom_node_id"].(float64)) != c1 {
+			continue
+		}
+		directKeys := asStrings(t, entry["entry_keys"])
+		if len(directKeys) != 2 || directKeys[0] != keyA || directKeys[1] != keyC {
+			t.Fatalf("direct c1 whitelist must stay stored: %s", body)
+		}
+	}
+
+	// Direct-only user u2 is unaffected by the group layer.
+	wl2, err := e.repo.ListEffectiveCustomNodeEntryKeysByUser(ctx, u2)
+	if err != nil || len(wl2[c1]) != 1 || wl2[c1][keyB] != struct{}{} {
+		t.Fatalf("direct-only whitelist must be unchanged: %v %v", wl2, err)
+	}
+
+	// Groups-only user u3 (no direct grants): every granting group restricted →
+	// c1 is the union of g1+g3, c2 the single restricting g1 whitelist.
+	wl3, err := e.repo.ListEffectiveCustomNodeEntryKeysByUser(ctx, u3)
+	if err != nil {
+		t.Fatalf("effective (u3): %v", err)
+	}
+	if len(wl3) != 2 || len(wl3[c1]) != 2 || wl3[c1][keyA] != struct{}{} || wl3[c1][keyB] != struct{}{} {
+		t.Fatalf("groups-only union must apply to c1: %v %v", wl3, err)
+	}
+	if len(wl3[c2]) != 2 || wl3[c2][keyA] != struct{}{} || wl3[c2][keyB] != struct{}{} {
+		t.Fatalf("single restricting group must apply to c2: %v", wl3[c2])
+	}
+}
+
+// A group-only user's subscription render honors the group entry whitelist.
+func TestSubscriptionGroupWhitelistRender(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	user := e.seedUser(t, "group-render")
+	resp, body := e.do(t, "POST", "/api/users/"+formatID(user)+"/subscription", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal(body)
+	}
+	link := extractPath(subscriptionURL(t, body))
+
+	const linkA = "ss://aes-128-gcm:secret@a.example.com:8388#A"
+	const linkC = "ss://aes-128-gcm:secret@c.example.com:8388#C"
+	resp, body = e.do(t, "POST", "/api/custom-nodes", map[string]any{
+		"name": "group-render-ext", "source_type": "links",
+		"content": linkA + "\n" + linkC,
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatal(body)
+	}
+	customID := int64(jsonMap(t, body)["id"].(float64))
+
+	resp, body = e.do(t, "GET", "/api/custom-nodes/"+formatID(customID)+"/nodes", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("entries view: %d %s", resp.StatusCode, body)
+	}
+	keyA := ""
+	for _, raw := range jsonMap(t, body)["entries"].([]any) {
+		entry := raw.(map[string]any)
+		if entry["name"] == "A" {
+			keyA, _ = entry["key"].(string)
+		}
+	}
+	if len(keyA) != 64 {
+		t.Fatalf("entry A must carry a 64-char key: %s", body)
+	}
+
+	resp, body = e.do(t, "POST", "/api/groups", map[string]any{
+		"name": "g-render", "custom_node_ids": []int64{customID},
+		"custom_node_entries": []any{map[string]any{"custom_node_id": customID, "entry_keys": []string{keyA}}},
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create group: %d %s", resp.StatusCode, body)
+	}
+	groupID := int64(jsonMap(t, body)["id"].(float64))
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/groups", map[string]any{"group_ids": []int64{groupID}}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("join group: %d %s", resp.StatusCode, body)
+	}
+
+	resp, body = e.do(t, "GET", link+"?flag=general", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("general: %d %s", resp.StatusCode, body)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(body)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	general := string(decoded)
+	if !strings.Contains(general, linkA) || strings.Contains(general, "c.example.com") {
+		t.Fatalf("group whitelist must filter the render: %s", general)
+	}
+
+	// Removing the group whitelist restores every line.
+	resp, body = e.do(t, "PUT", "/api/groups/"+formatID(groupID), map[string]any{
+		"name": "g-render", "node_ids": []int64{}, "custom_node_ids": []int64{customID},
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear group whitelist: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "GET", link+"?flag=general", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("general after clear: %d %s", resp.StatusCode, body)
+	}
+	decoded, err = base64.StdEncoding.DecodeString(body)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !strings.Contains(string(decoded), "c.example.com") {
+		t.Fatalf("no whitelist must restore every entry: %s", decoded)
 	}
 }
