@@ -82,10 +82,10 @@ const generatingAgentKey = ref(false)
 const showResetKeyConfirm = ref(false)
 const resettingAgentKey = ref(false)
 
-const installTab = ref<InstallTab>('binary')
+const installTab = ref<InstallTab>('docker')
 const installTabItems: Array<{ value: InstallTab; label: string }> = [
-  { value: 'binary', label: '二进制安装' },
   { value: 'docker', label: 'Docker 安装' },
+  { value: 'binary', label: '二进制安装' },
 ]
 
 const { copied: commandCopied, copy: copyCmd } = useCopyFeedback()
@@ -128,9 +128,9 @@ const tabs = computed(() => [
 ])
 
 const activeInstallCommand = computed(() =>
-  installTab.value === 'binary'
-    ? binaryInstallCommand(panelOrigin, server.value?.id ?? 0, agentKey.value)
-    : dockerInstallCommand(panelOrigin, server.value?.id ?? 0, agentKey.value),
+  installTab.value === 'docker'
+    ? dockerInstallCommand(panelOrigin, server.value?.id ?? 0, agentKey.value)
+    : binaryInstallCommand(panelOrigin, server.value?.id ?? 0, agentKey.value),
 )
 
 const nodeColumns: Column[] = [
