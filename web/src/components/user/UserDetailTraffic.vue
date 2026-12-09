@@ -294,7 +294,8 @@ async function resetTraffic() {
   display: flex;
   align-items: center;
   gap: 20px;
-  margin-top: 14px;
+  margin: auto 0;
+  padding-top: 14px;
 }
 
 .ring {
@@ -334,6 +335,7 @@ async function resetTraffic() {
 .stat-list {
   flex: 1;
   min-width: 0;
+  max-width: 320px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -392,6 +394,10 @@ async function resetTraffic() {
 
   .ring {
     align-self: center;
+  }
+
+  .stat-list {
+    max-width: none;
   }
 }
 </style>

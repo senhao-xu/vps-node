@@ -29,7 +29,7 @@ const columns: Column[] = [
   { key: 'online', label: '连接数', width: '96px' },
   { key: 'node', label: '节点' },
   { key: 'server', label: '服务器' },
-  { key: 'last_seen_at', label: '最后活动', width: '220px' },
+  { key: 'last_seen_at', label: '最后活动', width: '260px' },
 ]
 
 async function load() {

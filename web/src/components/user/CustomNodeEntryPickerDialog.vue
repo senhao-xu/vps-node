@@ -114,7 +114,7 @@ watch(
     :open="props.open"
     :title="`线路授权 · ${props.node?.name ?? ''}`"
     subtitle="仅所选线路时，该用户订阅只输出勾选的线路；全部线路则不受白名单限制。"
-    :width="560"
+    :width="680"
     @close="emit('close')"
   >
     <ErrorBanner
@@ -164,8 +164,14 @@ watch(
             :checked="selected.includes(entry.key)"
             @change="toggleEntry(entry.key, ($event.target as HTMLInputElement).checked)"
           >
-          <span class="name">{{ entry.name }}</span>
-          <span class="meta chip">{{ entry.type }} · {{ entry.server }}:{{ entry.port }}</span>
+          <span
+            class="name"
+            :title="entry.name"
+          >{{ entry.name }}</span>
+          <span
+            class="meta chip mono"
+            :title="`${entry.type} · ${entry.server}:${entry.port}`"
+          >{{ entry.type }} · {{ entry.server }}:{{ entry.port }}</span>
         </label>
       </div>
       <p
@@ -208,7 +214,7 @@ watch(
   display: flex;
   flex-direction: column;
   gap: var(--spacing-sm);
-  max-height: 320px;
+  max-height: min(52dvh, 460px);
   overflow-y: auto;
   margin-top: var(--spacing-md);
 }
@@ -217,6 +223,7 @@ watch(
   display: flex;
   align-items: center;
   gap: var(--spacing-sm);
+  min-width: 0;
   padding: var(--spacing-sm) var(--spacing-md);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
@@ -244,6 +251,12 @@ watch(
 }
 
 .entry-item .meta {
+  display: inline-block;
+  max-width: 50%;
+  min-width: 0;
+  overflow: hidden;
+  line-height: 20px;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -251,5 +264,15 @@ watch(
   margin: var(--spacing-sm) 0 0;
   color: var(--color-danger);
   font-size: var(--font-size-sm);
+}
+
+@media (max-width: 560px) {
+  .entry-item {
+    flex-wrap: wrap;
+  }
+
+  .entry-item .meta {
+    max-width: 100%;
+  }
 }
 </style>

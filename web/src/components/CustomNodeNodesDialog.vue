@@ -29,10 +29,10 @@ const emit = defineEmits<{
 type EntryRow = CustomNodeEntry & { row_key: string }
 
 const columns: Column[] = [
-  { key: 'name', label: '名称', width: '220px' },
-  { key: 'type', label: '协议', width: '90px' },
-  { key: 'server', label: '服务器', width: '180px' },
-  { key: 'port', label: '端口', width: '80px', align: 'right' },
+  { key: 'name', label: '名称', width: '36%' },
+  { key: 'type', label: '协议', width: '104px' },
+  { key: 'server', label: '服务器' },
+  { key: 'port', label: '端口', width: '88px', align: 'right' },
 ]
 
 const result = ref<CustomNodeEntries | null>(null)
@@ -54,6 +54,17 @@ const entryRows = computed<EntryRow[]>(() => {
     seen.set(base, count)
     return { ...entry, row_key: count > 1 ? `${base}#${count}` : base }
   })
+})
+
+const subtitle = computed(() => {
+  const countSuffix =
+    result.value && (!isSubscription.value || result.value.has_cache)
+      ? ` · 共 ${entryRows.value.length} 条`
+      : ''
+  if (!isSubscription.value) return `分享链接 · 本地解析，不联网${countSuffix}`
+  return result.value?.has_cache
+    ? `上游订阅 · 缓存于 ${formatDateTime(result.value.fetched_at)}${countSuffix}`
+    : '上游订阅 · 尚未拉取'
 })
 
 async function loadEntries(preserveError = false) {
@@ -104,14 +115,8 @@ watch(
   <ModalDialog
     :open="props.open"
     :title="`节点列表 · ${props.node?.name ?? ''}`"
-    :subtitle="
-      isSubscription
-        ? result?.has_cache
-          ? `上游订阅 · 缓存于 ${formatDateTime(result.fetched_at)}`
-          : '上游订阅 · 尚未拉取'
-        : '分享链接 · 本地解析，不联网'
-    "
-    :width="760"
+    :subtitle="subtitle"
+    :width="880"
     @close="emit('close')"
   >
     <ErrorBanner
@@ -134,21 +139,30 @@ watch(
     </template>
 
     <template v-else>
-      <div class="entries-scroll">
-        <DataTable
-          :columns="columns"
-          :rows="entryRows"
-          :row-key="(row) => row.row_key"
-          aria-label="自定义节点条目"
-        >
-          <template #cell-type="{ row }">
-            <span class="chip">{{ row.type }}</span>
-          </template>
-          <template #empty>
-            {{ isSubscription ? '订阅已缓存但未解析出节点' : '未解析出节点' }}
-          </template>
-        </DataTable>
-      </div>
+      <DataTable
+        :columns="columns"
+        :rows="entryRows"
+        :row-key="(row) => row.row_key"
+        min-width="560px"
+        max-height="min(58dvh, 560px)"
+        aria-label="自定义节点条目"
+      >
+        <template #cell-name="{ row }">
+          <span class="entry-name">{{ row.name || '—' }}</span>
+        </template>
+        <template #cell-type="{ row }">
+          <span class="chip">{{ row.type }}</span>
+        </template>
+        <template #cell-server="{ row }">
+          <span class="mono entry-server">{{ row.server || '—' }}</span>
+        </template>
+        <template #cell-port="{ row }">
+          <span class="mono entry-port">{{ row.port }}</span>
+        </template>
+        <template #empty>
+          {{ isSubscription ? '订阅已缓存但未解析出节点' : '未解析出节点' }}
+        </template>
+      </DataTable>
 
       <div
         v-if="result?.skipped && result.skipped.length > 0"
@@ -205,9 +219,17 @@ watch(
   padding: var(--spacing-xl) 0;
 }
 
-.entries-scroll {
-  max-height: 360px;
-  overflow-y: auto;
+.entry-name {
+  overflow-wrap: anywhere;
+}
+
+.entry-server {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.entry-port {
+  white-space: nowrap;
 }
 
 .skipped {

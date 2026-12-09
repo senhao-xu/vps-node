@@ -852,6 +852,12 @@ async function resetToken() {
   }
 }
 
+@media (min-width: 1360px) {
+  .client-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 640px) {
   .client-grid {
     grid-template-columns: minmax(0, 1fr);

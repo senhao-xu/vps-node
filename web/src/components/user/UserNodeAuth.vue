@@ -229,17 +229,25 @@ async function save() {
             checked: selectedCustom.includes(customNode.id),
           }"
         >
-          <label class="custom-node-toggle">
-            <input
-              type="checkbox"
-              :checked="selectedCustom.includes(customNode.id)"
-              :disabled="customNode.status !== 'active' && !selectedCustom.includes(customNode.id)"
-              @change="toggleCustom(customNode, ($event.target as HTMLInputElement).checked)"
-            >
-            <span class="name">{{ customNode.name }}</span>
-          </label>
-          <span class="meta chip">{{ customNodeSourceLabel(customNode.source_type) }}</span>
-          <template v-if="selectedCustom.includes(customNode.id)">
+          <div class="custom-node-head">
+            <label class="custom-node-toggle">
+              <input
+                type="checkbox"
+                :checked="selectedCustom.includes(customNode.id)"
+                :disabled="customNode.status !== 'active' && !selectedCustom.includes(customNode.id)"
+                @change="toggleCustom(customNode, ($event.target as HTMLInputElement).checked)"
+              >
+              <span
+                class="name"
+                :title="customNode.name"
+              >{{ customNode.name }}</span>
+            </label>
+            <span class="meta chip">{{ customNodeSourceLabel(customNode.source_type) }}</span>
+          </div>
+          <div
+            v-if="selectedCustom.includes(customNode.id)"
+            class="custom-node-actions"
+          >
             <span class="meta chip">{{ entrySummary(customNode.id) }}</span>
             <button
               type="button"
@@ -249,7 +257,7 @@ async function save() {
             >
               选择线路
             </button>
-          </template>
+          </div>
         </div>
       </div>
     </template>
@@ -291,16 +299,17 @@ async function save() {
 
 .custom-node-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  align-items: start;
   gap: var(--spacing-sm);
 }
 
 .custom-node-item {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
   gap: var(--spacing-sm);
-  padding: 9px 12px;
+  min-width: 0;
+  padding: 10px 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
@@ -320,6 +329,22 @@ async function save() {
   color: var(--color-text-secondary);
 }
 
+.custom-node-head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-width: 0;
+}
+
+.custom-node-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  padding-top: var(--spacing-sm);
+  border-top: 1px dashed var(--color-border);
+}
+
 .custom-node-toggle {
   display: flex;
   flex: 1;
@@ -327,6 +352,11 @@ async function save() {
   align-items: center;
   gap: var(--spacing-sm);
   cursor: pointer;
+}
+
+.custom-node-toggle input {
+  flex: none;
+  accent-color: var(--color-primary);
 }
 
 .custom-node-item.disabled .custom-node-toggle {

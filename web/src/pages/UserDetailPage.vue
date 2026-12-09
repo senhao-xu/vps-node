@@ -220,10 +220,10 @@ onMounted(() => {
 
     <div
       v-else-if="user"
-      class="user-grid"
+      class="user-sections"
     >
-      <!-- Left column: Quota Ring, Expiry Timeline, Limits -->
-      <div class="user-col">
+      <!-- Top summary row: Quota Ring, Expiry Timeline, Connection Limits -->
+      <div class="user-summary-grid">
         <UserDetailTraffic
           :user="user"
           @updated="onUserUpdated"
@@ -238,30 +238,28 @@ onMounted(() => {
         />
       </div>
 
-      <!-- Right column: Subscription & Account, Node Auth, Online Devices, Traffic Area Chart, Recent Visits -->
-      <div class="user-col">
-        <UserDetailBasic
-          :user="user"
-          @updated="onUserUpdated"
-        />
-        <UserNodeAuth
-          :user-id="user.id"
-          :nodes="nodes"
-          :servers="servers"
-          :node-ids="authorizedNodeIds"
-          :custom-nodes="customNodes"
-          :custom-node-ids="authorizedCustomNodeIds"
-          :custom-node-entries="customNodeEntries"
-          @saved="onNodesSaved"
-        />
-        <UserDevices
-          :user-id="user.id"
-          :nodes="nodes"
-          :servers="servers"
-        />
-        <UserTrafficStats :user-id="user.id" />
-        <UserVisits :user-id="user.id" />
-      </div>
+      <!-- Full-width detail panels: Subscription & Account, Node Auth, Online Devices, Traffic Area Chart, Recent Visits -->
+      <UserDetailBasic
+        :user="user"
+        @updated="onUserUpdated"
+      />
+      <UserNodeAuth
+        :user-id="user.id"
+        :nodes="nodes"
+        :servers="servers"
+        :node-ids="authorizedNodeIds"
+        :custom-nodes="customNodes"
+        :custom-node-ids="authorizedCustomNodeIds"
+        :custom-node-entries="customNodeEntries"
+        @saved="onNodesSaved"
+      />
+      <UserDevices
+        :user-id="user.id"
+        :nodes="nodes"
+        :servers="servers"
+      />
+      <UserTrafficStats :user-id="user.id" />
+      <UserVisits :user-id="user.id" />
     </div>
 
     <ConfirmDialog
@@ -284,28 +282,49 @@ onMounted(() => {
   padding: 64px 0;
 }
 
-.user-grid {
-  display: grid;
-  grid-template-columns: minmax(320px, 1fr) minmax(0, 1.65fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.user-col {
+.user-sections {
   display: flex;
   flex-direction: column;
   gap: 16px;
   min-width: 0;
 }
 
-.user-col > :deep(.card + .card),
-.user-col > .card + .card {
+.user-sections > :deep(.card + .card),
+.user-sections > .card + .card {
   margin-top: 0;
 }
 
-@media (max-width: 1024px) {
-  .user-grid {
+.user-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+
+.user-summary-grid > :deep(.card) {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-top: 0;
+}
+
+@media (max-width: 1220px) {
+  .user-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .user-summary-grid > :deep(:first-child) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 700px) {
+  .user-summary-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .user-summary-grid > :deep(:first-child) {
+    grid-column: auto;
   }
 }
 </style>

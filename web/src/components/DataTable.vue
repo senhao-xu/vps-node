@@ -26,6 +26,8 @@ const props = withDefaults(
     totalCount?: number
     bordered?: boolean
     clickable?: boolean
+    minWidth?: string
+    maxHeight?: string
     ariaLabel?: string
   }>(),
   {
@@ -39,6 +41,8 @@ const props = withDefaults(
     totalCount: undefined,
     bordered: true,
     clickable: false,
+    minWidth: undefined,
+    maxHeight: undefined,
     ariaLabel: '数据表格',
   },
 )
@@ -103,6 +107,16 @@ function ariaSort(column: Column): 'ascending' | 'descending' | undefined {
   return props.sortDir === 'desc' ? 'descending' : 'ascending'
 }
 
+const boxStyle = computed(() =>
+  props.maxHeight ? { maxHeight: props.maxHeight } : undefined,
+)
+
+const tableStyle = computed(() =>
+  props.minWidth && (props.loading || props.rows.length > 0)
+    ? { minWidth: props.minWidth }
+    : undefined,
+)
+
 function display(value: unknown): string {
   if (value === null || value === undefined || value === '') return '—'
   return String(value)
@@ -112,7 +126,8 @@ function display(value: unknown): string {
 <template>
   <div
     class="table-box"
-    :class="{ plain: !props.bordered }"
+    :class="{ plain: !props.bordered, scrollable: Boolean(props.maxHeight) }"
+    :style="boxStyle"
     role="region"
     tabindex="0"
     :aria-label="props.ariaLabel"
@@ -124,6 +139,7 @@ function display(value: unknown): string {
     <table
       class="data-table"
       :class="{ empty: !props.loading && props.rows.length === 0, compact: props.columns.length <= 3 }"
+      :style="tableStyle"
     >
       <thead v-if="props.rows.length > 0 || props.loading">
         <tr>
@@ -287,6 +303,17 @@ function display(value: unknown): string {
   border: none;
   border-radius: 0;
   box-shadow: none;
+}
+
+.table-box.scrollable {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.table-box.scrollable .data-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
 }
 
 .table-box:focus-visible {

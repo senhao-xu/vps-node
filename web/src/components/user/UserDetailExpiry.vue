@@ -301,7 +301,8 @@ async function expireNow() {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
-  margin-top: 14px;
+  margin-top: auto;
+  padding-top: 14px;
 }
 
 .expiry-editor {
