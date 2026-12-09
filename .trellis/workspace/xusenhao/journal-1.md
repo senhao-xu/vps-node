@@ -376,3 +376,24 @@ Ordered custom-node Clash share fields deterministically, preserved unknown fiel
 ### Status
 
 [OK] **Completed**
+
+
+## Session 13: Add linux/arm64 multi-arch Docker support
+
+**Date**: 2026-12-09
+**Task**: Add linux/arm64 multi-arch Docker support
+**Branch**: `main`
+
+### Summary
+
+Added linux/amd64,linux/arm64 multi-arch Docker CI builds (QEMU arm64 + BUILDPLATFORM cross-compilation), optional Makefile DOCKER_PLATFORM, deploy README and deploy-guidelines spec updates.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7dcbfcd` | (see git log) |
+
+### Status
+
+[OK] **Completed**
