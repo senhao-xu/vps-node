@@ -40,11 +40,11 @@ func TestCustomNodeCRUD(t *testing.T) {
 		t.Fatalf("duplicate name: %v", err)
 	}
 
-	if err := r.UpdateCustomNodeCache(ctx, id, "cached-body", 123); err != nil {
+	if err := r.UpdateCustomNodeCache(ctx, id, "cached-body", "upload=1; download=2; total=10", 123); err != nil {
 		t.Fatalf("cache write: %v", err)
 	}
 	n, _ = r.GetCustomNode(ctx, id)
-	if n.CachedContent != "cached-body" || n.FetchedAt.Unix() != 123 {
+	if n.CachedContent != "cached-body" || n.CachedUserinfo != "upload=1; download=2; total=10" || n.FetchedAt.Unix() != 123 {
 		t.Fatalf("cache not stored: %+v", n)
 	}
 
@@ -56,19 +56,19 @@ func TestCustomNodeCRUD(t *testing.T) {
 	if n.Name != "ext-1-renamed" || n.Status != repo.CustomNodeStatusDisabled || string(n.ContentEnc) != "new-cipher" {
 		t.Fatalf("update not applied: %+v", n)
 	}
-	if n.CachedContent != "" || !n.FetchedAt.IsZero() {
+	if n.CachedContent != "" || n.CachedUserinfo != "" || !n.FetchedAt.IsZero() {
 		t.Fatalf("content change must clear cache: %+v", n)
 	}
 
 	// nil content keeps the stored content and cache.
-	if err := r.UpdateCustomNodeCache(ctx, id, "cached-again", 456); err != nil {
+	if err := r.UpdateCustomNodeCache(ctx, id, "cached-again", "upload=3; download=4; total=20", 456); err != nil {
 		t.Fatalf("cache write: %v", err)
 	}
 	if err := r.UpdateCustomNode(ctx, id, "ext-1-final", nil, repo.CustomNodeStatusActive, "", false, false); err != nil {
 		t.Fatalf("update without content: %v", err)
 	}
 	n, _ = r.GetCustomNode(ctx, id)
-	if n.Name != "ext-1-final" || string(n.ContentEnc) != "new-cipher" || n.CachedContent != "cached-again" {
+	if n.Name != "ext-1-final" || string(n.ContentEnc) != "new-cipher" || n.CachedContent != "cached-again" || n.CachedUserinfo != "upload=3; download=4; total=20" {
 		t.Fatalf("update without content clobbered fields: %+v", n)
 	}
 
@@ -115,7 +115,7 @@ func TestCustomNodeUserAgent(t *testing.T) {
 
 	// A User-Agent change with invalidateCache clears the fetch cache even
 	// though the stored content is untouched.
-	if err := r.UpdateCustomNodeCache(ctx, id, "cached", 123); err != nil {
+	if err := r.UpdateCustomNodeCache(ctx, id, "cached", "upload=1; download=1; total=10", 123); err != nil {
 		t.Fatalf("cache write: %v", err)
 	}
 	if err := r.UpdateCustomNode(ctx, id, "ua-node", nil, repo.CustomNodeStatusActive, "sing-box/1.10.0", false, true); err != nil {
@@ -125,19 +125,19 @@ func TestCustomNodeUserAgent(t *testing.T) {
 	if n.UserAgent != "sing-box/1.10.0" || string(n.ContentEnc) != "cipher" {
 		t.Fatalf("update ua clobbered fields: %+v", n)
 	}
-	if n.CachedContent != "" || !n.FetchedAt.IsZero() {
+	if n.CachedContent != "" || n.CachedUserinfo != "" || !n.FetchedAt.IsZero() {
 		t.Fatalf("ua change must clear cache: %+v", n)
 	}
 
 	// Without invalidation the cache survives.
-	if err := r.UpdateCustomNodeCache(ctx, id, "cached-again", 456); err != nil {
+	if err := r.UpdateCustomNodeCache(ctx, id, "cached-again", "upload=2; download=2; total=10", 456); err != nil {
 		t.Fatalf("cache write: %v", err)
 	}
 	if err := r.UpdateCustomNode(ctx, id, "ua-node", nil, repo.CustomNodeStatusActive, "sing-box/1.10.0", false, false); err != nil {
 		t.Fatalf("update without invalidation: %v", err)
 	}
 	n, _ = r.GetCustomNode(ctx, id)
-	if n.CachedContent != "cached-again" || n.FetchedAt.Unix() != 456 {
+	if n.CachedContent != "cached-again" || n.CachedUserinfo != "upload=2; download=2; total=10" || n.FetchedAt.Unix() != 456 {
 		t.Fatalf("cache must survive: %+v", n)
 	}
 
@@ -365,5 +365,63 @@ func TestUserCustomNodeEntryAuthorization(t *testing.T) {
 	}
 	if entries, _ := r.ListCustomNodeEntryKeysByUser(ctx, userID); len(entries) != 0 {
 		t.Fatalf("user cascade: %v", entries)
+	}
+}
+
+func TestCustomNodeEntryOverrides(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	cn1 := mustCreateCustomNode(t, r, "ov-a", repo.CustomNodeSourceSubscription)
+	cn2 := mustCreateCustomNode(t, r, "ov-b", repo.CustomNodeSourceLinks)
+
+	if got, err := r.ListCustomNodeEntryOverrides(ctx, cn1); err != nil || len(got) != 0 {
+		t.Fatalf("empty overrides: %v %v", got, err)
+	}
+	if got, err := r.ListCustomNodeEntryOverridesByIDs(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("empty ids: %v %v", got, err)
+	}
+
+	if err := r.UpsertCustomNodeEntryOverride(ctx, cn1, "key-1", "HK Opt", "1.2.3.4"); err != nil {
+		t.Fatalf("upsert 1: %v", err)
+	}
+	if err := r.UpsertCustomNodeEntryOverride(ctx, cn2, "key-2", "", "2001:db8::1"); err != nil {
+		t.Fatalf("upsert 2: %v", err)
+	}
+
+	got1, err := r.ListCustomNodeEntryOverrides(ctx, cn1)
+	if err != nil || len(got1) != 1 || got1["key-1"].NameOverride != "HK Opt" || got1["key-1"].ServerOverride != "1.2.3.4" {
+		t.Fatalf("list single: %+v %v", got1, err)
+	}
+
+	byIDs, err := r.ListCustomNodeEntryOverridesByIDs(ctx, []int64{cn1, cn2, cn1})
+	if err != nil || len(byIDs) != 2 || byIDs[cn2]["key-2"].ServerOverride != "2001:db8::1" {
+		t.Fatalf("list batch: %+v %v", byIDs, err)
+	}
+
+	if err := r.UpsertCustomNodeEntryOverride(ctx, cn1, "key-1", "HK Opt 2", ""); err != nil {
+		t.Fatalf("update existing: %v", err)
+	}
+	got1, _ = r.ListCustomNodeEntryOverrides(ctx, cn1)
+	if got1["key-1"].NameOverride != "HK Opt 2" || got1["key-1"].ServerOverride != "" {
+		t.Fatalf("updated override: %+v", got1["key-1"])
+	}
+
+	// Empty values delete the row instead of storing a no-op.
+	if err := r.UpsertCustomNodeEntryOverride(ctx, cn1, "key-1", "", ""); err != nil {
+		t.Fatalf("clear via upsert: %v", err)
+	}
+	got1, _ = r.ListCustomNodeEntryOverrides(ctx, cn1)
+	if len(got1) != 0 {
+		t.Fatalf("expected empty override to delete row: %+v", got1)
+	}
+
+	// Deleting a custom node cascades its overrides.
+	if err := r.DeleteCustomNode(ctx, cn2); err != nil {
+		t.Fatalf("delete custom node: %v", err)
+	}
+	got2, err := r.ListCustomNodeEntryOverrides(ctx, cn2)
+	if err != nil || len(got2) != 0 {
+		t.Fatalf("cascade delete failed: %+v %v", got2, err)
 	}
 }

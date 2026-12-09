@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
@@ -16,17 +17,48 @@ import (
 	"vps-node/internal/subscription"
 )
 
+type customNodeTrafficDTO struct {
+	UploadBytes   int64   `json:"upload_bytes"`
+	DownloadBytes int64   `json:"download_bytes"`
+	UsedBytes     int64   `json:"used_bytes"`
+	TotalBytes    int64   `json:"total_bytes"`
+	ExpiresAt     *string `json:"expires_at"`
+}
+
+func toCustomNodeTrafficDTO(sourceType, cachedUserinfo string) *customNodeTrafficDTO {
+	if sourceType != repo.CustomNodeSourceSubscription || cachedUserinfo == "" {
+		return nil
+	}
+	u, ok := subscription.ParseUserinfo(cachedUserinfo)
+	if !ok || u == nil {
+		return nil
+	}
+	var expiresAt *string
+	if u.Expire != nil && *u.Expire > 0 {
+		t := time.Unix(*u.Expire, 0).UTC()
+		expiresAt = rfc3339Ptr(&t)
+	}
+	return &customNodeTrafficDTO{
+		UploadBytes:   u.Upload,
+		DownloadBytes: u.Download,
+		UsedBytes:     u.UsedBytes(),
+		TotalBytes:    u.Total,
+		ExpiresAt:     expiresAt,
+	}
+}
+
 type customNodeDTO struct {
-	ID                 int64   `json:"id"`
-	Name               string  `json:"name"`
-	SourceType         string  `json:"source_type"`
-	UserAgent          string  `json:"user_agent"`
-	InsecureSkipVerify bool    `json:"insecure_skip_verify"`
-	Status             string  `json:"status"`
-	HasCache           bool    `json:"has_cache"`
-	FetchedAt          *string `json:"fetched_at"`
-	CreatedAt          string  `json:"created_at"`
-	UpdatedAt          string  `json:"updated_at"`
+	ID                 int64                 `json:"id"`
+	Name               string                `json:"name"`
+	SourceType         string                `json:"source_type"`
+	UserAgent          string                `json:"user_agent"`
+	InsecureSkipVerify bool                  `json:"insecure_skip_verify"`
+	Status             string                `json:"status"`
+	HasCache           bool                  `json:"has_cache"`
+	FetchedAt          *string               `json:"fetched_at"`
+	Traffic            *customNodeTrafficDTO `json:"traffic"`
+	CreatedAt          string                `json:"created_at"`
+	UpdatedAt          string                `json:"updated_at"`
 }
 
 // customNodeResultDTO is the create/update response: the DTO plus non-fatal
@@ -41,6 +73,11 @@ func toCustomNodeDTO(n repo.CustomNode) customNodeDTO {
 	if !n.FetchedAt.IsZero() {
 		fetchedAt = rfc3339Ptr(&n.FetchedAt)
 	}
+	hasCache := n.SourceType == repo.CustomNodeSourceSubscription && n.CachedContent != ""
+	var traffic *customNodeTrafficDTO
+	if hasCache {
+		traffic = toCustomNodeTrafficDTO(n.SourceType, n.CachedUserinfo)
+	}
 	return customNodeDTO{
 		ID:                 n.ID,
 		Name:               n.Name,
@@ -50,6 +87,7 @@ func toCustomNodeDTO(n repo.CustomNode) customNodeDTO {
 		Status:             n.Status,
 		HasCache:           n.CachedContent != "",
 		FetchedAt:          fetchedAt,
+		Traffic:            traffic,
 		CreatedAt:          rfc3339(n.CreatedAt),
 		UpdatedAt:          rfc3339(n.UpdatedAt),
 	}
@@ -64,33 +102,70 @@ func toCustomNodeDTOs(nodes []repo.CustomNode) []customNodeDTO {
 }
 
 type customNodeEntryDTO struct {
-	Key    string `json:"key"`
-	Name   string `json:"name"`
-	Type   string `json:"type"`
-	Server string `json:"server"`
-	Port   int    `json:"port"`
+	Key            string `json:"key"`
+	Name           string `json:"name"`
+	OriginalName   string `json:"original_name"`
+	Type           string `json:"type"`
+	Server         string `json:"server"`
+	OriginalServer string `json:"original_server"`
+	Port           int    `json:"port"`
 	// ChainSupported reports whether this entry's type can be converted into a
 	// sing-box chain outbound; the node form greys out the rest.
 	ChainSupported bool `json:"chain_supported"`
+	HasOverride    bool `json:"has_override"`
 }
 
 // customNodeEntriesResponse is the parsed digest of a custom node's stored
 // content. It never carries secrets or the raw upstream payload.
 type customNodeEntriesResponse struct {
-	SourceType string               `json:"source_type"`
-	HasCache   bool                 `json:"has_cache"`
-	FetchedAt  *string              `json:"fetched_at"`
-	Entries    []customNodeEntryDTO `json:"entries"`
-	Skipped    []string             `json:"skipped,omitempty"`
+	SourceType string                `json:"source_type"`
+	HasCache   bool                  `json:"has_cache"`
+	FetchedAt  *string               `json:"fetched_at"`
+	Traffic    *customNodeTrafficDTO `json:"traffic"`
+	Entries    []customNodeEntryDTO  `json:"entries"`
+	Skipped    []string              `json:"skipped,omitempty"`
 }
 
-func toCustomNodeEntryDTOs(summaries []subscription.EntrySummary) []customNodeEntryDTO {
+func buildCustomNodeEntryDTO(s subscription.EntrySummary, ov repo.CustomNodeEntryOverride) customNodeEntryDTO {
+	name := s.Name
+	if ov.NameOverride != "" {
+		name = ov.NameOverride
+	}
+	server := s.Server
+	if ov.ServerOverride != "" {
+		server = ov.ServerOverride
+	}
+	return customNodeEntryDTO{
+		Key:            s.Key,
+		Name:           name,
+		OriginalName:   s.Name,
+		Type:           s.Type,
+		Server:         server,
+		OriginalServer: s.Server,
+		Port:           s.Port,
+		ChainSupported: singbox.OutboundSupported(s.Type),
+		HasOverride:    ov.NameOverride != "" || ov.ServerOverride != "",
+	}
+}
+
+func toCustomNodeEntryDTOs(summaries []subscription.EntrySummary, overrides map[string]repo.CustomNodeEntryOverride) []customNodeEntryDTO {
 	out := make([]customNodeEntryDTO, 0, len(summaries))
 	for _, s := range summaries {
-		out = append(out, customNodeEntryDTO{
-			Key: s.Key, Name: s.Name, Type: s.Type, Server: s.Server, Port: s.Port,
-			ChainSupported: singbox.OutboundSupported(s.Type),
-		})
+		out = append(out, buildCustomNodeEntryDTO(s, overrides[s.Key]))
+	}
+	return out
+}
+
+func toSubscriptionEntryOverrides(src map[string]repo.CustomNodeEntryOverride) map[string]subscription.EntryOverride {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]subscription.EntryOverride, len(src))
+	for key, ov := range src {
+		if ov.NameOverride == "" && ov.ServerOverride == "" {
+			continue
+		}
+		out[key] = subscription.EntryOverride{Name: ov.NameOverride, Server: ov.ServerOverride}
 	}
 	return out
 }
@@ -119,35 +194,61 @@ func (h *Handler) customNodeSourceContent(cn repo.CustomNode) (links []string, p
 }
 
 // resolveCustomNodeEntries parses a source's stored content into entries with
-// their stable keys. It is the shared parse pass behind the entries digest and
-// the external chain outbound.
-func (h *Handler) resolveCustomNodeEntries(cn repo.CustomNode) ([]subscription.ResolvedEntry, error) {
+// their stable original keys and applies any admin name/server overrides to the
+// returned proxy maps.
+func (h *Handler) resolveCustomNodeEntries(cn repo.CustomNode, overrides map[string]repo.CustomNodeEntryOverride) ([]subscription.ResolvedEntry, error) {
 	links, proxies, err := h.customNodeSourceContent(cn)
 	if err != nil {
 		return nil, err
 	}
-	return subscription.ResolveEntries(h.appKey, links, proxies)
+	resolved, err := subscription.ResolveEntries(h.appKey, links, proxies)
+	if err != nil {
+		return nil, err
+	}
+	if len(overrides) == 0 {
+		return resolved, nil
+	}
+	for i, entry := range resolved {
+		ov, ok := overrides[entry.Key]
+		if !ok || (ov.NameOverride == "" && ov.ServerOverride == "") {
+			continue
+		}
+		subOv := subscription.EntryOverride{Name: ov.NameOverride, Server: ov.ServerOverride}
+		resolved[i].Proxy = subscription.CloneProxyWithOverride(entry.Proxy, subOv)
+		if ov.NameOverride != "" {
+			resolved[i].Name = ov.NameOverride
+		}
+	}
+	return resolved, nil
 }
 
 // customNodeEntries parses a custom node's own stored content into display
-// entries. It performs no network IO: subscription sources are read from the
-// fetch cache only, and a cache miss yields an empty list.
-func (h *Handler) customNodeEntries(cn repo.CustomNode) (customNodeEntriesResponse, error) {
+// entries with per-entry overrides applied. It performs no network IO:
+// subscription sources are read from the fetch cache only, and a cache miss
+// yields an empty list.
+func (h *Handler) customNodeEntries(ctx context.Context, cn repo.CustomNode) (customNodeEntriesResponse, error) {
 	hasCache := cn.SourceType == repo.CustomNodeSourceSubscription && cn.CachedContent != ""
 	resp := customNodeEntriesResponse{
 		SourceType: cn.SourceType,
 		HasCache:   hasCache,
 		Entries:    []customNodeEntryDTO{},
 	}
-	if hasCache && !cn.FetchedAt.IsZero() {
-		resp.FetchedAt = rfc3339Ptr(&cn.FetchedAt)
+	if hasCache {
+		if !cn.FetchedAt.IsZero() {
+			resp.FetchedAt = rfc3339Ptr(&cn.FetchedAt)
+		}
+		resp.Traffic = toCustomNodeTrafficDTO(cn.SourceType, cn.CachedUserinfo)
 	}
 	links, proxies, err := h.customNodeSourceContent(cn)
 	if err != nil {
 		return customNodeEntriesResponse{}, err
 	}
+	overrides, err := h.repo.ListCustomNodeEntryOverrides(ctx, cn.ID)
+	if err != nil {
+		return customNodeEntriesResponse{}, err
+	}
 	entries, skipped := subscription.SummarizeEntries(h.appKey, links, proxies)
-	resp.Entries = toCustomNodeEntryDTOs(entries)
+	resp.Entries = toCustomNodeEntryDTOs(entries, overrides)
 	resp.Skipped = skipped
 	return resp, nil
 }
@@ -163,12 +264,165 @@ func (h *Handler) handleCustomNodeNodesGet(w http.ResponseWriter, r *http.Reques
 		writeErr(w, err)
 		return
 	}
-	resp, err := h.customNodeEntries(cn)
+	resp, err := h.customNodeEntries(r.Context(), cn)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+type customNodeEntryOverrideRequest struct {
+	Name   string `json:"name"`
+	Server string `json:"server"`
+}
+
+func validateEntryNameOverride(name string) error {
+	if len(name) > 128 {
+		return errValidation("name must be at most 128 characters")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return errValidation("name must not contain control characters")
+		}
+	}
+	return nil
+}
+
+func normalizeAndValidateEntryServerOverride(raw string) (string, error) {
+	server := strings.TrimSpace(raw)
+	if server == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(server, "[") || strings.HasSuffix(server, "]") {
+		if !(strings.HasPrefix(server, "[") && strings.HasSuffix(server, "]")) {
+			return "", errValidation("server must be a valid IP address or hostname")
+		}
+		inner := server[1 : len(server)-1]
+		addr, err := netip.ParseAddr(inner)
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return "", errValidation("bracketed server must be a valid IPv6 address")
+		}
+		server = addr.String()
+	}
+	if len(server) > 255 {
+		return "", errValidation("server must be at most 255 characters")
+	}
+	for _, r := range server {
+		if r <= 0x20 || r == 0x7f || r == '/' || r == '?' || r == '#' || r == '@' || r == '\\' {
+			return "", errValidation("server must be a valid IP address or hostname without scheme, port or path")
+		}
+	}
+	if strings.Contains(server, ":") {
+		addr, err := netip.ParseAddr(server)
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return "", errValidation("server must be a valid IP address or hostname without port")
+		}
+		server = addr.String()
+	}
+	return server, nil
+}
+
+func (h *Handler) handleCustomNodeEntryOverridePut(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	key := r.PathValue("key")
+	if !isEntryKey(key) {
+		writeErr(w, errValidation("entry key must be a 64-character lowercase hexadecimal string"))
+		return
+	}
+	cn, err := h.repo.GetCustomNode(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var req customNodeEntryOverrideRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if err := validateEntryNameOverride(name); err != nil {
+		writeErr(w, err)
+		return
+	}
+	server, err := normalizeAndValidateEntryServerOverride(req.Server)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	links, proxies, err := h.customNodeSourceContent(cn)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	summaries, _ := subscription.SummarizeEntries(h.appKey, links, proxies)
+	var target subscription.EntrySummary
+	found := false
+	for _, s := range summaries {
+		if s.Key == key {
+			target = s
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeErr(w, errNotFound("custom node entry not found"))
+		return
+	}
+
+	nameOverride := name
+	if nameOverride == target.Name {
+		nameOverride = ""
+	}
+	serverOverride := server
+	if serverOverride == target.Server {
+		serverOverride = ""
+	}
+	if err := h.repo.UpsertCustomNodeEntryOverride(r.Context(), cn.ID, key, nameOverride, serverOverride); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := h.bumpServersChainingCustomNode(r.Context(), cn.ID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	dto := buildCustomNodeEntryDTO(target, repo.CustomNodeEntryOverride{
+		CustomNodeID:   cn.ID,
+		EntryKey:       key,
+		NameOverride:   nameOverride,
+		ServerOverride: serverOverride,
+	})
+	httpx.WriteJSON(w, http.StatusOK, dto)
+}
+
+func (h *Handler) handleCustomNodeEntryOverrideDelete(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	key := r.PathValue("key")
+	if !isEntryKey(key) {
+		writeErr(w, errValidation("entry key must be a 64-character lowercase hexadecimal string"))
+		return
+	}
+	if _, err := h.repo.GetCustomNode(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := h.repo.DeleteCustomNodeEntryOverride(r.Context(), id, key); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := h.bumpServersChainingCustomNode(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // customNodeShareDTO is the admin share/export payload for one custom node: a
@@ -224,6 +478,12 @@ func (h *Handler) handleCustomNodeShare(w http.ResponseWriter, r *http.Request) 
 			cn = updated
 		}
 	}
+	overrides, err := h.repo.ListCustomNodeEntryOverrides(r.Context(), cn.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	links, proxies = subscription.ApplyEntryOverrides(h.appKey, links, proxies, toSubscriptionEntryOverrides(overrides))
 	skipped := []string{}
 	source := subscription.CustomSource{ID: cn.ID, Name: cn.Name, Links: links, Proxies: proxies}
 	rendered := subscription.RenderCustomProxies(source, func(_ int64, item string, _ error) {
@@ -295,12 +555,16 @@ func (h *Handler) handleCustomNodeRefresh(w http.ResponseWriter, r *http.Request
 		writeErr(w, err)
 		return
 	}
-	content, err := subscription.FetchSubscription(r.Context(), strings.TrimSpace(string(upstream)), cn.UserAgent, cn.InsecureSkipVerify)
+	fetched, err := subscription.FetchSubscriptionWithMeta(r.Context(), strings.TrimSpace(string(upstream)), cn.UserAgent, cn.InsecureSkipVerify)
 	if err != nil {
 		writeErr(w, errInternal("failed to fetch upstream subscription: "+err.Error()))
 		return
 	}
-	if err := h.repo.UpdateCustomNodeCache(r.Context(), cn.ID, content, time.Now().Unix()); err != nil {
+	userinfo := ""
+	if fetched.Userinfo != nil {
+		userinfo = fetched.Userinfo.Format()
+	}
+	if err := h.repo.UpdateCustomNodeCache(r.Context(), cn.ID, fetched.Content, userinfo, time.Now().Unix()); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -313,7 +577,7 @@ func (h *Handler) handleCustomNodeRefresh(w http.ResponseWriter, r *http.Request
 		writeErr(w, err)
 		return
 	}
-	resp, err := h.customNodeEntries(updated)
+	resp, err := h.customNodeEntries(r.Context(), updated)
 	if err != nil {
 		writeErr(w, err)
 		return

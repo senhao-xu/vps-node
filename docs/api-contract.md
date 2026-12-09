@@ -458,12 +458,13 @@ untouched; only the entry node's server revision reacts to node changes, while s
 Response `200`:
 
 ```json
-{ "items": [ { "id": 1, "name": "airport-A", "source_type": "links", "user_agent": "", "insecure_skip_verify": false, "status": "active", "has_cache": false, "fetched_at": null, "created_at": "...", "updated_at": "..." } ] }
+{ "items": [ { "id": 1, "name": "airport-A", "source_type": "links", "user_agent": "", "insecure_skip_verify": false, "status": "active", "has_cache": false, "fetched_at": null, "traffic": null, "created_at": "...", "updated_at": "..." } ] }
 ```
 
 `content` is never echoed by the list; use `GET /api/custom-nodes/:id/content` to prefill the edit form. `has_cache` / `fetched_at` describe the cached upstream payload for
 `subscription`-type entries (refreshed with a 5-minute TTL at render time; a failed fetch falls
-back to the last cache, otherwise the entry is skipped). `user_agent` is the upstream request
+back to the last cache, otherwise the entry is skipped). `traffic` carries the upstream
+`Subscription-Userinfo` summary (`{ "upload_bytes", "download_bytes", "used_bytes", "total_bytes", "expires_at" }`) captured alongside the cached payload for `subscription` sources, or `null` when absent/unparseable or for `links` sources (`total_bytes=0` means unlimited; `expires_at=null` means no expiry). `user_agent` is the upstream request
 header for `subscription` entries; an empty value means the built-in default
 (`clash-verge/v2.0.0`). `insecure_skip_verify` disables TLS certificate verification for the
 upstream fetch (self-signed upstreams). Both are always empty/`false` for `links` entries.
@@ -478,7 +479,7 @@ upstream fetch (self-signed upstreams). Both are always empty/`false` for `links
 
 ### PUT /api/custom-nodes/:id
 
-Partial update of `name`, `content` (omit to keep; `source_type` is immutable), `status` and — for `subscription` sources — `user_agent` (empty string restores the default; omitting keeps the stored value) and `insecure_skip_verify` (omit to keep). Changing the content, the `user_agent` or `insecure_skip_verify` invalidates the fetch cache. Response `200`: the DTO plus optional `warnings`. Duplicate `name` → `409 conflict`. The update bumps the revision of every server whose nodes reference this source as their external chain exit, so their agent configs re-render.
+Partial update of `name`, `content` (omit to keep; `source_type` is immutable), `status` and — for `subscription` sources — `user_agent` (empty string restores the default; omitting keeps the stored value) and `insecure_skip_verify` (omit to keep). Changing the content, the `user_agent` or `insecure_skip_verify` invalidates the fetch cache (including cached `traffic`). Response `200`: the DTO plus optional `warnings`. Duplicate `name` → `409 conflict`. The update bumps the revision of every server whose nodes reference this source as their external chain exit, so their agent configs re-render.
 
 ### DELETE /api/custom-nodes/:id
 
@@ -488,28 +489,58 @@ message naming the referencing entry nodes, which must be unlinked first.
 
 ### GET /api/custom-nodes/:id/nodes
 
-Parses the custom node's own stored content into a display digest. It never performs network
+Parses the custom node's own stored content into a display digest with per-entry overrides applied. It never performs network
 IO: `subscription` sources are read from the fetch cache only, so a cache miss returns an empty
-list with `has_cache=false` rather than fetching upstream. Unknown id → `404 not_found`.
+list with `has_cache=false` and `traffic=null` rather than fetching upstream. Unknown id → `404 not_found`.
 
 ```json
-{ "source_type": "subscription", "has_cache": true, "fetched_at": "2026-09-28T10:00:00Z", "entries": [ { "key": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "name": "HK-1", "type": "vless", "server": "1.2.3.4", "port": 443, "chain_supported": true } ], "skipped": ["foo://unsupported"] }
+{ "source_type": "subscription", "has_cache": true, "fetched_at": "2026-09-28T10:00:00Z", "traffic": { "upload_bytes": 1024, "download_bytes": 2048, "used_bytes": 3072, "total_bytes": 10737418240, "expires_at": "2027-01-01T00:00:00Z" }, "entries": [ { "key": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "name": "HK-Opt", "original_name": "HK-1", "type": "vless", "server": "1.2.3.4", "original_server": "hk.example.com", "port": 443, "chain_supported": true, "has_override": true } ], "skipped": ["foo://unsupported"] }
 ```
 
 `type` is the Clash proxy type (`ss`/`vless`/`hysteria2`/`anytls`/`http`/`trojan`/`vmess`/`snell`). `chain_supported`
 reports whether the type can be converted into a sing-box chain outbound (`ss`/`vless`/`trojan`/
 `vmess`/`hysteria2`/`anytls`/`snell`/`socks5`/`http`); unsupported entries are still renderable in subscriptions
-but cannot be chosen as an external chain exit and are greyed out by the node form. Entries
+but cannot be chosen as an external chain exit and are greyed out by the node form. `name` and
+`server` report the effective values after any admin override, while `original_name` and
+`original_server` carry the un-overridden source values and `has_override` reports whether an
+override row is active for this `key`. Entries
 that cannot be parsed or lack `name`/`type`/`server`/`port` are listed in `skipped` (the raw
 link line, or the proxy name / `proxy #i`) without affecting the others. For `links` sources
-`has_cache` is always `false` and `fetched_at` is `null` (the links are parsed from
+`has_cache` is always `false`, `fetched_at` is `null` and `traffic` is `null` (the links are parsed from
 `content_enc`, no cache is involved).
 
-`key` is a stable per-entry identifier used for per-user entry authorization: an
-`HMAC-SHA256(app_key)` hex digest of the entry's canonical connection parameters with the
-display `name` removed, so authorizations survive upstream renames. Unparseable entries have
-no `key` and cannot be authorized individually; two entries with identical connection
+`key` is a stable per-entry identifier used for per-user entry authorization, external chain exits, and per-entry overrides: an
+`HMAC-SHA256(app_key)` hex digest of the entry's original canonical connection parameters with the
+display `name` removed, so authorizations, chain bindings, and overrides survive upstream renames and local edits. Unparseable entries have
+no `key` and cannot be authorized or overridden individually; two entries with identical connection
 parameters (only `name` differs) share one `key`.
+
+### PUT /api/custom-nodes/:id/nodes/:key
+
+Sets or updates the admin display-name and/or server (IP/hostname) override for one parsed entry
+(applies to both `subscription` and `links` sources).
+
+```json
+{ "name": "HK-Opt", "server": "1.2.3.4" }
+```
+
+Both `name` and `server` are optional strings (trimmed). Leaving a field empty or setting it equal
+to the original upstream value clears that field's override; clearing both deletes the override row.
+`name` must be at most 128 bytes with no control characters. `server` must be at most 255 bytes and
+a valid IPv4, IPv6 (bracketed `[::1]` is normalized to `::1`; zone identifiers are rejected) or
+hostname without scheme, port, whitespace, or path. Invalid `key` (not 64-char lowercase hex) or
+invalid field → `422 validation`; unknown custom node id or `key` not present in the source's
+current entries → `404 not_found`. Overrides survive upstream refreshes and take effect across
+`GET /nodes`, `GET /share` (both Clash and rewritten V2 links), public user subscriptions
+(`clash-meta` and `general`), and external chain sing-box outbounds without altering `key`.
+Bumps the revision of every server whose nodes chain through this custom node. Response `200`:
+updated entry DTO.
+
+### DELETE /api/custom-nodes/:id/nodes/:key
+
+Removes any override for `(id, key)` (idempotent) and bumps the revision of every server whose
+nodes chain through this custom node. Invalid `key` → `422 validation`; unknown custom node id →
+`404 not_found`. Response `204`.
 
 ### GET /api/custom-nodes/:id/share
 
@@ -545,11 +576,11 @@ no admin session → `401 unauthorized`; a decrypt failure → `500 internal`.
 ### POST /api/custom-nodes/:id/refresh
 
 Only valid for `subscription` sources: ignores the render-path 5-minute cache TTL, force-fetches
-the upstream URL, writes the cache + `fetched_at` and returns the same shape as
+the upstream URL, writes the cache + `fetched_at` + parsed `Subscription-Userinfo` (`traffic`) and returns the same shape as
 `GET /api/custom-nodes/:id/nodes` with `has_cache=true`. On success it bumps the revision of every
 server whose nodes reference this source as their external chain exit. `links` sources →
 `422 validation`. Unknown id → `404 not_found`. An upstream failure returns `500 internal` with a
-readable message and leaves the previous cache and `fetched_at` untouched (and bumps no revision).
+readable message and leaves the previous cache, `traffic` and `fetched_at` untouched (and bumps no revision).
 
 ### GET /api/users/:id/custom-nodes
 

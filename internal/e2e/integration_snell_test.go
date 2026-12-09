@@ -106,7 +106,7 @@ func TestEmbeddedSingBoxRuntimeStartsExternalSnellExit(t *testing.T) {
 		"name": "e2e-snell-external", "source_type": "subscription", "content": "http://127.0.0.1:1/sub",
 	}, admin)
 	sourceID := int64(out["id"].(float64))
-	if err := env.repo.UpdateCustomNodeCache(context.Background(), sourceID, clashYAML, time.Now().Unix()); err != nil {
+	if err := env.repo.UpdateCustomNodeCache(context.Background(), sourceID, clashYAML, "", time.Now().Unix()); err != nil {
 		t.Fatalf("seed clash cache: %v", err)
 	}
 

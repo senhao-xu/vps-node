@@ -131,6 +131,32 @@ func TestFetchSubscription(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("captures subscription userinfo header", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("subscription-userinfo", "upload=11; download=22; total=333; expire=1798761600")
+			_, _ = w.Write([]byte("ss://payload"))
+		}))
+		t.Cleanup(srv.Close)
+		res, err := FetchSubscriptionWithMeta(context.Background(), srv.URL, "", false)
+		if err != nil || res.Content != "ss://payload" {
+			t.Fatalf("fetch with meta: %+v %v", res, err)
+		}
+		if res.Userinfo == nil || res.Userinfo.Upload != 11 || res.Userinfo.Download != 22 || res.Userinfo.Total != 333 || res.Userinfo.Expire == nil || *res.Userinfo.Expire != 1798761600 {
+			t.Fatalf("unexpected userinfo: %+v", res.Userinfo)
+		}
+	})
+
+	t.Run("missing userinfo header returns nil metadata", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("ss://payload"))
+		}))
+		t.Cleanup(srv.Close)
+		res, err := FetchSubscriptionWithMeta(context.Background(), srv.URL, "", false)
+		if err != nil || res.Userinfo != nil {
+			t.Fatalf("expected nil userinfo, got %+v %v", res.Userinfo, err)
+		}
+	})
 }
 
 func TestNormalizeFetchedContent(t *testing.T) {

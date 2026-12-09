@@ -270,3 +270,76 @@ body := subscription.RenderGeneralLinksMerged(h.appKey, subscription.User{ID: u.
 proxies := subscription.RenderCustomProxies(subscription.CustomSource{ID: cn.ID, Name: cn.Name, Links: links, Proxies: proxies}, onSkip)
 fragment, _ := subscription.RenderProxiesFragment(proxies)
 ```
+
+---
+
+## Scenario: Custom node upstream traffic (`Subscription-Userinfo`) & per-entry overrides
+
+### 1. Scope / Trigger
+- Trigger: any change to `custom_nodes.cached_userinfo`, `custom_node_entry_overrides` (migration `0020_custom_node_traffic_and_overrides.sql`), `subscription.ParseUserinfo` / `FetchSubscriptionWithMeta` / `ApplyEntryOverrides` / `RewriteShareURI`, or `PUT`/`DELETE /api/custom-nodes/{id}/nodes/{key}`.
+
+### 2. Signatures
+- DB:
+  - `custom_nodes.cached_userinfo TEXT NOT NULL DEFAULT ''`
+  - `custom_node_entry_overrides(custom_node_id, entry_key, name_override, server_override, updated_at)` PK `(custom_node_id, entry_key)` with `ON DELETE CASCADE`.
+- Subscription package:
+  - `subscription.ParseUserinfo(raw string) (*Userinfo, bool)` (`internal/subscription/userinfo.go`)
+  - `subscription.FetchSubscriptionWithMeta(ctx, rawURL, userAgent string, insecureSkipVerify bool) (FetchResult, error)` (`internal/subscription/fetch.go`)
+  - `subscription.ApplyEntryOverrides(appKey []byte, links []string, proxies []map[string]any, overrides map[string]EntryOverride) ([]string, []map[string]any)` & `subscription.RewriteShareURI(raw, nameOverride, serverOverride string) (string, error)` (`internal/subscription/override.go`)
+- Repo:
+  - `UpdateCustomNodeCache(ctx, id int64, content, userinfo string, fetchedAt int64) error`
+  - `ListCustomNodeEntryOverrides(ctx, customNodeID int64)` / `ListCustomNodeEntryOverridesByIDs(ctx, customNodeIDs []int64)`
+  - `UpsertCustomNodeEntryOverride(ctx, customNodeID int64, entryKey, nameOverride, serverOverride string) error` (auto-deletes row when both are empty)
+  - `DeleteCustomNodeEntryOverride(ctx, customNodeID int64, entryKey string) error`
+- Web routes:
+  - `PUT /api/custom-nodes/{id}/nodes/{key}` — set/update per-entry `name` and/or `server` override.
+  - `DELETE /api/custom-nodes/{id}/nodes/{key}` — remove override (`204`).
+
+### 3. Contracts
+- **Traffic metadata**:
+  - Captured from the case-insensitive `Subscription-Userinfo` header on BOTH manual refresh (`handleCustomNodeRefresh`) and render-path lazy fetch (`fetchCustomNodeContent`), canonicalized via `Userinfo.Format()` before writing `cached_userinfo` (unrecognized/invalid header stores `""`).
+  - Exposed as `traffic: {upload_bytes, download_bytes, used_bytes, total_bytes, expires_at} | null` on `customNodeDTO` and `customNodeEntriesResponse`. Always `null` for `links` sources or uncached `subscription` sources.
+  - Failed upstream refresh keeps prior `cached_content`, `cached_userinfo`, and `fetched_at`; cache invalidation on URL/UA/TLS edit clears `cached_userinfo` alongside `cached_content`/`fetched_at`.
+- **Per-entry overrides**:
+  - **Core invariant**: `entry_key` is ALWAYS derived from the un-overridden source entry. Overrides never change `entry_key`, so `user_custom_node_entries` whitelists and `nodes.chain_custom_entry_key` bindings survive edits and upstream refreshes.
+  - Applies uniformly to both `subscription` and `links` sources across `GET /nodes`, `POST /refresh`, `GET /share` (Clash + rewritten V2 links), public subscriptions (`flag=clash-meta` + `flag=general`, applied **after** original-key whitelist filtering), and external chain sing-box outbounds (`agent_config.go`).
+  - `customNodeEntryDTO` returns effective `name` / `server`, original `original_name` / `original_server`, and `has_override`.
+  - Setting a field empty or equal to the original value clears that field's override; clearing both deletes the override row. Both `PUT` and `DELETE` call `bumpServersChainingCustomNode`.
+
+### 4. Validation & Error Matrix
+| Condition | Result |
+|---|---|
+| Unauthenticated `PUT`/`DELETE` override | `401 unauthorized` |
+| Unknown custom node id, or `key` not present in source's current entries (`PUT`) | `404 not_found` |
+| `key` not 64-char lowercase hex | `422 validation` |
+| `name` > 128 bytes or contains control char (`< 0x20` or `0x7f`) | `422 validation` |
+| `server` > 255 bytes, contains whitespace/control/scheme/path/query/fragment/port (`host:port`), invalid bracketed host, or IPv6 zone (`%eth0`) | `422 validation` |
+| Bracketed IPv6 (`[2001:db8::1]`) | accepted → normalized to bare `2001:db8::1` |
+| Missing/unparseable `Subscription-Userinfo` header | accepted → `traffic: null` |
+
+### 5. Good/Base/Bad Cases
+- Good: overriding `server` to a preferred IPv4/IPv6 while leaving `name` untouched leaves `name_override = ""`, so subsequent upstream renames still appear while the IP override stays pinned and chain servers bump revision.
+- Base: empty overrides take the zero-allocation fast path in `ApplyEntryOverrides`, preserving byte-identical subscription output.
+- Bad: computing `entry_key` AFTER applying overrides (breaks whitelists and chain exits on every IP edit) or applying overrides BEFORE whitelist filtering in `customSourcesForUser`.
+
+### 6. Tests Required
+- `internal/db/migration_custom_node_traffic_overrides_test.go`: upgrade from pre-0020, idempotency, cascade delete, `PRAGMA foreign_key_check`.
+- `internal/subscription/userinfo_test.go` & `fetch_test.go`: standard/case-insensitive/scientific-notation/all-zero/invalid headers and header capture on fetch.
+- `internal/subscription/override_test.go`: round-trip `RewriteShareURI` → `ParseShareURI` across all supported schemes (`ss` SIP002/plain/legacy, `vless`, `hysteria2`/`hy2`, `anytls`, `http`/`https`, `socks`/`socks5`, `trojan`, `vmess` preserving unknown fields), IPv6, special fragment chars, and non-mutating Clash proxy cloning.
+- `internal/repo/custom_nodes_test.go`: `cached_userinfo` store/invalidation and override upsert/auto-delete/batch-list/cascade.
+- `internal/web/custom_nodes_entries_test.go` & `custom_nodes_overrides_test.go`: refresh + lazy-fetch traffic capture, failure retention, invalidation clear, validation matrix, survival across refresh, propagation to `/nodes`, `/share`, `clash-meta`/`general` public subscriptions with whitelist intact, and chain outbound + revision bump.
+
+### 7. Wrong vs Correct
+#### Wrong
+```go
+// Applying overrides before whitelist filtering breaks whitelist matching when server changes:
+source.Links, source.Proxies = subscription.ApplyEntryOverrides(h.appKey, source.Links, source.Proxies, overrides)
+source.Links = filterAllowedLinks(h.appKey, source.Links, allowed)
+```
+#### Correct
+```go
+// Filter by ORIGINAL entry_key first, then apply display/server overrides:
+source.Links = filterAllowedLinks(h.appKey, source.Links, allowed)
+source.Proxies = filterAllowedProxies(h.appKey, source.Proxies, allowed)
+source.Links, source.Proxies = subscription.ApplyEntryOverrides(h.appKey, source.Links, source.Proxies, overrides)
+```

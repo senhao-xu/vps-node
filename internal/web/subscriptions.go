@@ -276,6 +276,14 @@ func (h *Handler) customSourcesForUser(ctx context.Context, userID int64) ([]sub
 	if err != nil {
 		return nil, err
 	}
+	customNodeIDs := make([]int64, 0, len(customNodes))
+	for _, cn := range customNodes {
+		customNodeIDs = append(customNodeIDs, cn.ID)
+	}
+	overridesBySource, err := h.repo.ListCustomNodeEntryOverridesByIDs(ctx, customNodeIDs)
+	if err != nil {
+		return nil, err
+	}
 	sources := make([]subscription.CustomSource, 0, len(customNodes))
 	for _, cn := range customNodes {
 		plain, err := secrets.Decrypt(h.appKey, cn.ContentEnc)
@@ -307,6 +315,9 @@ func (h *Handler) customSourcesForUser(ctx context.Context, userID int64) ([]sub
 			source.Links = filterAllowedLinks(h.appKey, source.Links, allowed)
 			source.Proxies = filterAllowedProxies(h.appKey, source.Proxies, allowed)
 		}
+		source.Links, source.Proxies = subscription.ApplyEntryOverrides(
+			h.appKey, source.Links, source.Proxies, toSubscriptionEntryOverrides(overridesBySource[cn.ID]),
+		)
 		if len(source.Links) == 0 && len(source.Proxies) == 0 {
 			continue
 		}
@@ -347,13 +358,17 @@ func (h *Handler) fetchCustomNodeContent(ctx context.Context, cn repo.CustomNode
 	if cn.CachedContent != "" && time.Since(cn.FetchedAt) < subscription.CacheTTL {
 		return cn.CachedContent
 	}
-	content, err := subscription.FetchSubscription(ctx, upstreamURL, cn.UserAgent, cn.InsecureSkipVerify)
+	fetched, err := subscription.FetchSubscriptionWithMeta(ctx, upstreamURL, cn.UserAgent, cn.InsecureSkipVerify)
 	if err != nil {
 		h.logger.Warn("custom node subscription fetch failed", "custom_node_id", cn.ID, "error", err)
 		return cn.CachedContent
 	}
-	if err := h.repo.UpdateCustomNodeCache(ctx, cn.ID, content, time.Now().Unix()); err != nil {
+	userinfo := ""
+	if fetched.Userinfo != nil {
+		userinfo = fetched.Userinfo.Format()
+	}
+	if err := h.repo.UpdateCustomNodeCache(ctx, cn.ID, fetched.Content, userinfo, time.Now().Unix()); err != nil {
 		h.logger.Warn("custom node cache write failed", "custom_node_id", cn.ID, "error", err)
 	}
-	return content
+	return fetched.Content
 }

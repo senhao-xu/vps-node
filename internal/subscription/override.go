@@ -1,0 +1,204 @@
+package subscription
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// EntryOverride replaces the display name and/or connection server (IP or
+// hostname) of one parsed custom-node entry. Empty fields leave the original
+// upstream value intact.
+type EntryOverride struct {
+	Name   string
+	Server string
+}
+
+// ApplyEntryOverrides rewrites matching share links and shallow-clones matching
+// Clash proxies using overrides keyed by each entry's ORIGINAL EntryKey.
+// When overrides is empty, inputs are returned untouched.
+func ApplyEntryOverrides(appKey []byte, links []string, proxies []map[string]any, overrides map[string]EntryOverride) ([]string, []map[string]any) {
+	if len(overrides) == 0 {
+		return links, proxies
+	}
+	var outLinks []string
+	if links != nil {
+		outLinks = make([]string, len(links))
+		for i, link := range links {
+			outLinks[i] = link
+			key, ok := LinkEntryKey(appKey, link)
+			if !ok {
+				continue
+			}
+			ov, exists := overrides[key]
+			if !exists || (ov.Name == "" && ov.Server == "") {
+				continue
+			}
+			if rewritten, err := RewriteShareURI(link, ov.Name, ov.Server); err == nil {
+				outLinks[i] = rewritten
+			}
+		}
+	}
+	var outProxies []map[string]any
+	if proxies != nil {
+		outProxies = make([]map[string]any, len(proxies))
+		for i, proxy := range proxies {
+			outProxies[i] = proxy
+			key, err := EntryKey(appKey, proxy)
+			if err != nil {
+				continue
+			}
+			ov, exists := overrides[key]
+			if !exists || (ov.Name == "" && ov.Server == "") {
+				continue
+			}
+			outProxies[i] = CloneProxyWithOverride(proxy, ov)
+		}
+	}
+	return outLinks, outProxies
+}
+
+// CloneProxyWithOverride returns a shallow copy of proxy with non-empty
+// override fields applied.
+func CloneProxyWithOverride(proxy map[string]any, ov EntryOverride) map[string]any {
+	cloned := make(map[string]any, len(proxy))
+	for k, v := range proxy {
+		cloned[k] = v
+	}
+	if ov.Name != "" {
+		cloned["name"] = ov.Name
+	}
+	if ov.Server != "" {
+		cloned["server"] = ov.Server
+	}
+	return cloned
+}
+
+// RewriteShareURI replaces the display name and/or server host in a supported
+// share link URI while keeping credentials, port, query parameters, and
+// protocol-specific fields intact.
+func RewriteShareURI(raw, nameOverride, serverOverride string) (string, error) {
+	if nameOverride == "" && serverOverride == "" {
+		return raw, nil
+	}
+	line := strings.TrimSpace(raw)
+	if line == "" {
+		return "", errors.New("empty share link")
+	}
+	scheme, _, found := strings.Cut(line, "://")
+	if !found {
+		return "", errors.New("share link has no scheme")
+	}
+	switch strings.ToLower(scheme) {
+	case "ss":
+		return rewriteShadowsocksURI(line, scheme, nameOverride, serverOverride)
+	case "vmess":
+		return rewriteVMessURI(line, nameOverride, serverOverride)
+	case "vless", "hysteria2", "hy2", "anytls", "http", "https", "socks", "socks5", "trojan":
+		return rewriteURLShareURI(line, nameOverride, serverOverride)
+	default:
+		return "", fmt.Errorf("unsupported share link scheme %q", scheme)
+	}
+}
+
+func rewriteShadowsocksURI(line, scheme, nameOverride, serverOverride string) (string, error) {
+	_, rest, _ := strings.Cut(line, "://")
+	origFrag := ""
+	if i := strings.Index(rest, "#"); i >= 0 {
+		origFrag = rest[i:]
+		rest = rest[:i]
+	}
+	rawQuery := ""
+	if i := strings.Index(rest, "?"); i >= 0 {
+		rawQuery = rest[i:]
+		rest = rest[:i]
+	}
+
+	core := rest
+	if serverOverride != "" {
+		if at := strings.LastIndex(rest, "@"); at >= 0 {
+			userinfo, hostport := rest[:at], rest[at+1:]
+			_, port, err := splitHostPort(hostport)
+			if err != nil {
+				return "", fmt.Errorf("invalid ss link: %w", err)
+			}
+			core = userinfo + "@" + net.JoinHostPort(serverOverride, strconv.Itoa(port))
+		} else {
+			decoded, err := decodeBase64(rest)
+			if err != nil {
+				return "", fmt.Errorf("invalid ss link encoding: %w", err)
+			}
+			decodedStr := string(decoded)
+			at := strings.LastIndex(decodedStr, "@")
+			if at < 0 {
+				return "", errors.New("invalid ss link: missing host")
+			}
+			userinfo, hostport := decodedStr[:at], decodedStr[at+1:]
+			_, port, err := splitHostPort(hostport)
+			if err != nil {
+				return "", fmt.Errorf("invalid ss link: %w", err)
+			}
+			rebuilt := userinfo + "@" + net.JoinHostPort(serverOverride, strconv.Itoa(port))
+			core = base64.RawURLEncoding.EncodeToString([]byte(rebuilt))
+		}
+	}
+
+	frag := origFrag
+	if nameOverride != "" {
+		frag = "#" + url.PathEscape(nameOverride)
+	}
+	return scheme + "://" + core + rawQuery + frag, nil
+}
+
+func rewriteVMessURI(line, nameOverride, serverOverride string) (string, error) {
+	_, raw, _ := strings.Cut(line, "://")
+	decoded, err := decodeBase64(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid vmess link encoding: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(decoded))
+	dec.UseNumber()
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		return "", fmt.Errorf("invalid vmess link payload: %w", err)
+	}
+	if doc == nil {
+		return "", errors.New("invalid vmess link payload: empty object")
+	}
+	if serverOverride != "" {
+		doc["add"] = serverOverride
+	}
+	if nameOverride != "" {
+		doc["ps"] = nameOverride
+	}
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return "", err
+	}
+	return "vmess://" + base64.StdEncoding.EncodeToString(encoded), nil
+}
+
+func rewriteURLShareURI(line, nameOverride, serverOverride string) (string, error) {
+	u, err := url.Parse(line)
+	if err != nil {
+		return "", fmt.Errorf("invalid share link: %w", err)
+	}
+	if serverOverride != "" {
+		_, port, err := splitHostPort(u.Host)
+		if err != nil {
+			return "", fmt.Errorf("invalid share link: %w", err)
+		}
+		u.Host = net.JoinHostPort(serverOverride, strconv.Itoa(port))
+	}
+	if nameOverride != "" {
+		u.Fragment = nameOverride
+		u.RawFragment = ""
+	}
+	return u.String(), nil
+}

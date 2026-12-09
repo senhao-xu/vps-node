@@ -28,6 +28,7 @@ type CustomNode struct {
 	InsecureSkipVerify bool
 	ContentEnc         []byte
 	CachedContent      string
+	CachedUserinfo     string
 	FetchedAt          time.Time
 	Status             string
 	CreatedAt          time.Time
@@ -43,7 +44,7 @@ type NewCustomNode struct {
 	Status             string
 }
 
-const customNodeSelect = `SELECT id, name, source_type, content_enc, cached_content, fetched_at, status, created_at, updated_at, user_agent, insecure_skip_verify FROM custom_nodes`
+const customNodeSelect = `SELECT id, name, source_type, content_enc, cached_content, cached_userinfo, fetched_at, status, created_at, updated_at, user_agent, insecure_skip_verify FROM custom_nodes`
 
 func customNodeFlagInt(v bool) int {
 	if v {
@@ -100,7 +101,7 @@ func (r *Repo) ListCustomNodesByIDs(ctx context.Context, ids []int64) ([]CustomN
 // the given user, ordered by id so subscription output is stable.
 func (r *Repo) ListActiveCustomNodesByUser(ctx context.Context, userID int64) ([]CustomNode, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT c.id, c.name, c.source_type, c.content_enc, c.cached_content, c.fetched_at, c.status, c.created_at, c.updated_at, c.user_agent, c.insecure_skip_verify
+		`SELECT c.id, c.name, c.source_type, c.content_enc, c.cached_content, c.cached_userinfo, c.fetched_at, c.status, c.created_at, c.updated_at, c.user_agent, c.insecure_skip_verify
 		 FROM custom_nodes c
 		 JOIN user_custom_nodes ucn ON ucn.custom_node_id = c.id
 		 WHERE ucn.user_id = ? AND c.status = ? ORDER BY c.id`, userID, CustomNodeStatusActive)
@@ -124,7 +125,7 @@ func (r *Repo) UpdateCustomNode(ctx context.Context, id int64, name string, cont
 		args = append(args, contentEnc)
 	}
 	if contentEnc != nil || invalidateCache {
-		sets = append(sets, "cached_content = ''", "fetched_at = 0")
+		sets = append(sets, "cached_content = ''", "cached_userinfo = ''", "fetched_at = 0")
 	}
 	args = append(args, id)
 	res, err := r.DB.ExecContext(ctx,
@@ -138,12 +139,93 @@ func (r *Repo) UpdateCustomNode(ctx context.Context, id int64, name string, cont
 	return nil
 }
 
-// UpdateCustomNodeCache stores the last successful upstream fetch. Failures
-// here must not fail the subscription render that produced the content.
-func (r *Repo) UpdateCustomNodeCache(ctx context.Context, id int64, content string, fetchedAt int64) error {
+// UpdateCustomNodeCache stores the last successful upstream fetch and its
+// canonicalized Subscription-Userinfo header (empty when absent/invalid).
+// Failures here must not fail the subscription render that produced the content.
+func (r *Repo) UpdateCustomNodeCache(ctx context.Context, id int64, content, userinfo string, fetchedAt int64) error {
 	_, err := r.DB.ExecContext(ctx,
-		`UPDATE custom_nodes SET cached_content = ?, fetched_at = ? WHERE id = ?`,
-		content, fetchedAt, id)
+		`UPDATE custom_nodes SET cached_content = ?, cached_userinfo = ?, fetched_at = ? WHERE id = ?`,
+		content, userinfo, fetchedAt, id)
+	return mapErr(err)
+}
+
+type CustomNodeEntryOverride struct {
+	CustomNodeID   int64
+	EntryKey       string
+	NameOverride   string
+	ServerOverride string
+	UpdatedAt      time.Time
+}
+
+func (r *Repo) ListCustomNodeEntryOverrides(ctx context.Context, customNodeID int64) (map[string]CustomNodeEntryOverride, error) {
+	bySource, err := r.ListCustomNodeEntryOverridesByIDs(ctx, []int64{customNodeID})
+	if err != nil {
+		return nil, err
+	}
+	if overrides := bySource[customNodeID]; overrides != nil {
+		return overrides, nil
+	}
+	return map[string]CustomNodeEntryOverride{}, nil
+}
+
+func (r *Repo) ListCustomNodeEntryOverridesByIDs(ctx context.Context, customNodeIDs []int64) (map[int64]map[string]CustomNodeEntryOverride, error) {
+	unique := dedupeInt64(customNodeIDs)
+	if len(unique) == 0 {
+		return map[int64]map[string]CustomNodeEntryOverride{}, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(unique)), ",")
+	args := make([]any, len(unique))
+	for i, id := range unique {
+		args[i] = id
+	}
+	rows, err := r.DB.QueryContext(ctx,
+		`SELECT custom_node_id, entry_key, name_override, server_override, updated_at
+		 FROM custom_node_entry_overrides
+		 WHERE custom_node_id IN (`+placeholders+`)
+		 ORDER BY custom_node_id, entry_key`, args...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	out := map[int64]map[string]CustomNodeEntryOverride{}
+	for rows.Next() {
+		var ov CustomNodeEntryOverride
+		var updatedAt int64
+		if err := rows.Scan(&ov.CustomNodeID, &ov.EntryKey, &ov.NameOverride, &ov.ServerOverride, &updatedAt); err != nil {
+			return nil, mapErr(err)
+		}
+		ov.UpdatedAt = toTime(updatedAt)
+		if out[ov.CustomNodeID] == nil {
+			out[ov.CustomNodeID] = map[string]CustomNodeEntryOverride{}
+		}
+		out[ov.CustomNodeID][ov.EntryKey] = ov
+	}
+	return out, rows.Err()
+}
+
+// UpsertCustomNodeEntryOverride saves per-entry display name and/or server
+// overrides. When both overrides are empty the row is removed instead of
+// storing a no-op entry.
+func (r *Repo) UpsertCustomNodeEntryOverride(ctx context.Context, customNodeID int64, entryKey, nameOverride, serverOverride string) error {
+	if nameOverride == "" && serverOverride == "" {
+		return r.DeleteCustomNodeEntryOverride(ctx, customNodeID, entryKey)
+	}
+	_, err := r.DB.ExecContext(ctx,
+		`INSERT INTO custom_node_entry_overrides (custom_node_id, entry_key, name_override, server_override, updated_at)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT (custom_node_id, entry_key) DO UPDATE SET
+		     name_override = excluded.name_override,
+		     server_override = excluded.server_override,
+		     updated_at = excluded.updated_at`,
+		customNodeID, entryKey, nameOverride, serverOverride, nowUnix())
+	return mapErr(err)
+}
+
+func (r *Repo) DeleteCustomNodeEntryOverride(ctx context.Context, customNodeID int64, entryKey string) error {
+	_, err := r.DB.ExecContext(ctx,
+		`DELETE FROM custom_node_entry_overrides WHERE custom_node_id = ? AND entry_key = ?`,
+		customNodeID, entryKey)
 	return mapErr(err)
 }
 
@@ -307,7 +389,7 @@ func scanCustomNode(scan func(dest ...any) error) (CustomNode, error) {
 	var contentEnc []byte
 	var fetchedAt, createdAt, updatedAt int64
 	var insecureSkipVerify int
-	err := scan(&n.ID, &n.Name, &n.SourceType, &contentEnc, &n.CachedContent, &fetchedAt, &n.Status, &createdAt, &updatedAt, &n.UserAgent, &insecureSkipVerify)
+	err := scan(&n.ID, &n.Name, &n.SourceType, &contentEnc, &n.CachedContent, &n.CachedUserinfo, &fetchedAt, &n.Status, &createdAt, &updatedAt, &n.UserAgent, &insecureSkipVerify)
 	if err != nil {
 		return CustomNode{}, mapErr(err)
 	}

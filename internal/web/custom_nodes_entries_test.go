@@ -233,3 +233,146 @@ func TestCustomNodeRefreshUpstreamFailureKeepsCache(t *testing.T) {
 		t.Fatalf("stale entries lost: %s", body)
 	}
 }
+
+func TestCustomNodeSubscriptionTrafficUserinfo(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+
+	// Links source always returns traffic: null.
+	resp, body := e.do(t, "POST", "/api/custom-nodes", map[string]any{
+		"name": "links-no-traffic", "source_type": "links",
+		"content": "ss://aes-128-gcm:secret@1.2.3.4:8388#HK-1",
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create links: %d %s", resp.StatusCode, body)
+	}
+	if jsonMap(t, body)["traffic"] != nil {
+		t.Fatalf("links create must have null traffic: %s", body)
+	}
+	linksID := int64(jsonMap(t, body)["id"].(float64))
+	resp, body = e.do(t, "GET", "/api/custom-nodes/"+formatID(linksID)+"/nodes", nil, cookie)
+	if resp.StatusCode != http.StatusOK || jsonMap(t, body)["traffic"] != nil {
+		t.Fatalf("links nodes must have null traffic: %d %s", resp.StatusCode, body)
+	}
+
+	// Subscription upstream returning Subscription-Userinfo header.
+	var failUpstream atomic.Bool
+	var sendHeader atomic.Bool
+	sendHeader.Store(true)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failUpstream.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if sendHeader.Load() {
+			w.Header().Set("Subscription-Userinfo", "upload=1024; download=2048; total=1048576; expire=1798761600")
+		}
+		_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte("ss://aes-128-gcm:secret@up.example.com:443#up-node\n"))))
+	}))
+	defer upstream.Close()
+
+	resp, body = e.do(t, "POST", "/api/custom-nodes", map[string]any{
+		"name": "sub-traffic", "source_type": "subscription", "content": upstream.URL,
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create sub: %d %s", resp.StatusCode, body)
+	}
+	subID := int64(jsonMap(t, body)["id"].(float64))
+
+	// Refresh captures traffic header.
+	resp, body = e.do(t, "POST", "/api/custom-nodes/"+formatID(subID)+"/refresh", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("refresh: %d %s", resp.StatusCode, body)
+	}
+	traffic, ok := jsonMap(t, body)["traffic"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected traffic object on refresh: %s", body)
+	}
+	if traffic["upload_bytes"].(float64) != 1024 ||
+		traffic["download_bytes"].(float64) != 2048 ||
+		traffic["used_bytes"].(float64) != 3072 ||
+		traffic["total_bytes"].(float64) != 1048576 ||
+		traffic["expires_at"] != "2027-01-01T00:00:00Z" {
+		t.Fatalf("unexpected traffic payload: %v", traffic)
+	}
+
+	// List endpoint also returns traffic.
+	resp, body = e.do(t, "GET", "/api/custom-nodes", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list: %d %s", resp.StatusCode, body)
+	}
+	foundTraffic := false
+	for _, raw := range jsonMap(t, body)["items"].([]any) {
+		item := raw.(map[string]any)
+		if int64(item["id"].(float64)) == subID {
+			tmap, ok := item["traffic"].(map[string]any)
+			if !ok || tmap["used_bytes"].(float64) != 3072 {
+				t.Fatalf("list item missing traffic: %v", item)
+			}
+			foundTraffic = true
+		}
+	}
+	if !foundTraffic {
+		t.Fatalf("sub item not found in list: %s", body)
+	}
+
+	// Upstream failure keeps stale traffic untouched.
+	failUpstream.Store(true)
+	resp, _ = e.do(t, "POST", "/api/custom-nodes/"+formatID(subID)+"/refresh", nil, cookie)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on failed refresh, got %d", resp.StatusCode)
+	}
+	resp, body = e.do(t, "GET", "/api/custom-nodes/"+formatID(subID)+"/nodes", nil, cookie)
+	if resp.StatusCode != http.StatusOK || jsonMap(t, body)["traffic"] == nil {
+		t.Fatalf("stale traffic must survive failed refresh: %d %s", resp.StatusCode, body)
+	}
+
+	// Successful refresh without header clears traffic cleanly.
+	failUpstream.Store(false)
+	sendHeader.Store(false)
+	resp, body = e.do(t, "POST", "/api/custom-nodes/"+formatID(subID)+"/refresh", nil, cookie)
+	if resp.StatusCode != http.StatusOK || jsonMap(t, body)["traffic"] != nil {
+		t.Fatalf("refresh without header must clear traffic: %d %s", resp.StatusCode, body)
+	}
+
+	// Restore header, then verify cache invalidation via UA edit clears traffic.
+	sendHeader.Store(true)
+	resp, _ = e.do(t, "POST", "/api/custom-nodes/"+formatID(subID)+"/refresh", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("restore refresh: %d", resp.StatusCode)
+	}
+	resp, body = e.do(t, "PUT", "/api/custom-nodes/"+formatID(subID), map[string]any{
+		"user_agent": "Mihomo/1.19.0",
+	}, cookie)
+	if resp.StatusCode != http.StatusOK || jsonMap(t, body)["traffic"] != nil {
+		t.Fatalf("cache invalidation must clear traffic: %d %s", resp.StatusCode, body)
+	}
+
+	// Lazy fetch via public subscription download also persists traffic metadata.
+	resp, body = e.do(t, "POST", "/api/users", map[string]any{"username": "lazy-traffic-user"}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create user: %d %s", resp.StatusCode, body)
+	}
+	userCreated := jsonMap(t, body)
+	userID := int64(userCreated["id"].(float64))
+	subURL := userCreated["subscription_url"].(string)
+	subPath := subURL[strings.Index(subURL, "/s/"):]
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(userID)+"/custom-nodes", map[string]any{
+		"custom_node_ids": []int64{subID},
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("authorize user: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "GET", subPath+"?flag=general", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("public subscription lazy fetch: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "GET", "/api/custom-nodes/"+formatID(subID)+"/nodes", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("nodes after lazy fetch: %d %s", resp.StatusCode, body)
+	}
+	lazyTraffic, ok := jsonMap(t, body)["traffic"].(map[string]any)
+	if !ok || lazyTraffic["used_bytes"].(float64) != 3072 {
+		t.Fatalf("lazy fetch did not persist traffic: %s", body)
+	}
+}

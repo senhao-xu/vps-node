@@ -223,13 +223,17 @@ func (h *Handler) chainExits(ctx context.Context, server repo.Server, active []r
 	}
 
 	// Resolve each referenced source once: source id -> entry key -> proxy.
+	overridesBySource, err := h.repo.ListCustomNodeEntryOverridesByIDs(ctx, customSourceIDs)
+	if err != nil {
+		return nil, err
+	}
 	customProxies := map[int64]map[string]map[string]any{}
 	for _, sourceID := range customSourceIDs {
 		cn, err := h.repo.GetCustomNode(ctx, sourceID)
 		if err != nil || cn.Status != repo.CustomNodeStatusActive {
 			continue
 		}
-		resolved, err := h.resolveCustomNodeEntries(cn)
+		resolved, err := h.resolveCustomNodeEntries(cn, overridesBySource[sourceID])
 		if err != nil {
 			h.logger.Error("resolve custom chain source failed", "custom_node_id", sourceID)
 			continue

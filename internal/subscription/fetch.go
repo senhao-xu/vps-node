@@ -51,6 +51,13 @@ var (
 	insecureFetchClient = newFetchClient(true)
 )
 
+// FetchResult bundles an upstream subscription body with any valid traffic
+// metadata reported by the Subscription-Userinfo response header.
+type FetchResult struct {
+	Content  string
+	Userinfo *Userinfo
+}
+
 // FetchSubscription downloads an upstream subscription document with the given
 // User-Agent; an empty userAgent falls back to DefaultUserAgent. When
 // insecureSkipVerify is true the upstream's TLS certificate is not verified
@@ -58,19 +65,29 @@ var (
 // hard timeout and a response size cap; administrators may legitimately point
 // at in-network URLs, so no IP range filtering is applied.
 func FetchSubscription(ctx context.Context, rawURL, userAgent string, insecureSkipVerify bool) (string, error) {
+	result, err := FetchSubscriptionWithMeta(ctx, rawURL, userAgent, insecureSkipVerify)
+	if err != nil {
+		return "", err
+	}
+	return result.Content, nil
+}
+
+// FetchSubscriptionWithMeta performs the same upstream fetch as
+// FetchSubscription and additionally parses the Subscription-Userinfo header.
+func FetchSubscriptionWithMeta(ctx context.Context, rawURL, userAgent string, insecureSkipVerify bool) (FetchResult, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return "", fmt.Errorf("invalid subscription URL: %w", err)
+		return FetchResult{}, fmt.Errorf("invalid subscription URL: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("subscription URL must be http or https")
+		return FetchResult{}, fmt.Errorf("subscription URL must be http or https")
 	}
 	if u.Hostname() == "" {
-		return "", fmt.Errorf("subscription URL has no host")
+		return FetchResult{}, fmt.Errorf("subscription URL has no host")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return "", fmt.Errorf("build subscription request: %w", err)
+		return FetchResult{}, fmt.Errorf("build subscription request: %w", err)
 	}
 	if userAgent == "" {
 		userAgent = DefaultUserAgent
@@ -82,20 +99,24 @@ func FetchSubscription(ctx context.Context, rawURL, userAgent string, insecureSk
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetch subscription: %w", sanitizeFetchError(err))
+		return FetchResult{}, fmt.Errorf("fetch subscription: %w", sanitizeFetchError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("fetch subscription: upstream returned %s", resp.Status)
+		return FetchResult{}, fmt.Errorf("fetch subscription: upstream returned %s", resp.Status)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxFetchBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("read subscription: %w", err)
+		return FetchResult{}, fmt.Errorf("read subscription: %w", err)
 	}
 	if len(body) > MaxFetchBytes {
-		return "", fmt.Errorf("fetch subscription: response exceeds %d bytes", MaxFetchBytes)
+		return FetchResult{}, fmt.Errorf("fetch subscription: response exceeds %d bytes", MaxFetchBytes)
 	}
-	return string(body), nil
+	userinfo, _ := ParseUserinfo(resp.Header.Get("Subscription-Userinfo"))
+	return FetchResult{
+		Content:  string(body),
+		Userinfo: userinfo,
+	}, nil
 }
 
 // NormalizeFetchedContent classifies an upstream subscription payload into
