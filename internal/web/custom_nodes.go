@@ -48,17 +48,19 @@ func toCustomNodeTrafficDTO(sourceType, cachedUserinfo string) *customNodeTraffi
 }
 
 type customNodeDTO struct {
-	ID                 int64                 `json:"id"`
-	Name               string                `json:"name"`
-	SourceType         string                `json:"source_type"`
-	UserAgent          string                `json:"user_agent"`
-	InsecureSkipVerify bool                  `json:"insecure_skip_verify"`
-	Status             string                `json:"status"`
-	HasCache           bool                  `json:"has_cache"`
-	FetchedAt          *string               `json:"fetched_at"`
-	Traffic            *customNodeTrafficDTO `json:"traffic"`
-	CreatedAt          string                `json:"created_at"`
-	UpdatedAt          string                `json:"updated_at"`
+	ID                         int64                 `json:"id"`
+	Name                       string                `json:"name"`
+	SourceType                 string                `json:"source_type"`
+	UserAgent                  string                `json:"user_agent"`
+	InsecureSkipVerify         bool                  `json:"insecure_skip_verify"`
+	AutoRefreshEnabled         bool                  `json:"auto_refresh_enabled"`
+	AutoRefreshIntervalMinutes int                   `json:"auto_refresh_interval_minutes"`
+	Status                     string                `json:"status"`
+	HasCache                   bool                  `json:"has_cache"`
+	FetchedAt                  *string               `json:"fetched_at"`
+	Traffic                    *customNodeTrafficDTO `json:"traffic"`
+	CreatedAt                  string                `json:"created_at"`
+	UpdatedAt                  string                `json:"updated_at"`
 }
 
 // customNodeResultDTO is the create/update response: the DTO plus non-fatal
@@ -79,17 +81,19 @@ func toCustomNodeDTO(n repo.CustomNode) customNodeDTO {
 		traffic = toCustomNodeTrafficDTO(n.SourceType, n.CachedUserinfo)
 	}
 	return customNodeDTO{
-		ID:                 n.ID,
-		Name:               n.Name,
-		SourceType:         n.SourceType,
-		UserAgent:          n.UserAgent,
-		InsecureSkipVerify: n.InsecureSkipVerify,
-		Status:             n.Status,
-		HasCache:           n.CachedContent != "",
-		FetchedAt:          fetchedAt,
-		Traffic:            traffic,
-		CreatedAt:          rfc3339(n.CreatedAt),
-		UpdatedAt:          rfc3339(n.UpdatedAt),
+		ID:                         n.ID,
+		Name:                       n.Name,
+		SourceType:                 n.SourceType,
+		UserAgent:                  n.UserAgent,
+		InsecureSkipVerify:         n.InsecureSkipVerify,
+		AutoRefreshEnabled:         n.AutoRefreshEnabled,
+		AutoRefreshIntervalMinutes: n.AutoRefreshIntervalMinutes,
+		Status:                     n.Status,
+		HasCache:                   n.CachedContent != "",
+		FetchedAt:                  fetchedAt,
+		Traffic:                    traffic,
+		CreatedAt:                  rfc3339(n.CreatedAt),
+		UpdatedAt:                  rfc3339(n.UpdatedAt),
 	}
 }
 
@@ -595,19 +599,30 @@ func (h *Handler) handleCustomNodeList(w http.ResponseWriter, r *http.Request) {
 }
 
 type customNodeRequest struct {
-	Name               string  `json:"name"`
-	Content            *string `json:"content"`
-	Status             string  `json:"status"`
-	UserAgent          *string `json:"user_agent"`
-	InsecureSkipVerify *bool   `json:"insecure_skip_verify"`
+	Name                       string  `json:"name"`
+	Content                    *string `json:"content"`
+	Status                     string  `json:"status"`
+	UserAgent                  *string `json:"user_agent"`
+	InsecureSkipVerify         *bool   `json:"insecure_skip_verify"`
+	AutoRefreshEnabled         *bool   `json:"auto_refresh_enabled"`
+	AutoRefreshIntervalMinutes *int    `json:"auto_refresh_interval_minutes"`
 }
 
 type createCustomNodeRequest struct {
-	Name               string `json:"name"`
-	SourceType         string `json:"source_type"`
-	Content            string `json:"content"`
-	UserAgent          string `json:"user_agent"`
-	InsecureSkipVerify bool   `json:"insecure_skip_verify"`
+	Name                       string `json:"name"`
+	SourceType                 string `json:"source_type"`
+	Content                    string `json:"content"`
+	UserAgent                  string `json:"user_agent"`
+	InsecureSkipVerify         bool   `json:"insecure_skip_verify"`
+	AutoRefreshEnabled         bool   `json:"auto_refresh_enabled"`
+	AutoRefreshIntervalMinutes *int   `json:"auto_refresh_interval_minutes"`
+}
+
+func validateAutoRefreshInterval(minutes int) error {
+	if minutes < repo.MinCustomNodeAutoRefreshMinutes || minutes > repo.MaxCustomNodeAutoRefreshMinutes {
+		return errValidation(fmt.Sprintf("auto_refresh_interval_minutes must be between %d and %d", repo.MinCustomNodeAutoRefreshMinutes, repo.MaxCustomNodeAutoRefreshMinutes))
+	}
+	return nil
 }
 
 func validateCustomNodeName(name string) error {
@@ -691,6 +706,8 @@ func (h *Handler) handleCustomNodeCreate(w http.ResponseWriter, r *http.Request)
 	}
 	userAgent := ""
 	insecureSkipVerify := false
+	autoRefreshEnabled := false
+	autoRefreshInterval := repo.DefaultCustomNodeAutoRefreshMinutes
 	if req.SourceType == repo.CustomNodeSourceSubscription {
 		userAgent = strings.TrimSpace(req.UserAgent)
 		if err := validateUserAgent(userAgent); err != nil {
@@ -698,13 +715,23 @@ func (h *Handler) handleCustomNodeCreate(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		insecureSkipVerify = req.InsecureSkipVerify
+		autoRefreshEnabled = req.AutoRefreshEnabled
+		if req.AutoRefreshIntervalMinutes != nil {
+			if err := validateAutoRefreshInterval(*req.AutoRefreshIntervalMinutes); err != nil {
+				writeErr(w, err)
+				return
+			}
+			autoRefreshInterval = *req.AutoRefreshIntervalMinutes
+		}
 	}
 	id, err := h.repo.CreateCustomNode(r.Context(), repo.NewCustomNode{
-		Name:               req.Name,
-		SourceType:         req.SourceType,
-		UserAgent:          userAgent,
-		InsecureSkipVerify: insecureSkipVerify,
-		ContentEnc:         enc,
+		Name:                       req.Name,
+		SourceType:                 req.SourceType,
+		UserAgent:                  userAgent,
+		InsecureSkipVerify:         insecureSkipVerify,
+		AutoRefreshEnabled:         autoRefreshEnabled,
+		AutoRefreshIntervalMinutes: autoRefreshInterval,
+		ContentEnc:                 enc,
 	})
 	if err != nil {
 		if err == repo.ErrConflict {
@@ -785,15 +812,38 @@ func (h *Handler) handleCustomNodeUpdate(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	insecureSkipVerify := existing.InsecureSkipVerify
+	autoRefreshEnabled := existing.AutoRefreshEnabled
+	autoRefreshInterval := existing.AutoRefreshIntervalMinutes
 	if existing.SourceType == repo.CustomNodeSourceSubscription {
 		if req.InsecureSkipVerify != nil {
 			insecureSkipVerify = *req.InsecureSkipVerify
 		}
+		if req.AutoRefreshEnabled != nil {
+			autoRefreshEnabled = *req.AutoRefreshEnabled
+		}
+		if req.AutoRefreshIntervalMinutes != nil {
+			if err := validateAutoRefreshInterval(*req.AutoRefreshIntervalMinutes); err != nil {
+				writeErr(w, err)
+				return
+			}
+			autoRefreshInterval = *req.AutoRefreshIntervalMinutes
+		}
 	} else {
 		insecureSkipVerify = false
+		autoRefreshEnabled = false
+		autoRefreshInterval = repo.DefaultCustomNodeAutoRefreshMinutes
 	}
 	invalidateCache := contentEnc != nil || userAgent != existing.UserAgent || insecureSkipVerify != existing.InsecureSkipVerify
-	if err := h.repo.UpdateCustomNode(r.Context(), id, name, contentEnc, status, userAgent, insecureSkipVerify, invalidateCache); err != nil {
+	if err := h.repo.UpdateCustomNode(r.Context(), id, repo.UpdateCustomNodeParams{
+		Name:                       name,
+		ContentEnc:                 contentEnc,
+		Status:                     status,
+		UserAgent:                  userAgent,
+		InsecureSkipVerify:         insecureSkipVerify,
+		AutoRefreshEnabled:         autoRefreshEnabled,
+		AutoRefreshIntervalMinutes: autoRefreshInterval,
+		InvalidateCache:            invalidateCache,
+	}); err != nil {
 		if err == repo.ErrConflict {
 			writeErr(w, errConflict("a custom node with this name already exists"))
 			return

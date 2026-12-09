@@ -113,6 +113,9 @@ func run() error {
 		WithCaps(cfg.Retention.MaxTrafficRecords)
 	go sweeper.Run(ctx)
 
+	refresher := janitor.NewCustomNodeRefresher(store, cfg.AppKey(), time.Minute, logger)
+	go refresher.Run(ctx)
+
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.ListenAndServe()

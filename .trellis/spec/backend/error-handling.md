@@ -343,3 +343,62 @@ source.Links = filterAllowedLinks(h.appKey, source.Links, allowed)
 source.Proxies = filterAllowedProxies(h.appKey, source.Proxies, allowed)
 source.Links, source.Proxies = subscription.ApplyEntryOverrides(h.appKey, source.Links, source.Proxies, overrides)
 ```
+
+---
+
+## Scenario: Custom node subscription background auto-refresh
+
+### 1. Scope / Trigger
+- Trigger: any change to `custom_nodes.auto_refresh_enabled` / `custom_nodes.auto_refresh_interval_minutes` (migration `0021_custom_nodes_auto_refresh.sql`), `janitor.CustomNodeRefresher`, `repo.UpdateCustomNodeParams` / `ListAutoRefreshCustomNodes`, or `fetchCustomNodeContent` TTL resolution.
+
+### 2. Signatures
+- DB:
+  - `custom_nodes.auto_refresh_enabled INTEGER NOT NULL DEFAULT 0`
+  - `custom_nodes.auto_refresh_interval_minutes INTEGER NOT NULL DEFAULT 360`
+- Repo (`internal/repo/custom_nodes.go`):
+  - Bounds: `MinCustomNodeAutoRefreshMinutes = 5`, `MaxCustomNodeAutoRefreshMinutes = 43200`, `DefaultCustomNodeAutoRefreshMinutes = 360`.
+  - `UpdateCustomNode(ctx, id int64, p UpdateCustomNodeParams) error`
+  - `ListAutoRefreshCustomNodes(ctx) ([]CustomNode, error)` (`source_type='subscription' AND status='active' AND auto_refresh_enabled=1`).
+- Worker (`internal/janitor/custom_refresh.go`, started from `cmd/panel/main.go`):
+  - `NewCustomNodeRefresher(store, appKey, tickInterval, logger)` + `Run(ctx)` + `RefreshDue(ctx)`.
+
+### 3. Contracts
+- `POST /api/custom-nodes` & `PUT /api/custom-nodes/{id}` accept optional `auto_refresh_enabled` (bool) and `auto_refresh_interval_minutes` (int `5`–`43200`); `links` sources ignore both and store `false` / `360`.
+- Changing `auto_refresh_enabled` or `auto_refresh_interval_minutes` **never** invalidates `cached_content` / `cached_userinfo` / `fetched_at`.
+- Render-path TTL alignment (`fetchCustomNodeContent`): when `auto_refresh_enabled=true`, cache freshness uses `auto_refresh_interval_minutes` instead of the default 5-minute `subscription.CacheTTL`; when `false`, preserves the 5-minute lazy fetch.
+- Background worker refreshes due active subscription sources, writes `cached_content` + `cached_userinfo` + `fetched_at`, and bumps chained servers' revisions **only when `fetched.Content != cn.CachedContent`**.
+- Failed background fetches preserve stale cache/`fetched_at` and record an in-memory backoff keyed by `(id, updated_at)` for the configured interval; editing the node advances `updated_at` and clears the backoff immediately.
+
+### 4. Validation & Error Matrix
+| Condition | Result |
+|---|---|
+| `auto_refresh_interval_minutes < 5` or `> 43200` on `subscription` create/update | `422 validation` |
+| `auto_refresh_enabled` / `auto_refresh_interval_minutes` on `links` source | ignored (`false` / `360`) |
+| Upstream failure during background tick | logged (redacted), stale cache untouched, backed off for interval |
+
+### 5. Good/Base/Bad Cases
+- Good: subscription with `auto_refresh_enabled=true, interval=60` refreshes in background every 60m, serves cache for subscriber pulls within 60m, and only bumps chained server revision when content actually changes.
+- Base: legacy/default subscription with `auto_refresh_enabled=false` keeps the exact 5-minute render-path lazy fetch.
+- Bad: invalidating cache when toggling auto-refresh, bumping chained server revisions on every unchanged tick, or retrying a broken upstream every minute without backoff.
+
+### 6. Tests Required
+- `internal/db/migration_custom_node_auto_refresh_test.go`: pre-0021 upgrade defaults to `(0, 360)` and idempotent re-run.
+- `internal/repo/custom_nodes_test.go` (`TestCustomNodeAutoRefreshRepo`): defaults, `ListAutoRefreshCustomNodes` filter, cache preservation on update.
+- `internal/janitor/custom_refresh_test.go`: due/not-due/disabled/off filtering, content-diff revision bump vs unchanged no-bump, failure stale-cache retention + backoff + edit reset.
+- `internal/web/custom_node_auto_refresh_test.go`: CRUD DTOs, `422` bounds, `links` ignore, cache preservation, and render-path TTL alignment (60m enabled vs 5m disabled).
+
+### 7. Wrong vs Correct
+#### Wrong
+```go
+// Unconditionally bumping server revisions on every background refresh tick:
+_ = r.repo.UpdateCustomNodeCache(ctx, cn.ID, fetched.Content, userinfo, now.Unix())
+bumpAllChainingServers(ctx, cn.ID) // reloads sing-box even when upstream YAML did not change
+```
+#### Correct
+```go
+changed := fetched.Content != cn.CachedContent
+_ = r.repo.UpdateCustomNodeCache(ctx, cn.ID, fetched.Content, userinfo, now.Unix())
+if changed {
+    bumpAllChainingServers(ctx, cn.ID)
+}
+```

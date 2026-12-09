@@ -49,7 +49,9 @@ func TestCustomNodeCRUD(t *testing.T) {
 	}
 
 	// Content change invalidates the cache.
-	if err := r.UpdateCustomNode(ctx, id, "ext-1-renamed", []byte("new-cipher"), repo.CustomNodeStatusDisabled, "", false, false); err != nil {
+	if err := r.UpdateCustomNode(ctx, id, repo.UpdateCustomNodeParams{
+		Name: "ext-1-renamed", ContentEnc: []byte("new-cipher"), Status: repo.CustomNodeStatusDisabled,
+	}); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 	n, _ = r.GetCustomNode(ctx, id)
@@ -64,7 +66,9 @@ func TestCustomNodeCRUD(t *testing.T) {
 	if err := r.UpdateCustomNodeCache(ctx, id, "cached-again", "upload=3; download=4; total=20", 456); err != nil {
 		t.Fatalf("cache write: %v", err)
 	}
-	if err := r.UpdateCustomNode(ctx, id, "ext-1-final", nil, repo.CustomNodeStatusActive, "", false, false); err != nil {
+	if err := r.UpdateCustomNode(ctx, id, repo.UpdateCustomNodeParams{
+		Name: "ext-1-final", Status: repo.CustomNodeStatusActive,
+	}); err != nil {
 		t.Fatalf("update without content: %v", err)
 	}
 	n, _ = r.GetCustomNode(ctx, id)
@@ -72,7 +76,9 @@ func TestCustomNodeCRUD(t *testing.T) {
 		t.Fatalf("update without content clobbered fields: %+v", n)
 	}
 
-	if err := r.UpdateCustomNode(ctx, 9999, "x", nil, repo.CustomNodeStatusActive, "", false, false); !errors.Is(err, repo.ErrNotFound) {
+	if err := r.UpdateCustomNode(ctx, 9999, repo.UpdateCustomNodeParams{
+		Name: "x", Status: repo.CustomNodeStatusActive,
+	}); !errors.Is(err, repo.ErrNotFound) {
 		t.Fatalf("update missing: %v", err)
 	}
 	if err := r.DeleteCustomNode(ctx, id); err != nil {
@@ -118,7 +124,9 @@ func TestCustomNodeUserAgent(t *testing.T) {
 	if err := r.UpdateCustomNodeCache(ctx, id, "cached", "upload=1; download=1; total=10", 123); err != nil {
 		t.Fatalf("cache write: %v", err)
 	}
-	if err := r.UpdateCustomNode(ctx, id, "ua-node", nil, repo.CustomNodeStatusActive, "sing-box/1.10.0", false, true); err != nil {
+	if err := r.UpdateCustomNode(ctx, id, repo.UpdateCustomNodeParams{
+		Name: "ua-node", Status: repo.CustomNodeStatusActive, UserAgent: "sing-box/1.10.0", InvalidateCache: true,
+	}); err != nil {
 		t.Fatalf("update ua: %v", err)
 	}
 	n, _ = r.GetCustomNode(ctx, id)
@@ -133,7 +141,9 @@ func TestCustomNodeUserAgent(t *testing.T) {
 	if err := r.UpdateCustomNodeCache(ctx, id, "cached-again", "upload=2; download=2; total=10", 456); err != nil {
 		t.Fatalf("cache write: %v", err)
 	}
-	if err := r.UpdateCustomNode(ctx, id, "ua-node", nil, repo.CustomNodeStatusActive, "sing-box/1.10.0", false, false); err != nil {
+	if err := r.UpdateCustomNode(ctx, id, repo.UpdateCustomNodeParams{
+		Name: "ua-node", Status: repo.CustomNodeStatusActive, UserAgent: "sing-box/1.10.0",
+	}); err != nil {
 		t.Fatalf("update without invalidation: %v", err)
 	}
 	n, _ = r.GetCustomNode(ctx, id)
@@ -142,7 +152,9 @@ func TestCustomNodeUserAgent(t *testing.T) {
 	}
 
 	// Clearing to the empty string restores the default-UA behavior.
-	if err := r.UpdateCustomNode(ctx, id, "ua-node", nil, repo.CustomNodeStatusActive, "", false, false); err != nil {
+	if err := r.UpdateCustomNode(ctx, id, repo.UpdateCustomNodeParams{
+		Name: "ua-node", Status: repo.CustomNodeStatusActive,
+	}); err != nil {
 		t.Fatalf("clear ua: %v", err)
 	}
 	n, _ = r.GetCustomNode(ctx, id)
@@ -166,7 +178,9 @@ func TestCustomNodeInsecureSkipVerify(t *testing.T) {
 	if err != nil || !n.InsecureSkipVerify {
 		t.Fatalf("get insecure flag: %+v %v", n, err)
 	}
-	if err := r.UpdateCustomNode(ctx, id, "insecure-node", nil, repo.CustomNodeStatusActive, "", false, false); err != nil {
+	if err := r.UpdateCustomNode(ctx, id, repo.UpdateCustomNodeParams{
+		Name: "insecure-node", Status: repo.CustomNodeStatusActive,
+	}); err != nil {
 		t.Fatalf("update insecure flag: %v", err)
 	}
 	n, _ = r.GetCustomNode(ctx, id)
@@ -198,14 +212,18 @@ func TestUserCustomNodeAuthorization(t *testing.T) {
 	}
 
 	// Disabled custom nodes are filtered out of subscription listings.
-	if err := r.UpdateCustomNode(ctx, cn2, "cn-b", nil, repo.CustomNodeStatusDisabled, "", false, false); err != nil {
+	if err := r.UpdateCustomNode(ctx, cn2, repo.UpdateCustomNodeParams{
+		Name: "cn-b", Status: repo.CustomNodeStatusDisabled,
+	}); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 	nodes, err := r.ListActiveCustomNodesByUser(ctx, userID)
 	if err != nil || len(nodes) != 1 || nodes[0].ID != cn1 {
 		t.Fatalf("active filter: %v %v", nodes, err)
 	}
-	if err := r.UpdateCustomNode(ctx, cn2, "cn-b", nil, repo.CustomNodeStatusActive, "", false, false); err != nil {
+	if err := r.UpdateCustomNode(ctx, cn2, repo.UpdateCustomNodeParams{
+		Name: "cn-b", Status: repo.CustomNodeStatusActive,
+	}); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
 
@@ -423,5 +441,66 @@ func TestCustomNodeEntryOverrides(t *testing.T) {
 	got2, err := r.ListCustomNodeEntryOverrides(ctx, cn2)
 	if err != nil || len(got2) != 0 {
 		t.Fatalf("cascade delete failed: %+v %v", got2, err)
+	}
+}
+
+func TestCustomNodeAutoRefreshRepo(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	// Enabled active subscription.
+	subEnabled, err := r.CreateCustomNode(ctx, repo.NewCustomNode{
+		Name: "sub-auto", SourceType: repo.CustomNodeSourceSubscription,
+		ContentEnc: []byte("c1"), AutoRefreshEnabled: true, AutoRefreshIntervalMinutes: 90,
+	})
+	if err != nil {
+		t.Fatalf("create sub-auto: %v", err)
+	}
+	// Disabled auto-refresh subscription (defaults interval to 360).
+	subOff, err := r.CreateCustomNode(ctx, repo.NewCustomNode{
+		Name: "sub-off", SourceType: repo.CustomNodeSourceSubscription, ContentEnc: []byte("c2"),
+	})
+	if err != nil {
+		t.Fatalf("create sub-off: %v", err)
+	}
+	// Disabled status subscription with auto-refresh enabled.
+	if _, err := r.CreateCustomNode(ctx, repo.NewCustomNode{
+		Name: "sub-disabled", SourceType: repo.CustomNodeSourceSubscription,
+		ContentEnc: []byte("c3"), Status: repo.CustomNodeStatusDisabled,
+		AutoRefreshEnabled: true, AutoRefreshIntervalMinutes: 30,
+	}); err != nil {
+		t.Fatalf("create sub-disabled: %v", err)
+	}
+	// Links source (never returned by ListAutoRefreshCustomNodes).
+	if _, err := r.CreateCustomNode(ctx, repo.NewCustomNode{
+		Name: "links-node", SourceType: repo.CustomNodeSourceLinks,
+		ContentEnc: []byte("c4"), AutoRefreshEnabled: true, AutoRefreshIntervalMinutes: 30,
+	}); err != nil {
+		t.Fatalf("create links: %v", err)
+	}
+
+	gotOff, err := r.GetCustomNode(ctx, subOff)
+	if err != nil || gotOff.AutoRefreshEnabled || gotOff.AutoRefreshIntervalMinutes != repo.DefaultCustomNodeAutoRefreshMinutes {
+		t.Fatalf("default auto refresh fields: %+v %v", gotOff, err)
+	}
+
+	due, err := r.ListAutoRefreshCustomNodes(ctx)
+	if err != nil || len(due) != 1 || due[0].ID != subEnabled || due[0].AutoRefreshIntervalMinutes != 90 {
+		t.Fatalf("ListAutoRefreshCustomNodes: %+v %v", due, err)
+	}
+
+	// Updating auto-refresh config preserves cache.
+	if err := r.UpdateCustomNodeCache(ctx, subEnabled, "body", "upload=1; download=1; total=10", 500); err != nil {
+		t.Fatalf("cache write: %v", err)
+	}
+	if err := r.UpdateCustomNode(ctx, subEnabled, repo.UpdateCustomNodeParams{
+		Name: "sub-auto", Status: repo.CustomNodeStatusActive,
+		AutoRefreshEnabled: true, AutoRefreshIntervalMinutes: 120,
+	}); err != nil {
+		t.Fatalf("update interval: %v", err)
+	}
+	gotOn, _ := r.GetCustomNode(ctx, subEnabled)
+	if !gotOn.AutoRefreshEnabled || gotOn.AutoRefreshIntervalMinutes != 120 || gotOn.CachedContent != "body" || gotOn.CachedUserinfo != "upload=1; download=1; total=10" {
+		t.Fatalf("auto refresh update should preserve cache: %+v", gotOn)
 	}
 }

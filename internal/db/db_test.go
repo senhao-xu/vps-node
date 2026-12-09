@@ -33,8 +33,8 @@ func TestMigrateIdempotent(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 20 {
-		t.Fatalf("expected 20 applied migrations, got %d", count)
+	if count != 21 {
+		t.Fatalf("expected 21 applied migrations, got %d", count)
 	}
 
 	for _, table := range []string{

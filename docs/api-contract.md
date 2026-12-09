@@ -458,16 +458,16 @@ untouched; only the entry node's server revision reacts to node changes, while s
 Response `200`:
 
 ```json
-{ "items": [ { "id": 1, "name": "airport-A", "source_type": "links", "user_agent": "", "insecure_skip_verify": false, "status": "active", "has_cache": false, "fetched_at": null, "traffic": null, "created_at": "...", "updated_at": "..." } ] }
+{ "items": [ { "id": 1, "name": "airport-A", "source_type": "links", "user_agent": "", "insecure_skip_verify": false, "auto_refresh_enabled": false, "auto_refresh_interval_minutes": 360, "status": "active", "has_cache": false, "fetched_at": null, "traffic": null, "created_at": "...", "updated_at": "..." } ] }
 ```
 
 `content` is never echoed by the list; use `GET /api/custom-nodes/:id/content` to prefill the edit form. `has_cache` / `fetched_at` describe the cached upstream payload for
-`subscription`-type entries (refreshed with a 5-minute TTL at render time; a failed fetch falls
+`subscription`-type entries (refreshed with a 5-minute TTL at render time when `auto_refresh_enabled=false`, or aligned to `auto_refresh_interval_minutes` and proactively refreshed by the background worker when `auto_refresh_enabled=true`; a failed fetch falls
 back to the last cache, otherwise the entry is skipped). `traffic` carries the upstream
 `Subscription-Userinfo` summary (`{ "upload_bytes", "download_bytes", "used_bytes", "total_bytes", "expires_at" }`) captured alongside the cached payload for `subscription` sources, or `null` when absent/unparseable or for `links` sources (`total_bytes=0` means unlimited; `expires_at=null` means no expiry). `user_agent` is the upstream request
 header for `subscription` entries; an empty value means the built-in default
 (`clash-verge/v2.0.0`). `insecure_skip_verify` disables TLS certificate verification for the
-upstream fetch (self-signed upstreams). Both are always empty/`false` for `links` entries.
+upstream fetch (self-signed upstreams). `auto_refresh_enabled` (default `false`) and `auto_refresh_interval_minutes` (range `5`–`43200`, default `360`) configure background auto-refresh for active `subscription` entries. For `links` entries, `user_agent` is always `""`, `insecure_skip_verify` and `auto_refresh_enabled` are `false`, and `auto_refresh_interval_minutes` is `360`.
 
 ### POST /api/custom-nodes
 
@@ -475,11 +475,11 @@ upstream fetch (self-signed upstreams). Both are always empty/`false` for `links
 { "name": "airport-A", "source_type": "links", "content": "ss://...\nvless://..." }
 ```
 
-`source_type` is `links` (one share URI per line; supported schemes `ss`/`vless`/`hysteria2`/`anytls`/`http`/`https`/`trojan`/`vmess`) or `subscription` (an `http(s)` URL, fetched server-side with a 5s timeout, 1 MiB cap and at most 3 redirects). `subscription` entries may set `user_agent` (empty/omitted = default `clash-verge/v2.0.0`) and `insecure_skip_verify` (boolean, default `false`; disables TLS verification for self-signed upstreams); `links` entries ignore both. Response `201`: the custom node DTO plus an optional `warnings` array listing lines that could not be converted to a Clash proxy (unparseable lines are still stored and pass through `flag=general` unchanged). Duplicate `name` → `409 conflict`; empty/invalid content → `422 validation`; `user_agent` longer than 255 characters or containing control characters → `422 validation`.
+`source_type` is `links` (one share URI per line; supported schemes `ss`/`vless`/`hysteria2`/`anytls`/`http`/`https`/`trojan`/`vmess`) or `subscription` (an `http(s)` URL, fetched server-side with a 5s timeout, 1 MiB cap and at most 3 redirects). `subscription` entries may set `user_agent` (empty/omitted = default `clash-verge/v2.0.0`), `insecure_skip_verify` (boolean, default `false`; disables TLS verification for self-signed upstreams), `auto_refresh_enabled` (boolean, default `false`), and `auto_refresh_interval_minutes` (integer `5`–`43200`, omitted = default `360`); `links` entries ignore all four. Response `201`: the custom node DTO plus an optional `warnings` array listing lines that could not be converted to a Clash proxy (unparseable lines are still stored and pass through `flag=general` unchanged). Duplicate `name` → `409 conflict`; empty/invalid content, invalid `user_agent`, or out-of-range `auto_refresh_interval_minutes` → `422 validation`.
 
 ### PUT /api/custom-nodes/:id
 
-Partial update of `name`, `content` (omit to keep; `source_type` is immutable), `status` and — for `subscription` sources — `user_agent` (empty string restores the default; omitting keeps the stored value) and `insecure_skip_verify` (omit to keep). Changing the content, the `user_agent` or `insecure_skip_verify` invalidates the fetch cache (including cached `traffic`). Response `200`: the DTO plus optional `warnings`. Duplicate `name` → `409 conflict`. The update bumps the revision of every server whose nodes reference this source as their external chain exit, so their agent configs re-render.
+Partial update of `name`, `content` (omit to keep; `source_type` is immutable), `status` and — for `subscription` sources — `user_agent` (empty string restores the default; omitting keeps the stored value), `insecure_skip_verify` (omit to keep), `auto_refresh_enabled` (omit to keep), and `auto_refresh_interval_minutes` (integer `5`–`43200`; omit to keep). Changing the content, the `user_agent` or `insecure_skip_verify` invalidates the fetch cache (including cached `traffic`); changing `auto_refresh_enabled` or `auto_refresh_interval_minutes` preserves the existing cache. Response `200`: the DTO plus optional `warnings`. Duplicate `name` → `409 conflict`; out-of-range `auto_refresh_interval_minutes` → `422 validation`. The update bumps the revision of every server whose nodes reference this source as their external chain exit, so their agent configs re-render.
 
 ### DELETE /api/custom-nodes/:id
 

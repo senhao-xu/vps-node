@@ -352,10 +352,16 @@ func filterAllowedProxies(appKey []byte, proxies []map[string]any, allowed map[s
 }
 
 // fetchCustomNodeContent returns fresh upstream content when the cache is
-// stale, falling back to the cached content when the fetch fails. An empty
-// result means the source must be skipped for this render.
+// stale, falling back to the cached content when the fetch fails. When
+// auto-refresh is enabled, the cache freshness window aligns with the
+// configured auto-refresh interval; otherwise it keeps the default 5-minute
+// CacheTTL. An empty result means the source must be skipped for this render.
 func (h *Handler) fetchCustomNodeContent(ctx context.Context, cn repo.CustomNode, upstreamURL string) string {
-	if cn.CachedContent != "" && time.Since(cn.FetchedAt) < subscription.CacheTTL {
+	ttl := subscription.CacheTTL
+	if cn.AutoRefreshEnabled && cn.AutoRefreshIntervalMinutes >= repo.MinCustomNodeAutoRefreshMinutes {
+		ttl = time.Duration(cn.AutoRefreshIntervalMinutes) * time.Minute
+	}
+	if cn.CachedContent != "" && time.Since(cn.FetchedAt) < ttl {
 		return cn.CachedContent
 	}
 	fetched, err := subscription.FetchSubscriptionWithMeta(ctx, upstreamURL, cn.UserAgent, cn.InsecureSkipVerify)

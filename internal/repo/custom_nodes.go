@@ -18,33 +18,52 @@ const (
 
 	CustomNodeStatusActive   = "active"
 	CustomNodeStatusDisabled = "disabled"
+
+	MinCustomNodeAutoRefreshMinutes     = 5
+	MaxCustomNodeAutoRefreshMinutes     = 43200
+	DefaultCustomNodeAutoRefreshMinutes = 360
 )
 
 type CustomNode struct {
-	ID                 int64
-	Name               string
-	SourceType         string
-	UserAgent          string
-	InsecureSkipVerify bool
-	ContentEnc         []byte
-	CachedContent      string
-	CachedUserinfo     string
-	FetchedAt          time.Time
-	Status             string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	ID                         int64
+	Name                       string
+	SourceType                 string
+	UserAgent                  string
+	InsecureSkipVerify         bool
+	AutoRefreshEnabled         bool
+	AutoRefreshIntervalMinutes int
+	ContentEnc                 []byte
+	CachedContent              string
+	CachedUserinfo             string
+	FetchedAt                  time.Time
+	Status                     string
+	CreatedAt                  time.Time
+	UpdatedAt                  time.Time
 }
 
 type NewCustomNode struct {
-	Name               string
-	SourceType         string
-	UserAgent          string
-	InsecureSkipVerify bool
-	ContentEnc         []byte
-	Status             string
+	Name                       string
+	SourceType                 string
+	UserAgent                  string
+	InsecureSkipVerify         bool
+	AutoRefreshEnabled         bool
+	AutoRefreshIntervalMinutes int
+	ContentEnc                 []byte
+	Status                     string
 }
 
-const customNodeSelect = `SELECT id, name, source_type, content_enc, cached_content, cached_userinfo, fetched_at, status, created_at, updated_at, user_agent, insecure_skip_verify FROM custom_nodes`
+type UpdateCustomNodeParams struct {
+	Name                       string
+	ContentEnc                 []byte
+	Status                     string
+	UserAgent                  string
+	InsecureSkipVerify         bool
+	AutoRefreshEnabled         bool
+	AutoRefreshIntervalMinutes int
+	InvalidateCache            bool
+}
+
+const customNodeSelect = `SELECT id, name, source_type, content_enc, cached_content, cached_userinfo, fetched_at, status, created_at, updated_at, user_agent, insecure_skip_verify, auto_refresh_enabled, auto_refresh_interval_minutes FROM custom_nodes`
 
 func customNodeFlagInt(v bool) int {
 	if v {
@@ -57,11 +76,15 @@ func (r *Repo) CreateCustomNode(ctx context.Context, n NewCustomNode) (int64, er
 	if n.Status == "" {
 		n.Status = CustomNodeStatusActive
 	}
+	interval := n.AutoRefreshIntervalMinutes
+	if interval <= 0 {
+		interval = DefaultCustomNodeAutoRefreshMinutes
+	}
 	now := nowUnix()
 	res, err := r.DB.ExecContext(ctx,
-		`INSERT INTO custom_nodes (name, source_type, content_enc, status, created_at, updated_at, user_agent, insecure_skip_verify)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		n.Name, n.SourceType, n.ContentEnc, n.Status, now, now, n.UserAgent, customNodeFlagInt(n.InsecureSkipVerify))
+		`INSERT INTO custom_nodes (name, source_type, content_enc, status, created_at, updated_at, user_agent, insecure_skip_verify, auto_refresh_enabled, auto_refresh_interval_minutes)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.Name, n.SourceType, n.ContentEnc, n.Status, now, now, n.UserAgent, customNodeFlagInt(n.InsecureSkipVerify), customNodeFlagInt(n.AutoRefreshEnabled), interval)
 	if err != nil {
 		return 0, mapErr(err)
 	}
@@ -97,11 +120,23 @@ func (r *Repo) ListCustomNodesByIDs(ctx context.Context, ids []int64) ([]CustomN
 	return collectCustomNodes(rows)
 }
 
+// ListAutoRefreshCustomNodes returns active subscription sources with
+// background auto-refresh enabled, ordered by id.
+func (r *Repo) ListAutoRefreshCustomNodes(ctx context.Context) ([]CustomNode, error) {
+	rows, err := r.DB.QueryContext(ctx,
+		customNodeSelect+` WHERE source_type = ? AND status = ? AND auto_refresh_enabled = 1 ORDER BY id`,
+		CustomNodeSourceSubscription, CustomNodeStatusActive)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	return collectCustomNodes(rows)
+}
+
 // ListActiveCustomNodesByUser returns the active custom nodes authorized for
 // the given user, ordered by id so subscription output is stable.
 func (r *Repo) ListActiveCustomNodesByUser(ctx context.Context, userID int64) ([]CustomNode, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT c.id, c.name, c.source_type, c.content_enc, c.cached_content, c.cached_userinfo, c.fetched_at, c.status, c.created_at, c.updated_at, c.user_agent, c.insecure_skip_verify
+		`SELECT c.id, c.name, c.source_type, c.content_enc, c.cached_content, c.cached_userinfo, c.fetched_at, c.status, c.created_at, c.updated_at, c.user_agent, c.insecure_skip_verify, c.auto_refresh_enabled, c.auto_refresh_interval_minutes
 		 FROM custom_nodes c
 		 JOIN user_custom_nodes ucn ON ucn.custom_node_id = c.id
 		 WHERE ucn.user_id = ? AND c.status = ? ORDER BY c.id`, userID, CustomNodeStatusActive)
@@ -111,20 +146,39 @@ func (r *Repo) ListActiveCustomNodesByUser(ctx context.Context, userID int64) ([
 	return collectCustomNodes(rows)
 }
 
-// UpdateCustomNode applies a full edit. name, user_agent, insecure_skip_verify
-// and status are always updated. When contentEnc is nil the stored content is
-// kept; when it changes it is replaced. The fetch cache is invalidated when the
-// content changes or the caller explicitly asks for it (e.g. a User-Agent or
-// TLS-verification change), so a re-targeted subscription never serves stale
-// upstream data.
-func (r *Repo) UpdateCustomNode(ctx context.Context, id int64, name string, contentEnc []byte, status, userAgent string, insecureSkipVerify, invalidateCache bool) error {
-	sets := []string{"name = ?", "user_agent = ?", "insecure_skip_verify = ?", "status = ?", "updated_at = ?"}
-	args := []any{name, userAgent, customNodeFlagInt(insecureSkipVerify), status, nowUnix()}
-	if contentEnc != nil {
-		sets = append(sets, "content_enc = ?")
-		args = append(args, contentEnc)
+// UpdateCustomNode applies a full edit. When ContentEnc is nil the stored
+// content is kept; when it changes it is replaced. The fetch cache is
+// invalidated only when ContentEnc changes or InvalidateCache is requested
+// (e.g. User-Agent or TLS verification changes), never merely for toggling
+// auto-refresh settings.
+func (r *Repo) UpdateCustomNode(ctx context.Context, id int64, p UpdateCustomNodeParams) error {
+	interval := p.AutoRefreshIntervalMinutes
+	if interval <= 0 {
+		interval = DefaultCustomNodeAutoRefreshMinutes
 	}
-	if contentEnc != nil || invalidateCache {
+	sets := []string{
+		"name = ?",
+		"user_agent = ?",
+		"insecure_skip_verify = ?",
+		"auto_refresh_enabled = ?",
+		"auto_refresh_interval_minutes = ?",
+		"status = ?",
+		"updated_at = ?",
+	}
+	args := []any{
+		p.Name,
+		p.UserAgent,
+		customNodeFlagInt(p.InsecureSkipVerify),
+		customNodeFlagInt(p.AutoRefreshEnabled),
+		interval,
+		p.Status,
+		nowUnix(),
+	}
+	if p.ContentEnc != nil {
+		sets = append(sets, "content_enc = ?")
+		args = append(args, p.ContentEnc)
+	}
+	if p.ContentEnc != nil || p.InvalidateCache {
 		sets = append(sets, "cached_content = ''", "cached_userinfo = ''", "fetched_at = 0")
 	}
 	args = append(args, id)
@@ -388,13 +442,14 @@ func scanCustomNode(scan func(dest ...any) error) (CustomNode, error) {
 	var n CustomNode
 	var contentEnc []byte
 	var fetchedAt, createdAt, updatedAt int64
-	var insecureSkipVerify int
-	err := scan(&n.ID, &n.Name, &n.SourceType, &contentEnc, &n.CachedContent, &n.CachedUserinfo, &fetchedAt, &n.Status, &createdAt, &updatedAt, &n.UserAgent, &insecureSkipVerify)
+	var insecureSkipVerify, autoRefreshEnabled int
+	err := scan(&n.ID, &n.Name, &n.SourceType, &contentEnc, &n.CachedContent, &n.CachedUserinfo, &fetchedAt, &n.Status, &createdAt, &updatedAt, &n.UserAgent, &insecureSkipVerify, &autoRefreshEnabled, &n.AutoRefreshIntervalMinutes)
 	if err != nil {
 		return CustomNode{}, mapErr(err)
 	}
 	n.ContentEnc = contentEnc
 	n.InsecureSkipVerify = insecureSkipVerify != 0
+	n.AutoRefreshEnabled = autoRefreshEnabled != 0
 	if fetchedAt > 0 {
 		n.FetchedAt = toTime(fetchedAt)
 	}
