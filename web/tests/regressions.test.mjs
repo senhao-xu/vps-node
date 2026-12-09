@@ -511,3 +511,99 @@ test('a failed installer download never executes the shell', t => {
     env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8',
   }), err => err.status === 42)
 })
+
+test('UserVisits drills down from top host to filtered records and resets on user switch', async t => {
+  const visitCalls = []
+  const topCalls = []
+  const ui = component(
+    t,
+    'user/UserVisits',
+    { userId: 10 },
+    {
+      useId: () => 'uv-test',
+      onMounted: () => {},
+      onUnmounted: () => {},
+      formatBytes: v => `${v} B`,
+      formatDateTime: () => '',
+      formatRelative: () => '',
+      getTopHosts: params => {
+        const pending = deferred()
+        topCalls.push({ params, ...pending })
+        return pending.promise
+      },
+      getUserVisits: (userId, params) => {
+        const pending = deferred()
+        visitCalls.push({ userId, params, ...pending })
+        return pending.promise
+      },
+    },
+    [
+      'activeTab', 'topMetric', 'hostFilter', 'appliedHost', 'page', 'total',
+      'overallTotal', 'headerCount', 'items', 'topHosts',
+      'reload', 'selectHost', 'clearHostFilter',
+    ],
+  )
+
+  assert.equal(ui.activeTab.value, 'top')
+  assert.equal(ui.topMetric.value, 'traffic')
+
+  ui.reload()
+  assert.equal(topCalls[0].params.metric, 'traffic')
+  assert.equal(topCalls[0].params.userId, 10)
+  visitCalls[0].resolve({ items: [{ id: 1, dest_host: 'a.example' }], total: 42 })
+  topCalls[0].resolve({ items: [{ dest_host: 'a.example', hits: 5, upload: 10, download: 90, total: 100 }] })
+  await tick()
+  assert.equal(ui.overallTotal.value, 42)
+  assert.equal(ui.headerCount.value, 42)
+
+  // Selecting a ranked host jumps to the records tab with host filter applied,
+  // while keeping the card header's overall user record total intact.
+  ui.selectHost('a.example')
+  assert.equal(ui.activeTab.value, 'records')
+  assert.equal(ui.hostFilter.value, 'a.example')
+  assert.equal(ui.appliedHost.value, 'a.example')
+  assert.equal(visitCalls[1].params.host, 'a.example')
+  visitCalls[1].resolve({ items: [{ id: 1, dest_host: 'a.example' }], total: 5 })
+  await tick()
+  assert.equal(ui.total.value, 5)
+  assert.equal(ui.headerCount.value, 42)
+
+  // Switching users resets tab/filter/page and drops stale responses.
+  ui.clearHostFilter()
+  const staleCall = visitCalls[2]
+  ui.props.userId = 20
+  await tick()
+  assert.equal(ui.activeTab.value, 'top')
+  assert.equal(ui.hostFilter.value, '')
+  assert.equal(ui.appliedHost.value, '')
+  assert.equal(ui.page.value, 1)
+  staleCall.resolve({ items: [{ id: 99, dest_host: 'stale.example' }], total: 999 })
+  await tick()
+  assert.equal(ui.items.value.length, 0)
+  visitCalls[3].resolve({ items: [{ id: 2, dest_host: 'b.example' }], total: 3 })
+  topCalls[1].resolve({ items: [] })
+  await tick()
+  assert.equal(ui.items.value[0].dest_host, 'b.example')
+  assert.equal(ui.headerCount.value, 3)
+})
+
+test('TopHostsRank handles zero-byte historical hosts without NaN', t => {
+  const zeroHost = { dest_host: 'legacy.example', hits: 12, upload: 0, download: 0, total: 0 }
+  const ui = component(
+    t,
+    'TopHostsRank',
+    { items: [zeroHost], metric: 'traffic', rangeDays: 7, layout: 'grid' },
+    { exports: {}, formatBytes: v => `${v} B` },
+    ['totals', 'barPercent', 'uploadRatio', 'hostShare', 'gridRows'],
+  )
+  assert.equal(ui.totals.value.downPct, 0)
+  assert.equal(ui.totals.value.upPct, 0)
+  assert.equal(ui.barPercent(zeroHost), 0)
+  assert.equal(ui.uploadRatio(zeroHost), 0)
+  assert.equal(ui.hostShare(zeroHost), '')
+  assert.equal(ui.gridRows.value, 1)
+
+  ui.props.metric = 'hits'
+  assert.equal(ui.barPercent(zeroHost), 100)
+  assert.equal(ui.hostShare(zeroHost), '100%')
+})

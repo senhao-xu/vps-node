@@ -1,9 +1,16 @@
 <script setup lang="ts" generic="T extends string">
-const props = defineProps<{
-  items: Array<{ value: T; label: string }>
-  modelValue: T
-  ariaLabel?: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    items: Array<{ value: T; label: string }>
+    modelValue: T
+    ariaLabel?: string
+    block?: boolean
+  }>(),
+  {
+    ariaLabel: undefined,
+    block: false,
+  },
+)
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: T): void
@@ -17,6 +24,7 @@ function select(value: T) {
 <template>
   <div
     class="segmented"
+    :class="{ block: props.block }"
     role="group"
     :aria-label="props.ariaLabel"
   >
@@ -43,7 +51,16 @@ function select(value: T) {
   background: var(--color-sunken);
 }
 
+.segmented.block {
+  display: flex;
+  width: 100%;
+}
+
 .segment {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   min-height: 26px;
   padding: 3px 10px;
   border: none;
@@ -55,6 +72,11 @@ function select(value: T) {
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.segmented.block .segment {
+  flex: 1;
+  min-height: 28px;
 }
 
 .segment:hover {

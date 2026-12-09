@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { X } from 'lucide-vue-next'
 import { getTopHosts, listVisits } from '@/api/visits'
 import { listUsers } from '@/api/users'
@@ -10,8 +10,8 @@ import { errorMessage } from '@/api/http'
 import type { NodeBrief, Server, TopHost, User, Visit } from '@/api/types'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
-import ProgressBar from '@/components/ProgressBar.vue'
 import TablePaginator from '@/components/TablePaginator.vue'
+import TopHostsRank, { type TopHostMetric, type TopHostRange } from '@/components/TopHostsRank.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
@@ -41,20 +41,17 @@ const topHosts = ref<TopHost[]>([])
 const topLoading = ref(false)
 const topError = ref('')
 
-type TopRange = '7' | '30' | '90'
-type TopMetric = 'hits' | 'traffic'
-
-const topRange = ref<TopRange>('7')
-const topRangeItems: Array<{ value: TopRange; label: string }> = [
+const topRange = ref<TopHostRange>('7')
+const topRangeItems: Array<{ value: TopHostRange; label: string }> = [
   { value: '7', label: '7天' },
   { value: '30', label: '30天' },
   { value: '90', label: '90天' },
 ]
 
-const topMetric = ref<TopMetric>('hits')
-const topMetricItems: Array<{ value: TopMetric; label: string }> = [
-  { value: 'hits', label: '次数' },
-  { value: 'traffic', label: '流量' },
+const topMetric = ref<TopHostMetric>('traffic')
+const topMetricItems: Array<{ value: TopHostMetric; label: string }> = [
+  { value: 'traffic', label: '按流量' },
+  { value: 'hits', label: '按次数' },
 ]
 
 const columns: Column[] = [
@@ -62,7 +59,7 @@ const columns: Column[] = [
   { key: 'username', label: '用户', width: '140px' },
   { key: 'target', label: '目标' },
   { key: 'network', label: '协议', width: '70px' },
-  { key: 'traffic', label: '流量', width: '100px' },
+  { key: 'traffic', label: '流量', align: 'right', width: '104px' },
   { key: 'node_name', label: '节点', width: '165px' },
   { key: 'client_ip', label: '来源 IP', width: '140px' },
 ]
@@ -85,24 +82,25 @@ const nodeOptions = computed(() => [
   })),
 ])
 
-const topMaxValue = computed(() =>
-  Math.max(
-    ...topHosts.value.map((h) => (topMetric.value === 'traffic' ? h.total : h.hits)),
-    1,
-  ),
-)
-
-function topValue(host: TopHost): number {
-  return topMetric.value === 'traffic' ? host.total : host.hits
-}
-
-function topValueLabel(host: TopHost): string {
-  return topMetric.value === 'traffic' ? formatBytes(host.total) : host.hits.toLocaleString()
-}
+const topScopeHint = computed(() => {
+  const parts: string[] = []
+  if (userFilter.value) {
+    const match = users.value.find((u) => String(u.id) === userFilter.value)
+    if (match) parts.push(`用户 ${match.username}`)
+  }
+  if (nodeFilter.value) {
+    const match = nodes.value.find((n) => String(n.id) === nodeFilter.value)
+    if (match) parts.push(`节点 ${match.name}`)
+  } else if (serverFilter.value) {
+    const match = servers.value.find((s) => String(s.id) === serverFilter.value)
+    if (match) parts.push(`服务器 ${match.name}`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : '点击站点筛选右侧明细'
+})
 
 function visitTraffic(row: Visit): string {
-  const total = row.upload + row.download
-  return total > 0 ? formatBytes(total) : '—'
+  const sum = row.upload + row.download
+  return sum > 0 ? formatBytes(sum) : '—'
 }
 
 function visitTrafficTitle(row: Visit): string {
@@ -172,8 +170,12 @@ async function loadTop() {
   topLoading.value = true
   topError.value = ''
   try {
+    // Scope the leaderboard by user/server/node (not hostFilter) so clicking a
+    // ranked site filters the table without collapsing the rest of the ranking.
     const result = await getTopHosts({
-      ...filterParams(),
+      userId: numeric(userFilter.value),
+      serverId: numeric(serverFilter.value),
+      nodeId: numeric(nodeFilter.value),
       days: Number(topRange.value),
       limit: 15,
       metric: topMetric.value,
@@ -188,7 +190,12 @@ async function loadTop() {
   }
 }
 
-function applyFilters() {
+function applyListFilters() {
+  page.value = 1
+  void load()
+}
+
+function applyScopeFilters() {
   page.value = 1
   void load()
   void loadTop()
@@ -196,7 +203,7 @@ function applyFilters() {
 
 function pickHost(host: string) {
   hostFilter.value = hostFilter.value === host ? '' : host
-  applyFilters()
+  applyListFilters()
 }
 
 function onPageChange(nextPage: number, nextSize: number) {
@@ -207,27 +214,27 @@ function onPageChange(nextPage: number, nextSize: number) {
 
 function onUserFilter(value: string) {
   userFilter.value = value
-  applyFilters()
+  applyScopeFilters()
 }
 
 function onServerFilter(value: string) {
   serverFilter.value = value
   nodeFilter.value = ''
   void loadNodes()
-  applyFilters()
+  applyScopeFilters()
 }
 
 function onNodeFilter(value: string) {
   nodeFilter.value = value
-  applyFilters()
+  applyScopeFilters()
 }
 
-function onTopRangeChange(value: TopRange) {
+function onTopRangeChange(value: TopHostRange) {
   topRange.value = value
   void loadTop()
 }
 
-function onTopMetricChange(value: TopMetric) {
+function onTopMetricChange(value: TopHostMetric) {
   topMetric.value = value
   void loadTop()
 }
@@ -240,7 +247,7 @@ function resetFilters() {
   fromInput.value = ''
   toInput.value = ''
   void loadNodes()
-  applyFilters()
+  applyScopeFilters()
 }
 
 let usersSeq = 0
@@ -301,6 +308,14 @@ onMounted(() => {
   void load()
   void loadTop()
 })
+
+onUnmounted(() => {
+  listSeq += 1
+  topSeq += 1
+  usersSeq += 1
+  serversSeq += 1
+  nodesSeq += 1
+})
 </script>
 
 <template>
@@ -321,27 +336,39 @@ onMounted(() => {
         class="card top-card"
         aria-labelledby="top-hosts-title"
       >
-        <div class="card-head top-head">
-          <h2
-            id="top-hosts-title"
-            class="card-title"
-          >
-            热门站点
-          </h2>
-          <div class="top-controls">
+        <div class="top-header">
+          <div class="top-title-row">
+            <div class="top-title-group">
+              <h2
+                id="top-hosts-title"
+                class="card-title"
+              >
+                热门站点
+              </h2>
+              <span
+                v-if="topHosts.length > 0"
+                class="count-badge"
+              >{{ topHosts.length }}</span>
+            </div>
             <SegmentedControl
               :items="topRangeItems"
               :model-value="topRange"
               aria-label="热门站点时间范围"
               @update:model-value="onTopRangeChange"
             />
-            <SegmentedControl
-              :items="topMetricItems"
-              :model-value="topMetric"
-              aria-label="热门站点排序指标"
-              @update:model-value="onTopMetricChange"
-            />
           </div>
+
+          <SegmentedControl
+            block
+            :items="topMetricItems"
+            :model-value="topMetric"
+            aria-label="热门站点排序指标"
+            @update:model-value="onTopMetricChange"
+          />
+
+          <p class="top-scope">
+            {{ topScopeHint }}
+          </p>
         </div>
 
         <ErrorBanner
@@ -350,47 +377,19 @@ onMounted(() => {
           @dismiss="topError = ''"
         />
 
-        <div
-          v-if="topLoading && topHosts.length === 0"
-          class="top-loading"
-        >
-          <span
-            v-for="n in 6"
-            :key="n"
-            class="skeleton top-skel"
+        <div class="top-scroll">
+          <TopHostsRank
+            :items="topHosts"
+            :metric="topMetric"
+            :range-days="Number(topRange)"
+            :loading="topLoading"
+            layout="list"
+            :active-host="hostFilter.trim()"
+            :skeleton-rows="6"
+            empty-title="暂无站点聚合数据"
+            :empty-hint="`近 ${topRange} 天内暂无匹配的访问统计`"
+            @select="pickHost"
           />
-        </div>
-        <div
-          v-else-if="topHosts.length === 0"
-          class="empty-tip"
-        >
-          暂无聚合数据
-        </div>
-        <div
-          v-else
-          class="hbar-list"
-        >
-          <button
-            v-for="host in topHosts"
-            :key="host.dest_host"
-            type="button"
-            class="hbar-row"
-            :class="{ active: hostFilter === host.dest_host }"
-            @click="pickHost(host.dest_host)"
-          >
-            <div class="hbar-top">
-              <span
-                class="mono hbar-host"
-                :title="host.dest_host"
-              >{{ host.dest_host }}</span>
-              <span class="num hbar-hits">{{ topValueLabel(host) }}</span>
-            </div>
-            <ProgressBar
-              :percent="(topValue(host) / topMaxValue) * 100"
-              tone="accent"
-              compact
-            />
-          </button>
         </div>
       </aside>
 
@@ -400,7 +399,7 @@ onMounted(() => {
           <SearchInput
             v-model="hostFilter"
             placeholder="搜索域名…"
-            @search="applyFilters"
+            @search="applyListFilters"
           />
           <div class="filter-sel">
             <AppSelect
@@ -432,7 +431,7 @@ onMounted(() => {
             class="dt-inp"
             aria-label="开始时间"
             title="开始时间"
-            @change="applyFilters"
+            @change="applyListFilters"
           >
           <input
             v-model="toInput"
@@ -440,7 +439,7 @@ onMounted(() => {
             class="dt-inp"
             aria-label="结束时间"
             title="结束时间"
-            @change="applyFilters"
+            @change="applyListFilters"
           >
           <button
             v-if="hasFilters"
@@ -523,7 +522,7 @@ onMounted(() => {
 <style scoped>
 .visits-layout {
   display: grid;
-  grid-template-columns: 310px minmax(0, 1fr);
+  grid-template-columns: 344px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -531,75 +530,52 @@ onMounted(() => {
 .top-card {
   position: sticky;
   top: calc(var(--shell-toolbar-offset) + 16px);
-}
-
-.top-head {
-  margin-bottom: 12px;
-}
-
-.top-controls {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
+  gap: 12px;
+  max-height: calc(100vh - var(--shell-toolbar-offset) - 32px);
 }
 
-.top-loading {
+.top-header {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: none;
 }
 
-.top-skel {
-  height: 28px;
-}
-
-.hbar-list {
+.top-title-row {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.hbar-row {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  width: 100%;
-  padding: 7px 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 0.12s ease;
-}
-
-.hbar-row:hover {
-  background: var(--color-surface-muted);
-}
-
-.hbar-row.active {
-  background: var(--color-accent-soft);
-}
-
-.hbar-top {
-  display: flex;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
+  gap: 10px;
 }
 
-.hbar-host {
+.top-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.top-title-group .card-title {
+  margin: 0;
+}
+
+.top-scope {
+  margin: -2px 0 0;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--color-text);
 }
 
-.hbar-hits {
-  flex: none;
-  color: var(--color-text-secondary);
-  font-size: 12px;
+.top-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0 -4px;
+  padding: 0 4px 2px;
 }
 
 .visits-main {
@@ -641,13 +617,20 @@ onMounted(() => {
   color: var(--color-text-secondary);
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1220px) {
   .visits-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .top-card {
     position: static;
+    max-height: none;
+  }
+
+  .top-scroll {
+    overflow: visible;
+    margin: 0;
+    padding: 0;
   }
 }
 
