@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
@@ -41,10 +42,12 @@ func (h *Handler) handleNodeList(w http.ResponseWriter, r *http.Request) {
 	}
 	var filter repo.NodeFilter
 	if raw := r.URL.Query().Get("server_id"); raw != "" {
-		if _, err := fmt.Sscanf(raw, "%d", &filter.ServerID); err != nil || filter.ServerID < 1 {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id < 1 {
 			writeErr(w, errInvalid("invalid server_id"))
 			return
 		}
+		filter.ServerID = id
 	}
 	if raw := r.URL.Query().Get("protocol"); raw != "" {
 		if !validProtocols[raw] {
@@ -270,7 +273,7 @@ func validateNodeSpec(address, name, protocol string, port int) error {
 	if address == "" || len(address) > 255 {
 		return errValidation("address must be 1-255 characters")
 	}
-	if name == "" || len(name) > 128 {
+	if name == "" || utf8.RuneCountInString(name) > 128 {
 		return errValidation("name must be 1-128 characters")
 	}
 	if !validProtocols[protocol] {
@@ -502,12 +505,20 @@ func (h *Handler) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		} else {
 			chainCustomEntryKey = current.ChainCustomEntryKey
 		}
-		if err := h.validateCustomChainTarget(r.Context(), *chainCustomNodeID, chainCustomEntryKey); err != nil {
-			writeErr(w, err)
-			return
+		// A partial update that neither changes the exit target nor the
+		// bound entry (e.g. editing only the node's name or status) skips
+		// target validation, so admins can keep editing an entry whose exit
+		// is currently disabled. resolveOptionalID falls back to the current
+		// value for absent fields — that is unchanged, never re-validated.
+		changed := current.ChainCustomNodeID == nil || *chainCustomNodeID != *current.ChainCustomNodeID || chainCustomEntryKey != current.ChainCustomEntryKey
+		if changed {
+			if err := h.validateCustomChainTarget(r.Context(), *chainCustomNodeID, chainCustomEntryKey); err != nil {
+				writeErr(w, err)
+				return
+			}
 		}
 	}
-	if chainNodeID != nil {
+	if chainNodeID != nil && (current.ChainNodeID == nil || *chainNodeID != *current.ChainNodeID) {
 		if err := h.validateChainTarget(r.Context(), id, *chainNodeID); err != nil {
 			writeErr(w, err)
 			return
@@ -548,24 +559,35 @@ func (h *Handler) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	referencing, err := h.repo.ListNodesByChainTarget(r.Context(), id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if len(referencing) > 0 {
-		names := make([]string, 0, len(referencing))
-		for _, ref := range referencing {
-			names = append(names, ref.Name)
-		}
-		writeErr(w, errConflict(fmt.Sprintf("node is the chain exit of %s; unlink those nodes first", strings.Join(names, ", "))))
-		return
-	}
+	// The chain-exit reference check lives inside the repo's write transaction
+	// (ErrChainTargetReferenced); the names here are display-only context for
+	// the conflict message.
 	if err := h.repo.DeleteNodeAndBump(r.Context(), id, n.ServerID); err != nil {
+		if errors.Is(err, repo.ErrChainTargetReferenced) {
+			writeErr(w, errConflict(fmt.Sprintf("node is the chain exit of %s; unlink those nodes first", h.chainExitReferencingNames(r.Context(), id))))
+			return
+		}
 		writeErr(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{})
+}
+
+// chainExitReferencingNames lists the nodes that still use node id as their
+// managed chain exit, for the delete-conflict message.
+func (h *Handler) chainExitReferencingNames(ctx context.Context, id int64) string {
+	referencing, err := h.repo.ListNodesByChainTarget(ctx, id)
+	if err != nil {
+		return "other nodes"
+	}
+	names := make([]string, 0, len(referencing))
+	for _, ref := range referencing {
+		names = append(names, ref.Name)
+	}
+	if len(names) == 0 {
+		return "other nodes"
+	}
+	return strings.Join(names, ", ")
 }
 
 // populateChainRef fills the chain exit display names for handlers that read
@@ -602,7 +624,10 @@ func (h *Handler) handleNodeCopy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	newID, err := h.repo.CreateNodeAndBump(r.Context(), repo.NewNode{
+	// The copy starts disabled so it may temporarily reuse the source port;
+	// it reuses the source's (already validated) chain binding unchanged, so
+	// no revision bump and no chain validation are needed.
+	newID, err := h.repo.CreateNode(r.Context(), repo.NewNode{
 		ServerID:         current.ServerID,
 		Address:          current.Address,
 		IPv6Enabled:      current.IPv6Enabled,

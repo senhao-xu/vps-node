@@ -77,7 +77,7 @@ func TestRenderSnellModeOmissionRules(t *testing.T) {
 	}
 }
 
-func TestRenderSnellUsersOptionalAndMissingPSKFails(t *testing.T) {
+func TestRenderSnellWithoutUsersSkipped(t *testing.T) {
 	node := singbox.Node{
 		ID:       83,
 		Protocol: singbox.ProtocolSnell,
@@ -88,11 +88,27 @@ func TestRenderSnellUsersOptionalAndMissingPSKFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	if _, has := config["inbounds"].([]map[string]any)[0]["users"]; has {
-		t.Fatal("a snell inbound without users must omit the users key")
+	if inbounds := config["inbounds"].([]map[string]any); len(inbounds) != 0 {
+		t.Fatalf("a snell node without users/relays must be skipped (fail-closed), got %+v", inbounds)
 	}
 
-	noPSK := singbox.Node{ID: 84, Protocol: singbox.ProtocolSnell, Port: 11083}
+	node.Users = []singbox.User{{ID: 1, UUID: "uuid-1"}}
+	config, err = singbox.Render(testAppKey, []singbox.Node{node})
+	if err != nil {
+		t.Fatalf("render with users: %v", err)
+	}
+	inbounds := config["inbounds"].([]map[string]any)
+	if len(inbounds) != 1 {
+		t.Fatalf("a snell node with users must render, got %+v", inbounds)
+	}
+	if _, has := inbounds[0]["users"]; !has {
+		t.Fatalf("rendered snell inbound must carry its users: %+v", inbounds[0])
+	}
+
+	noPSK := singbox.Node{
+		ID: 84, Protocol: singbox.ProtocolSnell, Port: 11083,
+		Users: []singbox.User{{ID: 1, UUID: "uuid-1"}},
+	}
 	if _, err := singbox.Render(testAppKey, []singbox.Node{noPSK}); err == nil {
 		t.Fatal("expected error for missing snell psk")
 	}

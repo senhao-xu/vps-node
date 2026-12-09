@@ -15,6 +15,7 @@ import {
   Radar,
   RefreshCw,
   Trash2,
+  TriangleAlert,
   Users,
   Waypoints,
 } from 'lucide-vue-next'
@@ -530,6 +531,22 @@ onMounted(() => {
     </div>
 
     <template v-else-if="server">
+      <!-- Agent-reported config apply failure (heartbeat field, empty = healthy). -->
+      <div
+        v-if="server.last_apply_error"
+        class="apply-error-banner"
+        role="alert"
+      >
+        <TriangleAlert
+          :size="16"
+          class="apply-error-icon"
+        />
+        <div class="apply-error-body">
+          <strong>配置应用失败</strong>
+          <span class="apply-error-text mono">{{ server.last_apply_error }}</span>
+        </div>
+      </div>
+
       <nav
         class="signal-tabs"
         aria-label="服务器详情标签"
@@ -1152,6 +1169,43 @@ onMounted(() => {
 
 .section-hd {
   margin-bottom: 14px;
+}
+
+/* Agent-reported config apply failure (last_apply_error, shown while non-empty). */
+.apply-error-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 11px 14px;
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.apply-error-icon {
+  flex: none;
+  margin-top: 1px;
+}
+
+.apply-error-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.apply-error-body strong {
+  font-size: 12.5px;
+}
+
+.apply-error-text {
+  color: var(--color-text);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .title-inline {

@@ -16,7 +16,7 @@ func TestCustomNodeEntryOverridesLinksEndToEnd(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
 
-	link1 := "vless://11111111-1111-1111-1111-111111111111@orig-hk.example.com:443?security=reality&sni=www.apple.com&pbk=PUBKEY&type=tcp#HK-Orig"
+	link1 := "vless://11111111-1111-1111-1111-111111111111@orig-hk.example.com:443?security=reality&sni=www.apple.com&pbk=PEmtSVVDt_yrv6Qdcyx3B52_AiG-9da_7olMXDnmDD8&type=tcp#HK-Orig"
 	link2 := "ss://aes-128-gcm:secret@orig-jp.example.com:8388#JP-Orig"
 
 	resp, body := e.do(t, "POST", "/api/custom-nodes", map[string]any{

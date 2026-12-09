@@ -55,7 +55,9 @@ watch(
   async (userId) => {
     const seq = ++subscriptionSeq
     tokenRevealed.value = null
-    statusDraft.value = props.user.status === 'disabled' ? 'disabled' : 'active'
+    // Only `active` counts as "on": an expired user must show the switch off
+    // so toggling it on sends an explicit active (re-enable) request.
+    statusDraft.value = props.user.status === 'active' ? 'active' : 'disabled'
     usernameDraft.value = props.user.username
     editingUsername.value = false
     // Switching users must not leak the previous user's error banner or any
@@ -85,7 +87,7 @@ watch(
 watch(
   () => props.user.status,
   (status) => {
-    statusDraft.value = status === 'disabled' ? 'disabled' : 'active'
+    statusDraft.value = status === 'active' ? 'active' : 'disabled'
   },
 )
 
@@ -215,7 +217,7 @@ async function saveStatus(enabled: boolean) {
     const updated = await updateUser(props.user.id, { status: next })
     emit('updated', updated)
   } catch (err) {
-    statusDraft.value = props.user.status === 'disabled' ? 'disabled' : 'active'
+    statusDraft.value = props.user.status === 'active' ? 'active' : 'disabled'
     error.value = errorMessage(err)
   } finally {
     savingStatus.value = false

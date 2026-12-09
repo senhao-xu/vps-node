@@ -110,6 +110,19 @@ func TestRenderSnellWithoutPSKSkipped(t *testing.T) {
 	}
 }
 
+func TestRenderSnellLinkEscapesPSK(t *testing.T) {
+	key := make([]byte, 32)
+	user := User{UUID: "uuid-9"}
+	node := snellNode(t)
+	node.Secret["psk"] = "ps k@1"
+
+	link := renderSnellGeneral(t, key, node, user)
+	want := "snell://ps%20k%401@snell.example.com:11080?mode=default&userkey=uuid-9&version=6#node%20snell"
+	if link != want {
+		t.Fatalf("snell link must escape the psk userinfo: %q", link)
+	}
+}
+
 func TestRenderSnellIPv6ExtraEntry(t *testing.T) {
 	key := make([]byte, 32)
 	node := snellNode(t)

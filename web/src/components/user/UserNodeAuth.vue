@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { putUserNodes } from '@/api/users'
-import { putUserCustomNodes } from '@/api/customNodes'
+import { getUserNodes, putUserNodes } from '@/api/users'
+import { getUserCustomNodes, putUserCustomNodes } from '@/api/customNodes'
 import { errorMessage } from '@/api/http'
 import type { CustomNode, CustomNodeEntrySelection, NodeBrief, Server } from '@/api/types'
 import ErrorBanner from '@/components/ErrorBanner.vue'
+import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import NodeChecklist from '@/components/NodeChecklist.vue'
 import CustomNodeEntryPickerDialog from '@/components/user/CustomNodeEntryPickerDialog.vue'
 import { customNodeSourceLabel } from '@/utils/labels'
@@ -27,6 +28,13 @@ const props = defineProps<{
 const emit = defineEmits<{
   (
     e: 'saved',
+    nodeIds: number[],
+    customNodeIds: number[],
+    customNodeEntries: CustomNodeEntrySelection[],
+    groupCustomNodeEntries: CustomNodeEntrySelection[],
+  ): void
+  (
+    e: 'resynced',
     nodeIds: number[],
     customNodeIds: number[],
     customNodeEntries: CustomNodeEntrySelection[],
@@ -100,6 +108,9 @@ watch(
     dirty.value = false
     savedTip.value = false
     error.value = ''
+    // An in-flight save for the previous user must not leave the switch
+    // disabled (its finally is guarded and will skip this new user).
+    saving.value = false
   },
   { immediate: true },
 )
@@ -193,24 +204,61 @@ async function save() {
     const entriesPayload: CustomNodeEntrySelection[] = selectedCustom.value
       .filter((id) => entrySelectionCount(id) > 0)
       .map((id) => ({ custom_node_id: id, entry_keys: [...(selectedCustomEntries.value[id] ?? [])] }))
-    const [nodesResult, customResult] = await Promise.all([
+    const [nodesResult, customResult] = await Promise.allSettled([
       putUserNodes(userId, selected.value),
       putUserCustomNodes(userId, selectedCustom.value, entriesPayload),
     ])
+    // The user may have switched pages while the requests were in flight;
+    // never touch state that belongs to the previous user.
     if (userId !== props.userId) return
-    emit(
-      'saved',
-      nodesResult.node_ids,
-      customResult.custom_node_ids,
-      customResult.custom_node_entries,
-      customResult.group_custom_node_entries,
-    )
+    if (nodesResult.status === 'fulfilled' && customResult.status === 'fulfilled') {
+      emit(
+        'saved',
+        nodesResult.value.node_ids,
+        customResult.value.custom_node_ids,
+        customResult.value.custom_node_entries,
+        customResult.value.group_custom_node_entries,
+      )
+      dirty.value = false
+      savedTip.value = true
+      return
+    }
+    const nodesReason = nodesResult.status === 'rejected' ? nodesResult.reason : null
+    const customReason = customResult.status === 'rejected' ? customResult.reason : null
+    if (nodesReason !== null && customReason !== null) {
+      // Both failed: nothing was stored, keep the local selections for retry.
+      error.value = `节点授权保存失败：${errorMessage(nodesReason)}；自定义节点授权保存失败：${errorMessage(customReason)}`
+      return
+    }
+    // Partial failure: one PUT landed and the other did not. Refetch both
+    // grants from the server and rebuild the local selections so the panel
+    // cannot diverge from the stored state.
+    const [userNodes, userCustomNodes] = await Promise.all([
+      getUserNodes(userId),
+      getUserCustomNodes(userId),
+    ])
+    if (userId !== props.userId) return
+    selected.value = [...userNodes.node_ids]
+    selectedCustom.value = [...userCustomNodes.custom_node_ids]
+    selectedCustomEntries.value = entryMap(userCustomNodes.custom_node_entries)
     dirty.value = false
-    savedTip.value = true
+    savedTip.value = false
+    emit(
+      'resynced',
+      userNodes.node_ids,
+      userCustomNodes.custom_node_ids,
+      userCustomNodes.custom_node_entries,
+      userCustomNodes.group_custom_node_entries,
+    )
+    error.value =
+      nodesReason !== null
+        ? `节点授权保存失败：${errorMessage(nodesReason)}；已恢复为服务器当前状态，请重试`
+        : `自定义节点授权保存失败：${errorMessage(customReason)}；已恢复为服务器当前状态，请重试`
   } catch (err) {
+    if (userId !== props.userId) return
     error.value = errorMessage(err)
   } finally {
-    saving.value = false
+    if (userId === props.userId) saving.value = false
   }
 }
 </script>
@@ -246,11 +294,16 @@ async function save() {
         <button
           type="button"
           class="btn small"
+          :class="{ 'is-loading': saving }"
           :disabled="!dirty || saving"
           :title="dirty ? '' : '勾选变化后可保存'"
           @click="save"
         >
-          {{ saving ? '保存中…' : '保存授权' }}
+          <LoadingSpinner
+            v-if="saving"
+            size="sm"
+          />
+          保存授权
         </button>
       </div>
     </div>

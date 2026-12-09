@@ -488,6 +488,9 @@ func renderURI(appKey []byte, user User, n Node) (string, error) {
 			return "", fmt.Errorf("hysteria2 node %d has no server name", n.ID)
 		}
 		q := url.Values{"sni": {serverName}}
+		if tlsAllowInsecure(n) {
+			q.Set("insecure", "1")
+		}
 		obfs := singbox.SettingMap(n.Settings, "obfs")
 		if obfsPassword := singbox.SettingString(obfs, "password"); obfsPassword != "" && obfsEnabled(obfs) {
 			q.Set("obfs", "salamander")
@@ -503,6 +506,9 @@ func renderURI(appKey []byte, user User, n Node) (string, error) {
 			return "", fmt.Errorf("anytls node %d has no server name", n.ID)
 		}
 		q := url.Values{"sni": {serverName}}
+		if tlsAllowInsecure(n) {
+			q.Set("insecure", "1")
+		}
 		return "anytls://" + url.PathEscape(user.UUID) + "@" + host + "?" + q.Encode() + "#" + name, nil
 	case singbox.ProtocolSocks:
 		credential := base64.RawURLEncoding.EncodeToString([]byte(singbox.NameForUser(user.ID) + ":" + user.UUID))
@@ -524,7 +530,7 @@ func renderURI(appKey []byte, user User, n Node) (string, error) {
 			return "", fmt.Errorf("snell node %d has no psk", n.ID)
 		}
 		q := url.Values{"version": {"6"}, "mode": {snellMode(n)}, "userkey": {user.UUID}}
-		return "snell://" + psk + "@" + host + "?" + q.Encode() + "#" + name, nil
+		return "snell://" + url.User(psk).String() + "@" + host + "?" + q.Encode() + "#" + name, nil
 	default:
 		return "", fmt.Errorf("unsupported protocol %q", n.Protocol)
 	}
@@ -685,7 +691,7 @@ func renderProxy(appKey []byte, user User, n Node) (map[string]any, error) {
 		p["reality-opts"] = map[string]any{"public-key": publicKey, "short-id": singbox.SettingString(reality, "short_id")}
 	case singbox.ProtocolHysteria2:
 		p["password"], p["sni"] = user.UUID, singbox.SettingString(singbox.SettingMap(n.Settings, "tls"), "server_name")
-		p["skip-cert-verify"] = false
+		p["skip-cert-verify"] = tlsAllowInsecure(n)
 		obfs := singbox.SettingMap(n.Settings, "obfs")
 		if obfsPassword := singbox.SettingString(obfs, "password"); obfsPassword != "" && obfsEnabled(obfs) {
 			p["obfs"] = "salamander"
@@ -700,7 +706,7 @@ func renderProxy(appKey []byte, user User, n Node) (map[string]any, error) {
 			return nil, fmt.Errorf("anytls node %d has no server name", n.ID)
 		}
 		p["password"], p["sni"] = user.UUID, serverName
-		p["skip-cert-verify"] = false
+		p["skip-cert-verify"] = tlsAllowInsecure(n)
 		p["udp"] = true
 	case singbox.ProtocolSocks:
 		p["type"] = "socks5"
@@ -739,6 +745,15 @@ func renderProxy(appKey []byte, user User, n Node) (map[string]any, error) {
 		return nil, fmt.Errorf("unsupported protocol %q", n.Protocol)
 	}
 	return p, nil
+}
+
+// tlsAllowInsecure reads the client-side tls.allow_insecure flag so hy2 and
+// anytls subscriptions can propagate the admin's certificate-verification
+// choice (the http branch applies the same setting).
+func tlsAllowInsecure(n Node) bool {
+	tls := singbox.SettingMap(n.Settings, "tls")
+	allow, _ := tls["allow_insecure"].(bool)
+	return allow
 }
 
 // httpTLSQuery returns the optional TLS query string for an HTTP proxy share

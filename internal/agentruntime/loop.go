@@ -21,6 +21,7 @@ const (
 	maxPendingVisits           = 10000
 	maxPermanentTrafficRetries = 2
 	shutdownFlushTimeout       = 5 * time.Second
+	trackerIdlePollInterval    = 100 * time.Millisecond
 )
 
 type Kernel interface {
@@ -28,6 +29,12 @@ type Kernel interface {
 	Stop() error
 	Snapshot() kernelsingbox.Snapshot
 	DrainVisits() []kernelsingbox.Visit
+}
+
+// idleTracker is an optional Kernel extension reporting whether retired
+// trackers still hold live connections.
+type idleTracker interface {
+	TrackersIdle() bool
 }
 
 type Loop struct {
@@ -204,11 +211,15 @@ func (l *Loop) shutdownFlush() {
 	if l.kernel == nil {
 		return
 	}
+	deadline := time.Now().Add(shutdownFlushTimeout)
 	snapshot := l.kernel.Snapshot()
 	// Stop() first: closing the instance batch-closes tracked connections and
 	// their close-time records end up in the kernel's tail buffer, which only
-	// a post-Stop DrainVisits can return.
+	// a post-Stop DrainVisits can return. The closes wind down asynchronously,
+	// so wait for the retired trackers to release their connections before the
+	// final drain, or the straggler records are lost.
 	_ = l.kernel.Stop()
+	l.waitTrackersIdle(deadline)
 	visits := l.kernel.DrainVisits()
 
 	l.collectDeltas(snapshot.Traffic)
@@ -221,7 +232,7 @@ func (l *Loop) shutdownFlush() {
 	if waiting || l.client == nil {
 		return
 	}
-	flushCtx, cancel := context.WithTimeout(context.Background(), shutdownFlushTimeout)
+	flushCtx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	now := time.Now().UTC()
 	if l.cfg.Collection.Traffic {
@@ -229,6 +240,28 @@ func (l *Loop) shutdownFlush() {
 	}
 	if l.cfg.Collection.Visits {
 		l.flushVisits(flushCtx, nil)
+	}
+}
+
+// waitTrackersIdle polls the kernel until every retired tracker has released
+// its connections, within the shutdown budget, so the final DrainVisits
+// captures the last close-time records.
+func (l *Loop) waitTrackersIdle(deadline time.Time) {
+	tracker, ok := l.kernel.(idleTracker)
+	if !ok {
+		return
+	}
+	for !tracker.TrackersIdle() {
+		remain := time.Until(deadline)
+		if remain <= 0 {
+			l.logger.Warn("shutdown flush timed out waiting for tracked connections to close; tail visits may be lost")
+			return
+		}
+		delay := trackerIdlePollInterval
+		if delay > remain {
+			delay = remain
+		}
+		time.Sleep(delay)
 	}
 }
 
@@ -635,16 +668,12 @@ func (l *Loop) flushVisits(ctx context.Context, visits []kernelsingbox.Visit) {
 		ack, err := l.client.Visits(ctx, batches[idx])
 		if err != nil {
 			if !agentclient.Retryable(err) {
-				l.mu.Lock()
-				if batches[idx].BatchSeq > l.state.VisitBatchSeq {
-					l.state.VisitBatchSeq = batches[idx].BatchSeq
-				}
-				l.visitInflight = nil
-				l.visitInflightIdx = 0
-				l.mu.Unlock()
-				l.logger.Warn("visit batch permanently rejected; new visits will be reported under a fresh sequence",
-					"batch_seq", batches[idx].BatchSeq, "error", err)
-				return
+				l.resequenceVisitTail(batches, idx)
+				dropped := l.isolateVisitBatch(ctx, batches[idx])
+				l.logger.Warn("visit batch permanently rejected; poisoned records isolated",
+					"batch_seq", batches[idx].BatchSeq, "dropped", dropped, "error", err)
+				idx++
+				continue
 			}
 			l.mu.Lock()
 			l.visitInflightIdx = idx
@@ -655,7 +684,9 @@ func (l *Loop) flushVisits(ctx context.Context, visits []kernelsingbox.Visit) {
 		}
 		idx++
 		l.mu.Lock()
-		l.state.VisitBatchSeq = batches[idx-1].BatchSeq
+		if seq := batches[idx-1].BatchSeq; seq > l.state.VisitBatchSeq {
+			l.state.VisitBatchSeq = seq
+		}
 		l.visitInflightIdx = idx
 		l.mu.Unlock()
 		l.logger.Info("visits reported", "batch_seq", ack.BatchSeq, "records", ack.Records)
@@ -665,6 +696,89 @@ func (l *Loop) flushVisits(ctx context.Context, visits []kernelsingbox.Visit) {
 	l.visitInflight = nil
 	l.visitInflightIdx = 0
 	l.mu.Unlock()
+}
+
+// isolateVisitBatch bisects a permanently rejected visit batch. The panel
+// validates the whole batch, so the poisoned record is located by resending
+// halves under fresh sequence numbers until single records remain; those are
+// dropped. Records hitting a transient failure are requeued for the next
+// flush. Rejection attempts per poisoned record are bounded by log2(n)+1.
+func (l *Loop) isolateVisitBatch(ctx context.Context, batch agentclient.VisitBatch) int {
+	segments := [][]agentclient.VisitRecord{}
+	if len(batch.Records) == 1 {
+		segments = append(segments, batch.Records)
+	} else if len(batch.Records) > 1 {
+		mid := len(batch.Records) / 2
+		segments = append(segments, batch.Records[:mid], batch.Records[mid:])
+	}
+	dropped := 0
+	for len(segments) > 0 {
+		segment := segments[0]
+		segments = segments[1:]
+		sub := agentclient.VisitBatch{BatchSeq: l.reserveVisitSeq(), Records: segment}
+		_, err := l.client.Visits(ctx, sub)
+		if err == nil {
+			l.logger.Info("visits reported", "batch_seq", sub.BatchSeq, "records", len(sub.Records))
+			continue
+		}
+		if agentclient.Retryable(err) {
+			l.logger.Warn("visit report failed during isolation; records requeued",
+				"batch_seq", sub.BatchSeq, "error", err)
+			l.requeueVisitRecords(sub.Records)
+			continue
+		}
+		if len(segment) == 1 {
+			l.logger.Warn("visit record permanently rejected and dropped",
+				"batch_seq", sub.BatchSeq, "dest_host", segment[0].DestHost, "error", err)
+			dropped++
+			continue
+		}
+		mid := len(segment) / 2
+		segments = append(segments, segment[:mid], segment[mid:])
+	}
+	return dropped
+}
+
+// resequenceVisitTail advances the visit sequence past the rejected series and
+// stamps every unsent tail batch with a fresh sequence, so bisection
+// sub-batches cannot collide with them at the server's (agent_id, seq) dedup
+// marker.
+func (l *Loop) resequenceVisitTail(batches []agentclient.VisitBatch, rejected int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if last := batches[len(batches)-1].BatchSeq; last > l.state.VisitBatchSeq {
+		l.state.VisitBatchSeq = last
+	}
+	for i := rejected + 1; i < len(batches); i++ {
+		l.state.VisitBatchSeq++
+		batches[i].BatchSeq = l.state.VisitBatchSeq
+	}
+}
+
+func (l *Loop) reserveVisitSeq() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.state.VisitBatchSeq++
+	return l.state.VisitBatchSeq
+}
+
+func (l *Loop) requeueVisitRecords(records []agentclient.VisitRecord) {
+	visits := make([]kernelsingbox.Visit, 0, len(records))
+	for _, rec := range records {
+		at, _ := time.Parse(time.RFC3339, rec.RecordedAt)
+		visits = append(visits, kernelsingbox.Visit{
+			UserID:   rec.UserID,
+			NodeID:   rec.NodeID,
+			DestHost: rec.DestHost,
+			DestPort: rec.DestPort,
+			Network:  rec.Network,
+			ClientIP: rec.ClientIP,
+			Upload:   rec.Upload,
+			Download: rec.Download,
+			At:       at,
+		})
+	}
+	l.appendPendingVisits(visits)
 }
 
 func buildVisitBatches(visits []kernelsingbox.Visit, base int64) []agentclient.VisitBatch {

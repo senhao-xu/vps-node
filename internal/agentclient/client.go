@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -367,7 +368,7 @@ func (c *Client) attempt(ctx context.Context, method, full string, body []byte, 
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		apiErr := &APIError{Status: resp.StatusCode, Code: "unknown", Message: string(data)}
+		apiErr := &APIError{Status: resp.StatusCode, Code: "unknown", Message: compactErrorBody(data)}
 		var envelope struct {
 			Error struct {
 				Code    string `json:"code"`
@@ -387,6 +388,24 @@ func (c *Client) attempt(ctx context.Context, method, full string, body []byte, 
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
+}
+
+// maxErrorBodyBytes bounds the raw (non-envelope) error body carried in an
+// APIError so an upstream HTML error page cannot flood logs.
+const maxErrorBodyBytes = 512
+
+// compactErrorBody flattens whitespace and truncates a raw error response
+// body before it enters an APIError message.
+func compactErrorBody(data []byte) string {
+	s := strings.Join(strings.Fields(string(data)), " ")
+	if len(s) <= maxErrorBodyBytes {
+		return s
+	}
+	end := maxErrorBodyBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }
 
 func (c *Client) backoffDelay(failedAttempts int) time.Duration {

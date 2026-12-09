@@ -585,10 +585,24 @@ func TestUpdateCustomNodeCacheAndBumpOptimisticTransaction(t *testing.T) {
 		t.Fatalf("unchanged-content write must still update the cache: %+v", got)
 	}
 
-	// An older fetched_at than the stored one is rejected (fetched_at <= guard).
-	current, _ := r.GetCustomNode(ctx, sub)
-	if err := r.UpdateCustomNodeCacheAndBump(ctx, sub, current, "body-v3", "", 1_999); !errors.Is(err, repo.ErrStaleCustomNodeCache) {
-		t.Fatalf("older fetched_at must be rejected, got %v", err)
+	// Slow-fetch vs fast-fetch race: the fast writer's CAS (old snapshot,
+	// changed content) lands first; the slow writer still holds the same old
+	// snapshot, so its compare-and-swap misses and the row stays untouched.
+	staleSnapshot, _ := r.GetCustomNode(ctx, sub)
+	if err := r.UpdateCustomNodeCacheAndBump(ctx, sub, staleSnapshot, "body-v3", "", 3_000); err != nil {
+		t.Fatalf("fast writer with a current snapshot must win: %v", err)
+	}
+	if rev := revision(); rev != revV1+1 {
+		t.Fatalf("changed content must bump the revision: %d -> %d", revV1, rev)
+	}
+	if err := r.UpdateCustomNodeCacheAndBump(ctx, sub, staleSnapshot, "body-v4", "", 3_100); !errors.Is(err, repo.ErrStaleCustomNodeCache) {
+		t.Fatalf("late slow write must lose the race, got %v", err)
+	}
+	if got, _ = r.GetCustomNode(ctx, sub); got.CachedContent != "body-v3" || got.FetchedAt.Unix() != 3_000 {
+		t.Fatalf("slow write must not clobber the winning row: %+v", got)
+	}
+	if revision() != revV1+1 {
+		t.Fatalf("rejected slow write must not bump the revision")
 	}
 
 	// An admin edit advances updated_at: the pre-edit snapshot loses the race.
@@ -599,10 +613,10 @@ func TestUpdateCustomNodeCacheAndBumpOptimisticTransaction(t *testing.T) {
 		t.Fatalf("advance updated_at: %v", err)
 	}
 	revAfterEdit := revision()
-	if err := r.UpdateCustomNodeCacheAndBump(ctx, sub, preEdit, "body-v4", "", 3_000); !errors.Is(err, repo.ErrStaleCustomNodeCache) {
+	if err := r.UpdateCustomNodeCacheAndBump(ctx, sub, preEdit, "body-v5", "", 4_000); !errors.Is(err, repo.ErrStaleCustomNodeCache) {
 		t.Fatalf("pre-edit snapshot must be rejected after an admin edit, got %v", err)
 	}
-	if got, _ = r.GetCustomNode(ctx, sub); got.CachedContent != "body-v1" {
+	if got, _ = r.GetCustomNode(ctx, sub); got.CachedContent != "body-v3" {
 		t.Fatalf("admin edit must survive an in-flight stale fetch: %+v", got)
 	}
 	if revision() != revAfterEdit {

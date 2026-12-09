@@ -275,9 +275,54 @@ func TestRenderAnyTLS(t *testing.T) {
 	if len(keyLines) != 3 || keyLines[1] != "key1" {
 		t.Fatalf("private key must be split into lines, got %v", keyLines)
 	}
-	for _, absent := range []string{"up_mbps", "down_mbps", "obfs", "padding_scheme"} {
+	for _, absent := range []string{"up_mbps", "down_mbps", "obfs"} {
 		if _, has := inbound[absent]; has {
 			t.Fatalf("anytls inbound must not contain %q: %+v", absent, inbound)
+		}
+	}
+	if _, has := inbound["padding_scheme"]; has {
+		t.Fatalf("anytls inbound without padding_scheme must omit the field: %+v", inbound)
+	}
+}
+
+func TestRenderAnyTLSPaddingScheme(t *testing.T) {
+	node := singbox.Node{
+		ID:       52,
+		Protocol: singbox.ProtocolAnyTLS,
+		Port:     9444,
+		Settings: map[string]any{
+			"tls":            map[string]any{"server_name": "anytls.example.com"},
+			"padding_scheme": []any{"request:1-10", "response:100-200"},
+		},
+		Users: []singbox.User{{ID: 7, UUID: "uuid-7"}},
+	}
+	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	if err != nil {
+		t.Fatalf("render list scheme: %v", err)
+	}
+	inbound := config["inbounds"].([]map[string]any)[0]
+	scheme, ok := inbound["padding_scheme"].([]any)
+	if !ok || len(scheme) != 2 || scheme[0] != "request:1-10" {
+		t.Fatalf("padding_scheme must be rendered verbatim, got %v", inbound["padding_scheme"])
+	}
+
+	node.Settings["padding_scheme"] = "request:1-10"
+	config, err = singbox.Render(testAppKey, []singbox.Node{node})
+	if err != nil {
+		t.Fatalf("render string scheme: %v", err)
+	}
+	if got := config["inbounds"].([]map[string]any)[0]["padding_scheme"]; got != "request:1-10" {
+		t.Fatalf("string padding_scheme must be rendered verbatim, got %v", got)
+	}
+
+	for _, empty := range []any{"", []any{}, nil, 42} {
+		node.Settings["padding_scheme"] = empty
+		config, err = singbox.Render(testAppKey, []singbox.Node{node})
+		if err != nil {
+			t.Fatalf("render empty scheme %v: %v", empty, err)
+		}
+		if _, has := config["inbounds"].([]map[string]any)[0]["padding_scheme"]; has {
+			t.Fatalf("empty/invalid padding_scheme %v must be omitted", empty)
 		}
 	}
 }

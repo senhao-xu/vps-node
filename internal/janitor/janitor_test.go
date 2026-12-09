@@ -305,3 +305,70 @@ func TestSweepEnforcesStorageCaps(t *testing.T) {
 		t.Fatalf("traffic records must be capped to 12, got %d", got)
 	}
 }
+
+func TestSweepReclaimsStaleDetectionRuns(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	serverID, err := f.repo.CreateServer(ctx, "s1", repo.ServerStatusActive)
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+
+	seedRun := func(typ string, requestedAt time.Time, state string, startedAt int64, finishedAt int64) int64 {
+		t.Helper()
+		res, err := f.db.ExecContext(ctx,
+			`INSERT INTO detection_runs (server_id, type, params_json, state, error, requested_at, started_at, finished_at)
+			 VALUES (?, ?, '', ?, '', ?, ?, ?)`,
+			serverID, typ, state, requestedAt.Unix(), startedAt, finishedAt)
+		if err != nil {
+			t.Fatalf("seed run: %v", err)
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			t.Fatalf("run id: %v", err)
+		}
+		return id
+	}
+
+	stalePending := seedRun("ip", now.Add(-time.Hour), "pending", 0, 0)
+	staleRunning := seedRun("unlock", now.Add(-2*time.Hour), "running", now.Add(-30*time.Minute).Unix(), 0)
+	freshPending := seedRun("back_route", now.Add(-time.Minute), "pending", 0, 0)
+	oldCompleted := seedRun("ip", now.AddDate(0, 0, -60), "completed", now.AddDate(0, 0, -60).Unix(), now.AddDate(0, 0, -60).Unix())
+	freshCompleted := seedRun("unlock", now.Add(-time.Hour), "completed", now.Add(-time.Hour).Unix(), now.Add(-time.Hour).Unix())
+
+	j := janitor.New(f.repo, time.Hour, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := j.Sweep(ctx); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+
+	assertState := func(id int64, want string) {
+		t.Helper()
+		var state string
+		if err := f.db.QueryRowContext(ctx, `SELECT state FROM detection_runs WHERE id = ?`, id).Scan(&state); err != nil {
+			t.Fatalf("read run %d: %v", id, err)
+		}
+		if state != want {
+			t.Fatalf("run %d state = %q, want %q", id, state, want)
+		}
+	}
+	// Stale pending/running runs are reclaimed to failed.
+	assertState(stalePending, "failed")
+	assertState(staleRunning, "failed")
+	// Fresh pending run stays pending and keeps its active-run slot.
+	assertState(freshPending, "pending")
+
+	// Old terminal runs are purged; recent ones survive.
+	if got := mustCount(t, f, `SELECT COUNT(*) FROM detection_runs WHERE id = ?`, oldCompleted); got != 0 {
+		t.Fatal("run finished beyond the retention window must be deleted")
+	}
+	assertState(freshCompleted, "completed")
+
+	// The reclaimed slots allow new runs of the same types again.
+	for _, typ := range []string{"ip", "unlock"} {
+		if _, err := f.repo.CreateDetectionRun(ctx, serverID, typ, "", now); err != nil {
+			t.Fatalf("create %s run after reclaim: %v", typ, err)
+		}
+	}
+}

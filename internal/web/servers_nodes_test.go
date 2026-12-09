@@ -1156,8 +1156,10 @@ func TestNodeCopyReusesSourceAndStartsDisabled(t *testing.T) {
 	if copyID == sourceID {
 		t.Fatal("copy must be a new node")
 	}
-	if e.revision(t, serverID) <= revBefore {
-		t.Fatal("copy must bump the server revision")
+	// A copy starts disabled and cannot affect any agent's runtime config,
+	// so it must not bump the server revision.
+	if e.revision(t, serverID) != revBefore {
+		t.Fatalf("copy must not bump the server revision, before=%d after=%d", revBefore, e.revision(t, serverID))
 	}
 
 	source, err := e.repo.GetNode(ctx, sourceID)

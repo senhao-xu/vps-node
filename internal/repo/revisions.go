@@ -26,7 +26,30 @@ func (r *Repo) BumpServerRevision(ctx context.Context, serverID int64) (int64, e
 	return r.GetServerRevision(ctx, serverID)
 }
 
+// ReconcileServerExpiry bumps the server revision once per checkpoint window
+// when an active user's expiry/start boundary crossed inside it. The common
+// heartbeat case (checkpoint still current) is answered with a plain read:
+// the DSN opens write transactions eagerly, so the write tx is only entered
+// when the revision row is missing or the checkpoint must advance.
 func (r *Repo) ReconcileServerExpiry(ctx context.Context, serverID int64, now time.Time) (int64, error) {
+	var revision, checkedAt int64
+	err := r.DB.QueryRowContext(ctx,
+		`SELECT revision, expiry_checked_at FROM server_revisions WHERE server_id = ?`, serverID).Scan(&revision, &checkedAt)
+	switch {
+	case err == nil:
+		if now.Unix() <= checkedAt {
+			return revision, nil
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		// Missing revision row: agents still read revision 0; the tx below
+		// seeds the row and reconciles any pending boundary change.
+	default:
+		return 0, mapErr(err)
+	}
+	return r.reconcileServerExpiryTx(ctx, serverID, now)
+}
+
+func (r *Repo) reconcileServerExpiryTx(ctx context.Context, serverID int64, now time.Time) (int64, error) {
 	var revision int64
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO server_revisions (server_id, revision, updated_at)

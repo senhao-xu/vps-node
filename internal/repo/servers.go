@@ -35,6 +35,7 @@ type Server struct {
 	UptimeSeconds               int64
 	AgentVersion                string
 	LastSeenAt                  *time.Time
+	LastApplyError              string
 	CreatedAt                   time.Time
 	UpdatedAt                   time.Time
 }
@@ -46,7 +47,7 @@ const (
 )
 
 const serverSelect = `SELECT id, name, notes, public_visible, offline_notify, ipv6, observed_ip, observed_ipv6, traffic_accounting, traffic_reset_day, traffic_correction_bytes, traffic_correction_cycle_start, billing_cycle, ip, region, price_cents, price_currency, traffic_limit_bytes, traffic_used_bytes, expires_at, sort_order, status, cpu_percent, memory_percent, disk_percent, uptime_seconds,
-		     agent_version, last_seen_at, created_at, updated_at
+		     agent_version, last_seen_at, last_apply_error, created_at, updated_at
 		     FROM servers`
 
 func getServerExec(ctx context.Context, q execer, id int64) (Server, error) {
@@ -173,7 +174,7 @@ func scanServer(scan func(dest ...any) error) (Server, error) {
 	var createdAt, updatedAt int64
 	var publicVisible, offlineNotify int
 	err := scan(&s.ID, &s.Name, &s.Notes, &publicVisible, &offlineNotify, &s.IPv6, &s.ObservedIP, &s.ObservedIPv6, &s.TrafficAccounting, &s.TrafficResetDay, &s.TrafficCorrectionBytes, &s.TrafficCorrectionCycleStart, &s.BillingCycle, &s.IP, &s.Region, &s.PriceCents, &s.PriceCurrency, &s.TrafficLimitBytes, &s.TrafficUsedBytes, &expiresAt, &s.SortOrder, &s.Status, &s.CPUPercent, &s.MemoryPercent, &s.DiskPercent,
-		&s.UptimeSeconds, &s.AgentVersion, &lastSeenAt, &createdAt, &updatedAt)
+		&s.UptimeSeconds, &s.AgentVersion, &lastSeenAt, &s.LastApplyError, &createdAt, &updatedAt)
 	if err != nil {
 		return Server{}, mapErr(err)
 	}

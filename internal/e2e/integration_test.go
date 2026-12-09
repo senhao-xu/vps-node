@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -20,6 +21,19 @@ import (
 	"vps-node/internal/agentclient"
 	kernelsingbox "vps-node/internal/kernel/singbox"
 )
+
+// freePort reserves an ephemeral port and releases it, so seeded node listen
+// ports can actually bind in unprivileged test environments.
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve free port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
 
 func seedProtocols(t *testing.T) (env *panelEnv, cookie *http.Cookie, agentKey string) {
 	t.Helper()
@@ -46,8 +60,9 @@ func seedProtocols(t *testing.T) (env *panelEnv, cookie *http.Cookie, agentKey s
 	}, cookie)
 	ssID := int64(out["id"].(float64))
 
+	vlessPort := freePort(t)
 	_, out = env.do("POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "full01.example.com", "name": "VLESS", "protocol": "vless", "port": 443,
+		"server_id": serverID, "address": "full01.example.com", "name": "VLESS", "protocol": "vless", "port": vlessPort,
 		"settings": map[string]any{
 			"private_key":      privateKey,
 			"reality_settings": map[string]any{"server_name": "example.com", "short_id": "0123abcd"},

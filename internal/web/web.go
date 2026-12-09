@@ -147,7 +147,7 @@ func (h *Handler) registerAgentRoutes(mux *http.ServeMux) {
 }
 
 func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/admin/login", h.handleLogin)
+	mux.HandleFunc("POST /api/admin/login", adminauth.SameOrigin(http.HandlerFunc(h.handleLogin)).ServeHTTP)
 	mux.HandleFunc("POST /api/admin/logout", h.requireAdmin(h.handleLogout))
 	mux.HandleFunc("GET /api/admin/me", h.requireAdmin(h.handleMe))
 
@@ -257,6 +257,10 @@ func (h *Handler) ensureAdmin(ctx context.Context) error {
 
 func (h *Handler) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !adminauth.SameOriginRequest(r) {
+			writeErr(w, errForbidden("cross-site request rejected"))
+			return
+		}
 		cookie, err := r.Cookie(adminauth.CookieName)
 		if err != nil || cookie.Value == "" {
 			writeErr(w, errUnauthorized("admin session required"))

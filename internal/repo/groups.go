@@ -537,6 +537,36 @@ func (r *Repo) ListEffectiveNodeIDsByUser(ctx context.Context, userID int64) ([]
 		`SELECT node_id FROM `+effectiveUserNodesSQL+` WHERE user_id = ? ORDER BY node_id`, userID)
 }
 
+// ListEffectiveNodeIDsByUsers is the batch form of
+// ListEffectiveNodeIDsByUser: one query over the same direct ∪ group
+// subquery, with node ids per user ordered ascending. Users without any
+// grant map to an empty slice, matching the per-user query.
+func (r *Repo) ListEffectiveNodeIDsByUsers(ctx context.Context, userIDs []int64) (map[int64][]int64, error) {
+	unique := dedupeInt64(userIDs)
+	out := make(map[int64][]int64, len(unique))
+	for _, id := range unique {
+		out[id] = []int64{}
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	rows, err := r.DB.QueryContext(ctx,
+		`SELECT user_id, node_id FROM `+effectiveUserNodesSQL+` WHERE user_id IN (`+inPlaceholders(len(unique))+`) ORDER BY user_id, node_id`,
+		int64Args(unique)...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var userID, nodeID int64
+		if err := rows.Scan(&userID, &nodeID); err != nil {
+			return nil, mapErr(err)
+		}
+		out[userID] = append(out[userID], nodeID)
+	}
+	return out, rows.Err()
+}
+
 // ListGroupNodeIDsByUser returns node ids the user inherits from groups only.
 func (r *Repo) ListGroupNodeIDsByUser(ctx context.Context, userID int64) ([]int64, error) {
 	return queryInt64s(ctx, r.DB,

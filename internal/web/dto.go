@@ -221,6 +221,7 @@ type serverDTO struct {
 	UptimeSeconds        int64   `json:"uptime_seconds"`
 	AgentVersion         string  `json:"agent_version"`
 	LastSeenAt           *string `json:"last_seen_at"`
+	LastApplyError       string  `json:"last_apply_error"`
 	NodeCount            int64   `json:"node_count"`
 	OnlineUsers          int64   `json:"online_users"`
 	CreatedAt            string  `json:"created_at"`
@@ -274,6 +275,7 @@ func toServerDTO(s repo.Server, nodeCount, onlineUsers int64) serverDTO {
 		UptimeSeconds:     s.UptimeSeconds,
 		AgentVersion:      s.AgentVersion,
 		LastSeenAt:        rfc3339Ptr(s.LastSeenAt),
+		LastApplyError:    s.LastApplyError,
 		NodeCount:         nodeCount,
 		OnlineUsers:       onlineUsers,
 		CreatedAt:         rfc3339(s.CreatedAt),

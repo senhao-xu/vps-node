@@ -562,3 +562,122 @@ func TestDetectionRunRejectsUnknownType(t *testing.T) {
 		t.Fatalf("unexpected error type %s", got)
 	}
 }
+
+func TestFailStaleDetectionRuns(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	serverID := mustCreateServer(t, r, "s1")
+	now := time.Unix(1800000000, 0)
+
+	oldPending, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeIP, "", now.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("create old pending: %v", err)
+	}
+	oldRunning, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeUnlock, "", now.Add(-2*time.Hour))
+	if err != nil {
+		t.Fatalf("create old running: %v", err)
+	}
+	if err := r.ClaimDetectionRun(ctx, oldRunning.ID, now.Add(-time.Hour)); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	// Claim time (started_at) keys the stale horizon for running runs.
+	freshPending, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeBackRoute, "", now)
+	if err != nil {
+		t.Fatalf("create fresh pending: %v", err)
+	}
+
+	failed, err := r.FailStaleDetectionRuns(ctx, now.Add(-15*time.Minute))
+	if err != nil {
+		t.Fatalf("fail stale: %v", err)
+	}
+	if failed != 2 {
+		t.Fatalf("expected 2 stale runs failed, got %d", failed)
+	}
+
+	stalePending, _ := r.GetDetectionRun(ctx, oldPending.ID)
+	if stalePending.State != repo.DetectionStateFailed || stalePending.Error == "" || !stalePending.FinishedAt.Equal(now.Add(-15*time.Minute)) {
+		t.Fatalf("stale pending must be failed with reason and finish time: %+v", stalePending)
+	}
+	staleRunning, _ := r.GetDetectionRun(ctx, oldRunning.ID)
+	if staleRunning.State != repo.DetectionStateFailed || staleRunning.Error == "" {
+		t.Fatalf("stale running must be failed: %+v", staleRunning)
+	}
+	fresh, _ := r.GetDetectionRun(ctx, freshPending.ID)
+	if fresh.State != repo.DetectionStatePending {
+		t.Fatalf("fresh run must stay pending: %+v", fresh)
+	}
+
+	// Terminal runs are never touched and the sweep is idempotent.
+	failedAgain, err := r.FailStaleDetectionRuns(ctx, now.Add(-15*time.Minute))
+	if err != nil || failedAgain != 0 {
+		t.Fatalf("stale sweep must be idempotent: %d %v", failedAgain, err)
+	}
+
+	// Freeing the active-run slot allows a new run of the same type.
+	if _, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeIP, "", now.Add(time.Minute)); err != nil {
+		t.Fatalf("active slot must be free after reclaim: %v", err)
+	}
+}
+
+func TestDeleteOldDetectionRuns(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	serverID := mustCreateServer(t, r, "s1")
+	now := time.Unix(1800000000, 0)
+
+	oldCompleted, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeIP, "", now.Add(-48*time.Hour))
+	if err != nil {
+		t.Fatalf("create old: %v", err)
+	}
+	if err := r.CompleteDetectionRun(ctx, oldCompleted.ID, "", now.Add(-24*time.Hour)); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	oldFailed, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeUnlock, "", now.Add(-48*time.Hour))
+	if err != nil {
+		t.Fatalf("create old failed: %v", err)
+	}
+	if err := r.CompleteDetectionRun(ctx, oldFailed.ID, "boom", now.Add(-24*time.Hour)); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	freshCompleted, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeBackRoute, "", now.Add(-2*time.Hour))
+	if err != nil {
+		t.Fatalf("create fresh: %v", err)
+	}
+	if err := r.CompleteDetectionRun(ctx, freshCompleted.ID, "", now.Add(-time.Hour)); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+
+	deleted, err := r.DeleteOldDetectionRuns(ctx, now.Add(-2*time.Hour), 500)
+	if err != nil {
+		t.Fatalf("delete old: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("expected 2 old terminal runs deleted, got %d", deleted)
+	}
+	if _, err := r.GetDetectionRun(ctx, oldCompleted.ID); err == nil {
+		t.Fatal("old completed run must be deleted")
+	}
+	if _, err := r.GetDetectionRun(ctx, oldFailed.ID); err == nil {
+		t.Fatal("old failed run must be deleted")
+	}
+	if _, err := r.GetDetectionRun(ctx, freshCompleted.ID); err != nil {
+		t.Fatalf("fresh run must survive: %v", err)
+	}
+
+	// Bounded batches: a small limit deletes in slices until drained.
+	completed, _ := r.ListRecentDetectionRuns(ctx, serverID, 100)
+	deleted = 0
+	for {
+		n, err := r.DeleteOldDetectionRuns(ctx, now, 1)
+		if err != nil {
+			t.Fatalf("bounded delete: %v", err)
+		}
+		deleted += n
+		if n < 1 {
+			break
+		}
+	}
+	if deleted != int64(len(completed)) {
+		t.Fatalf("bounded drain must remove every terminal run: %d of %d", deleted, len(completed))
+	}
+}

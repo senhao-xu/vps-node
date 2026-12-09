@@ -101,3 +101,66 @@ func TestIngestVisitBatchIdempotentAndAggregates(t *testing.T) {
 		t.Fatalf("user filter must exclude other users, got %+v err=%v", foreign, err)
 	}
 }
+
+func TestVisitFiltersEscapeLikeWildcards(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	serverID := mustCreateServer(t, r, "s1")
+	nodeID := mustCreateNode(t, r, serverID, "n1", 443)
+	userID := mustCreateUser(t, r, "uuid-visit-like")
+	agentID, err := r.CreateAgent(ctx, serverID, "agent-hash", "")
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	at := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
+	records := []repo.NewVisitRecord{
+		{UserID: userID, NodeID: nodeID, ServerID: serverID, DestHost: "a%b.example.com", DestPort: 443, Network: "tcp", ClientIP: "10.0.0.1", CreatedAt: at},
+		{UserID: userID, NodeID: nodeID, ServerID: serverID, DestHost: "a_b.example.com", DestPort: 443, Network: "tcp", ClientIP: "10.0.0.2", CreatedAt: at},
+		{UserID: userID, NodeID: nodeID, ServerID: serverID, DestHost: "plain.example.com", DestPort: 443, Network: "tcp", ClientIP: "192.0.2.1", CreatedAt: at},
+	}
+	if _, dup, err := r.IngestVisitBatch(ctx, agentID, 1, serverID, records); err != nil || dup {
+		t.Fatalf("ingest: dup=%v err=%v", dup, err)
+	}
+
+	// A bare % wildcard filter must only match hosts containing a literal %.
+	visits, total, err := r.ListVisits(ctx, repo.VisitFilter{Host: "%"})
+	if err != nil {
+		t.Fatalf("percent filter: %v", err)
+	}
+	if total != 1 || len(visits) != 1 || visits[0].DestHost != "a%b.example.com" {
+		t.Fatalf("%% must be matched literally, got %d rows %+v", total, visits)
+	}
+
+	// _ must not act as a single-char wildcard.
+	_, total, err = r.ListVisits(ctx, repo.VisitFilter{Host: "a_b"})
+	if err != nil {
+		t.Fatalf("underscore filter: %v", err)
+	}
+	if total != 1 {
+		t.Fatalf("a_b must match only the literal a_b host, got %d rows", total)
+	}
+
+	visits, total, err = r.ListVisits(ctx, repo.VisitFilter{Host: "a%b.example"})
+	if err != nil || total != 1 || len(visits) != 1 || visits[0].DestHost != "a%b.example.com" {
+		t.Fatalf("literal %% host filter: %d %+v %v", total, visits, err)
+	}
+
+	visits, total, err = r.ListVisits(ctx, repo.VisitFilter{ClientIP: "10.0.0._"})
+	if err != nil || total != 0 {
+		t.Fatalf("client ip underscore filter must be literal: %d %v", total, err)
+	}
+	visits, total, err = r.ListVisits(ctx, repo.VisitFilter{ClientIP: "10.0.0."})
+	if err != nil || total != 2 {
+		t.Fatalf("client ip prefix filter: %d %+v %v", total, visits, err)
+	}
+
+	hosts, err := r.TopVisitHosts(ctx, repo.VisitFilter{Host: "a%b"}, 0, 10, repo.TopMetricHits)
+	if err != nil || len(hosts) != 1 || hosts[0].DestHost != "a%b.example.com" {
+		t.Fatalf("top hosts literal %% filter: %+v %v", hosts, err)
+	}
+	hosts, err = r.TopVisitHosts(ctx, repo.VisitFilter{Host: "zzz-no-match%"}, 0, 10, repo.TopMetricHits)
+	if err != nil || len(hosts) != 0 {
+		t.Fatalf("top hosts non-matching literal %% filter must be empty: %+v %v", hosts, err)
+	}
+}

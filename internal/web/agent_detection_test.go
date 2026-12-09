@@ -241,7 +241,7 @@ func TestAgentDetectionResultsLifecycle(t *testing.T) {
 
 	oversizedResults := make([]map[string]any, 65)
 	for i := range oversizedResults {
-		oversizedResults[i] = ipResultItem(fmt.Sprintf("source-%d", i))
+		oversizedResults[i] = ipResultItem("ip-api.com")
 	}
 	reject("results over cap", map[string]any{
 		"run_id": unknownRun, "type": "ip", "ok": true,
@@ -675,5 +675,107 @@ func TestAgentPendingIgnoresCompletedRuns(t *testing.T) {
 	}
 	if rawParams != "" {
 		t.Fatalf("run created without params must store empty params_json, got %q", rawParams)
+	}
+}
+
+func TestAgentDetectionResultsTypeMismatch(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+	serverID := e.seedServer(t, "s1")
+	token := e.agentKey(t, cookie, serverID)
+
+	resp, body := e.do(t, "POST", fmt.Sprintf("/api/servers/%d/detections/ip/run", serverID), map[string]any{}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create run: %d %s", resp.StatusCode, body)
+	}
+	runID := int64(jsonMap(t, body)["id"].(float64))
+
+	now := time.Now().UTC()
+	payload := detectionResultsPayload(runID, true, now, []map[string]any{
+		{"platform": "netflix", "status": "true", "region": "US"},
+	})
+	payload["type"] = "unlock"
+	resp, body = e.doAgent(t, "POST", "/api/agent/detection-results", payload, token)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("type mismatch must be 422 validation, got %d %s", resp.StatusCode, body)
+	}
+	run, err := e.repo.GetDetectionRun(ctx, runID)
+	if err != nil || run.State != repo.DetectionStatePending {
+		t.Fatalf("mismatched report must leave the run pending, got %+v %v", run, err)
+	}
+	if results, _ := e.repo.ListUnlockDetectionResults(ctx, serverID); len(results) != 0 {
+		t.Fatalf("mismatched report must not write unlock snapshots, got %+v", results)
+	}
+	if results, _ := e.repo.ListIPDetectionResults(ctx, serverID); len(results) != 0 {
+		t.Fatalf("mismatched report must not write ip snapshots, got %+v", results)
+	}
+}
+
+func TestAgentIPResultItemValidation(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+	serverID := e.seedServer(t, "s1")
+	token := e.agentKey(t, cookie, serverID)
+
+	resp, body := e.do(t, "POST", fmt.Sprintf("/api/servers/%d/detections/ip/run", serverID), map[string]any{}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create run: %d %s", resp.StatusCode, body)
+	}
+	runID := int64(jsonMap(t, body)["id"].(float64))
+	now := time.Now().UTC()
+
+	reject := func(name string, mutate func(map[string]any)) {
+		t.Helper()
+		item := ipResultItem("ip-api.com")
+		mutate(item)
+		payload := detectionResultsPayload(runID, true, now, []map[string]any{item})
+		resp, body := e.doAgent(t, "POST", "/api/agent/detection-results", payload, token)
+		if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+			t.Fatalf("%s must be 422 validation, got %d %s", name, resp.StatusCode, body)
+		}
+	}
+
+	reject("unknown source", func(item map[string]any) { item["source"] = "source-0" })
+	reject("empty source", func(item map[string]any) { item["source"] = "" })
+	reject("bad ip_version", func(item map[string]any) { item["ip_version"] = "v5" })
+	reject("overlong ip", func(item map[string]any) { item["ip"] = strings.Repeat("x", 65) })
+	reject("overlong asn", func(item map[string]any) { item["asn"] = strings.Repeat("A", 65) })
+	reject("overlong as_org", func(item map[string]any) { item["as_org"] = strings.Repeat("O", 65) })
+	reject("overlong city", func(item map[string]any) { item["city"] = strings.Repeat("C", 33) })
+	reject("overlong country", func(item map[string]any) { item["country"] = strings.Repeat("N", 33) })
+	reject("overlong ip_type", func(item map[string]any) { item["ip_type"] = strings.Repeat("T", 33) })
+	reject("overlong native", func(item map[string]any) { item["native"] = strings.Repeat("V", 33) })
+
+	run, err := e.repo.GetDetectionRun(ctx, runID)
+	if err != nil || run.State != repo.DetectionStatePending {
+		t.Fatalf("rejected items must leave the run pending, got %+v %v", run, err)
+	}
+
+	// One report carries all three valid items; the run completes once.
+	items := []map[string]any{ipResultItem("ip2location.io")}
+	v6 := ipResultItem("ip.net.coffee")
+	v6["ip_version"] = "v6"
+	items = append(items, v6)
+	noVersion := ipResultItem("ippure.com")
+	noVersion["ip_version"] = ""
+	items = append(items, noVersion)
+	payload := detectionResultsPayload(runID, true, now, items)
+	resp, body = e.doAgent(t, "POST", "/api/agent/detection-results", payload, token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("valid items must be accepted, got %d %s", resp.StatusCode, body)
+	}
+	results, err := e.repo.ListIPDetectionResults(ctx, serverID)
+	if err != nil || len(results) != 3 {
+		t.Fatalf("expected 3 snapshots, got %d %v", len(results), err)
+	}
+	for _, res := range results {
+		if res.Source == "ippure.com" && res.IPVersion != "v4" {
+			t.Fatalf("empty ip_version must be accepted and default to v4 on upsert, got %q", res.IPVersion)
+		}
+		if res.Source == "ip.net.coffee" && res.IPVersion != "v6" {
+			t.Fatalf("explicit v6 must be preserved, got %q", res.IPVersion)
+		}
 	}
 }

@@ -9,14 +9,14 @@ import (
 func TestProxyToOutboundSnellV6(t *testing.T) {
 	outbound, err := singbox.ProxyToOutbound(map[string]any{
 		"name": "ext-snell", "type": "snell", "server": "snell.example.com", "port": 11080,
-		"psk": "ext-psk", "version": 6, "userkey": "11111111-2222-3333-4444-555555555555",
+		"psk": "ext-snell-psk", "version": 6, "userkey": "11111111-2222-3333-4444-555555555555",
 		"mode": "unshaped", "reuse": true,
 	})
 	if err != nil {
 		t.Fatalf("convert snell v6: %v", err)
 	}
 	if outbound["type"] != "snell" || outbound["server"] != "snell.example.com" ||
-		outbound["server_port"] != 11080 || outbound["version"] != 6 || outbound["psk"] != "ext-psk" {
+		outbound["server_port"] != 11080 || outbound["version"] != 6 || outbound["psk"] != "ext-snell-psk" {
 		t.Fatalf("unexpected snell outbound: %+v", outbound)
 	}
 	if outbound["userkey"] != "11111111-2222-3333-4444-555555555555" || outbound["mode"] != "unshaped" || outbound["reuse"] != true {
@@ -34,7 +34,7 @@ func TestProxyToOutboundSnellV6(t *testing.T) {
 func TestProxyToOutboundSnellV4Obfs(t *testing.T) {
 	outbound, err := singbox.ProxyToOutbound(map[string]any{
 		"name": "ext-snell", "type": "snell", "server": "snell.example.com", "port": 12345,
-		"psk":       "ext-psk",
+		"psk":       "ext-snell-psk",
 		"obfs-opts": map[string]any{"mode": "http", "host": "obfs.example.com"},
 	})
 	if err != nil {

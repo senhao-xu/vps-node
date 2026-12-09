@@ -207,7 +207,7 @@ func Render(appKey []byte, nodes []Node, chains ...ChainExit) (map[string]any, e
 	inbounds := make([]map[string]any, 0, len(nodes))
 	nodeByID := make(map[int64]Node, len(nodes))
 	for _, n := range nodes {
-		if (n.Protocol == ProtocolHTTP || n.Protocol == ProtocolSocks) && len(n.Users) == 0 && len(n.Relays) == 0 {
+		if (n.Protocol == ProtocolHTTP || n.Protocol == ProtocolSocks || n.Protocol == ProtocolSnell) && len(n.Users) == 0 && len(n.Relays) == 0 {
 			continue
 		}
 		inbound, err := renderInbound(appKey, n)
@@ -462,14 +462,44 @@ func renderAnyTLS(appKey []byte, n Node) (map[string]any, error) {
 		tls["certificate"] = strings.Split(certificate, "\n")
 		tls["key"] = strings.Split(privateKey, "\n")
 	}
-	return map[string]any{
+	inbound := map[string]any{
 		"type":        ProtocolAnyTLS,
 		"tag":         inboundTag(n),
 		"listen":      "::",
 		"listen_port": n.Port,
 		"users":       users,
 		"tls":         tls,
-	}, nil
+	}
+	if scheme := nonEmptySetting(n.Settings, "padding_scheme"); scheme != nil {
+		inbound["padding_scheme"] = scheme
+	}
+	return inbound, nil
+}
+
+// nonEmptySetting returns the setting value when it is a non-empty string or a
+// non-empty slice (padding_scheme is stored as either), and nil otherwise.
+func nonEmptySetting(m map[string]any, key string) any {
+	value, ok := m[key]
+	if !ok || value == nil {
+		return nil
+	}
+	switch v := value.(type) {
+	case string:
+		if v == "" {
+			return nil
+		}
+	case []any:
+		if len(v) == 0 {
+			return nil
+		}
+	case []string:
+		if len(v) == 0 {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return value
 }
 
 func renderSOCKS(appKey []byte, n Node) (map[string]any, error) {
@@ -547,7 +577,8 @@ func httpServerTLS(n Node) map[string]any {
 
 // renderSnell renders a Snell v6 multi-user inbound. Every eligible user and
 // relay entry becomes a named user so the tracker can attribute traffic via
-// metadata.User; with no users at all sing-box degrades to shared-psk mode.
+// metadata.User; Render skips the inbound entirely when neither exists, so an
+// empty users list (psk-only open mode) is never reachable from here.
 func renderSnell(appKey []byte, n Node) (map[string]any, error) {
 	psk := SettingString(n.Secret, "psk")
 	if psk == "" {

@@ -59,6 +59,25 @@ func userinfoPassword(u *url.Userinfo) string {
 	return u.Username()
 }
 
+// sanitizeURLError strips everything after the host from every *url.Error in
+// the error chain. url.Parse (and every transport hop, via client.Do) embeds
+// the raw URL — including userinfo passwords, UUIDs and query-string tokens —
+// in its errors, and those errors reach logs through the share-link parsers
+// and subscription fetcher. Redacting recursively closes every path through
+// which a credential-carrying link or subscription URL could reach logs or
+// error responses.
+func sanitizeURLError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	redacted := ""
+	if parsed, parseErr := url.Parse(ue.URL); parseErr == nil && parsed.Host != "" {
+		redacted = parsed.Scheme + "://" + parsed.Host
+	}
+	return &url.Error{Op: ue.Op, URL: redacted, Err: sanitizeURLError(ue.Err)}
+}
+
 func parseShadowsocksURI(line string) (map[string]any, error) {
 	_, rest, _ := strings.Cut(line, "://")
 	name := ""
@@ -136,7 +155,7 @@ func splitSSUserinfo(userinfo string, alreadyDecoded bool) (string, string, erro
 func parseVLESSURI(line string) (map[string]any, error) {
 	u, err := url.Parse(line)
 	if err != nil {
-		return nil, fmt.Errorf("invalid vless link: %w", err)
+		return nil, fmt.Errorf("invalid vless link: %w", sanitizeURLError(err))
 	}
 	server, port, err := splitHostPort(u.Host)
 	if err != nil {
@@ -187,7 +206,7 @@ func parseVLESSURI(line string) (map[string]any, error) {
 func parseHysteria2URI(line string) (map[string]any, error) {
 	u, err := url.Parse(line)
 	if err != nil {
-		return nil, fmt.Errorf("invalid hysteria2 link: %w", err)
+		return nil, fmt.Errorf("invalid hysteria2 link: %w", sanitizeURLError(err))
 	}
 	server, port, err := splitHostPort(u.Host)
 	if err != nil {
@@ -224,7 +243,7 @@ func parseHysteria2URI(line string) (map[string]any, error) {
 func parseAnyTLSURI(line string) (map[string]any, error) {
 	u, err := url.Parse(line)
 	if err != nil {
-		return nil, fmt.Errorf("invalid anytls link: %w", err)
+		return nil, fmt.Errorf("invalid anytls link: %w", sanitizeURLError(err))
 	}
 	server, port, err := splitHostPort(u.Host)
 	if err != nil {
@@ -256,7 +275,7 @@ func parseAnyTLSURI(line string) (map[string]any, error) {
 func parseHTTPURI(line, scheme string) (map[string]any, error) {
 	u, err := url.Parse(line)
 	if err != nil {
-		return nil, fmt.Errorf("invalid http link: %w", err)
+		return nil, fmt.Errorf("invalid http link: %w", sanitizeURLError(err))
 	}
 	if u.Path != "" && u.Path != "/" {
 		return nil, fmt.Errorf("invalid http link: unexpected path")
@@ -294,7 +313,7 @@ func parseHTTPURI(line, scheme string) (map[string]any, error) {
 func parseSOCKSURI(line string) (map[string]any, error) {
 	u, err := url.Parse(line)
 	if err != nil {
-		return nil, fmt.Errorf("invalid socks link: %w", err)
+		return nil, fmt.Errorf("invalid socks link: %w", sanitizeURLError(err))
 	}
 	server, port, err := splitHostPort(u.Host)
 	if err != nil {
@@ -335,7 +354,7 @@ func parseSOCKSURI(line string) (map[string]any, error) {
 func parseTrojanURI(line string) (map[string]any, error) {
 	u, err := url.Parse(line)
 	if err != nil {
-		return nil, fmt.Errorf("invalid trojan link: %w", err)
+		return nil, fmt.Errorf("invalid trojan link: %w", sanitizeURLError(err))
 	}
 	server, port, err := splitHostPort(u.Host)
 	if err != nil {

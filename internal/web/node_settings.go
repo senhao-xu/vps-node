@@ -156,36 +156,39 @@ func (h *Handler) buildNodeSettings(protocol string, raw json.RawMessage, curren
 }
 
 func flattenSettings(protocol string, input map[string]any, schema map[string]settingField, out map[string]any) error {
-	var walk func(prefix string, value any) error
-	walk = func(prefix string, value any) error {
+	var walk func(prefix string, value any) (bool, error)
+	walk = func(prefix string, value any) (bool, error) {
 		if field, ok := schema[prefix]; ok {
 			normalized, err := field.validate(value)
 			if err != nil {
-				return err
+				return false, err
 			}
 			out[prefix] = normalized
-			return nil
-		}
-		if value == nil {
-			return errValidation(fmt.Sprintf("unknown settings field %q for %s", prefix, protocol))
+			return true, nil
 		}
 		obj, ok := value.(map[string]any)
 		if !ok {
-			return errValidation(fmt.Sprintf("unknown settings field %q for %s", prefix, protocol))
+			return false, errValidation(fmt.Sprintf("unknown settings field %q for %s", prefix, protocol))
 		}
+		matched := false
 		for key, child := range obj {
 			next := key
 			if prefix != "" {
 				next = prefix + "." + key
 			}
-			if err := walk(next, child); err != nil {
-				return err
+			childMatched, err := walk(next, child)
+			if err != nil {
+				return false, err
 			}
+			matched = matched || childMatched
 		}
-		return nil
+		if !matched {
+			return false, errValidation(fmt.Sprintf("unknown settings field %q for %s", prefix, protocol))
+		}
+		return true, nil
 	}
 	for key, value := range input {
-		if err := walk(key, value); err != nil {
+		if _, err := walk(key, value); err != nil {
 			return err
 		}
 	}

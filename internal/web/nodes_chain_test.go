@@ -286,3 +286,69 @@ func TestNodeChainErrorMapping(t *testing.T) {
 		t.Fatalf("delete node: %v", err)
 	}
 }
+
+func TestNodeChainDisabledExitAllowsEntryEdits(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	serverA := e.seedServer(t, "entry-server")
+	serverB := e.seedServer(t, "exit-server")
+
+	exitID := seedSSNode(t, e, cookie, serverB, "exit", 21001, nil)
+	entryID := seedSSNode(t, e, cookie, serverA, "entry", 11001, exitID)
+
+	resp, body := e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", exitID), map[string]any{
+		"status": "disabled",
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("disable exit: %d %s", resp.StatusCode, body)
+	}
+
+	// A partial update that does not touch the chain target must succeed even
+	// though the exit is disabled: rename…
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", entryID), map[string]any{
+		"name": "entry-renamed",
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rename with disabled exit must pass, got %d %s", resp.StatusCode, body)
+	}
+	if jsonMap(t, body)["name"] != "entry-renamed" {
+		t.Fatalf("rename did not apply: %s", body)
+	}
+
+	// …disable the entry…
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", entryID), map[string]any{
+		"status": "disabled",
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("disable entry with disabled exit must pass, got %d %s", resp.StatusCode, body)
+	}
+
+	// …and change unrelated protocol settings.
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", entryID), map[string]any{
+		"settings": map[string]any{"cipher": "2022-blake3-aes-256-gcm", "password": "another-password-1"},
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("settings edit with disabled exit must pass, got %d %s", resp.StatusCode, body)
+	}
+
+	// Re-selecting the same disabled exit is unchanged and must not be blocked.
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", entryID), map[string]any{
+		"chain_node_id": exitID,
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unchanged chain target must not be re-validated, got %d %s", resp.StatusCode, body)
+	}
+
+	// Selecting a different disabled exit is a new target and stays 422.
+	disabled2 := seedSSNode(t, e, cookie, serverB, "exit-2", 21002, nil)
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", disabled2), map[string]any{"status": "disabled"}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("disable exit-2: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", entryID), map[string]any{
+		"chain_node_id": disabled2,
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("changed disabled target must be 422, got %d %s", resp.StatusCode, body)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func fastDelays(c *Client) {
@@ -134,6 +135,48 @@ func TestRetriesExhausted(t *testing.T) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadGateway {
 		t.Fatalf("last error should be the final APIError, got %v", err)
+	}
+}
+
+func TestNonJSONErrorBodyIsCompactedAndTruncated(t *testing.T) {
+	page := "<html>\n" + strings.Repeat("<p>service temporarily unavailable </p>\n", 300) + "</html>"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(page))
+	}))
+	defer ts.Close()
+
+	c, _ := New(ts.URL)
+	fastDelays(c)
+
+	_, err := c.Heartbeat(context.Background(), HeartbeatRequest{Version: "0.1.0"})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected APIError, got %v", err)
+	}
+	if apiErr.Message == "" {
+		t.Fatal("error message must not be empty")
+	}
+	if len(apiErr.Message) > 512 {
+		t.Fatalf("error message must be truncated to 512 bytes, got %d", len(apiErr.Message))
+	}
+	if strings.Contains(apiErr.Message, "\n") || strings.Contains(apiErr.Message, "  ") {
+		t.Fatalf("error message must be whitespace-compacted: %q", apiErr.Message[:100])
+	}
+	if !strings.HasPrefix(apiErr.Message, "<html>") {
+		t.Fatalf("unexpected compacted message start: %q", apiErr.Message[:20])
+	}
+}
+
+func TestCompactErrorBodyPreservesRuneBoundary(t *testing.T) {
+	s := strings.Repeat("中", 400) // 1200 bytes of 3-byte runes
+	got := compactErrorBody([]byte(s))
+	if len(got) != 510 { // 170 whole runes fit in 512 bytes
+		t.Fatalf("compaction must keep whole runes within 512 bytes, got %d bytes", len(got))
+	}
+	if !utf8.ValidString(got) {
+		t.Fatal("compacted message must stay valid UTF-8")
 	}
 }
 

@@ -2,7 +2,10 @@ package subscription
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -165,5 +168,28 @@ func TestParseShareURIRejectsMalformed(t *testing.T) {
 				t.Fatalf("expected error for %q", raw)
 			}
 		})
+	}
+}
+
+func TestParseShareURIErrorsNeverEmbedRawLink(t *testing.T) {
+	const secret = "s3cr3t-passw0rd"
+	// The control character makes url.Parse fail while embedding the raw link
+	// (with userinfo credentials) in its error; every scheme must redact it.
+	for _, scheme := range []string{"vless", "hysteria2", "hy2", "anytls", "http", "https", "socks", "socks5", "trojan"} {
+		raw := scheme + "://user:" + secret + "@host.example.com:443/\x7f"
+		_, err := ParseShareURI(raw)
+		if err == nil {
+			t.Fatalf("expected error for %q", scheme)
+		}
+		if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "host.example.com:443/\x7f") {
+			t.Fatalf("%s parse error leaked the raw link: %v", scheme, err)
+		}
+	}
+
+	// The redaction keeps the *url.Error chain intact (errors.As still works).
+	_, err := ParseShareURI("vless://user:" + secret + "@host.example.com:443/\x7f")
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		t.Fatalf("redaction must preserve the url.Error type, got %T", err)
 	}
 }

@@ -8,7 +8,7 @@ import { listNodes } from '@/api/nodes'
 import { getUserCustomNodes, listCustomNodes } from '@/api/customNodes'
 import { listServers } from '@/api/servers'
 import { listGroups } from '@/api/groups'
-import { errorMessage } from '@/api/http'
+import { ApiError, errorMessage } from '@/api/http'
 import type {
   CustomNode,
   CustomNodeEntrySelection,
@@ -105,7 +105,7 @@ async function loadCore() {
   } catch (err) {
     if (seq !== loadSeq) return
     error.value = errorMessage(err)
-    if ((err as { status?: number }).status === 404) {
+    if (err instanceof ApiError && err.status === 404) {
       void router.replace('/users')
     }
   } finally {
@@ -146,6 +146,21 @@ function onNodesSaved(
   toast.show('节点授权已保存', 'success')
 }
 
+// Silent counterpart of onNodesSaved: after a partially failed save the panel
+// refetches the server state and echoes it here so the parent keeps matching
+// what is actually stored (no success toast — the panel shows the failure).
+function onNodesResynced(
+  nodeIds: number[],
+  customNodeIds: number[],
+  customNodeEntriesValue: CustomNodeEntrySelection[],
+  groupCustomNodeEntriesValue: CustomNodeEntrySelection[],
+) {
+  authorizedNodeIds.value = nodeIds
+  authorizedCustomNodeIds.value = customNodeIds
+  customNodeEntries.value = customNodeEntriesValue
+  groupCustomNodeEntries.value = groupCustomNodeEntriesValue
+}
+
 function onGroupsSaved(groupIds: number[]) {
   if (user.value) {
     user.value = { ...user.value, group_ids: groupIds }
@@ -157,7 +172,9 @@ function onGroupsSaved(groupIds: number[]) {
 async function toggleUserStatus() {
   const current = user.value
   if (!current) return
-  const next: UserStatus = current.status === 'disabled' ? 'active' : 'disabled'
+  // Decide by `active`, not `disabled`: an expired user must toggle to
+  // active (「启用」), never flip into a disabled state by accident.
+  const next: UserStatus = current.status === 'active' ? 'disabled' : 'active'
   statusUpdating.value = true
   error.value = ''
   try {
@@ -229,12 +246,12 @@ onMounted(() => {
           <button
             type="button"
             class="btn secondary"
-            :class="{ danger: user.status !== 'disabled' }"
+            :class="{ danger: user.status === 'active' }"
             :disabled="statusUpdating"
             @click="toggleUserStatus"
           >
             <Power :size="14" />
-            {{ user.status === 'disabled' ? '启用' : '禁用' }}
+            {{ user.status === 'active' ? '禁用' : '启用' }}
           </button>
           <button
             type="button"
@@ -304,6 +321,7 @@ onMounted(() => {
         :group-custom-node-ids="groupCustomNodeIds"
         :group-custom-node-entries="groupCustomNodeEntries"
         @saved="onNodesSaved"
+        @resynced="onNodesResynced"
       />
       <UserDevices
         :user-id="user.id"

@@ -487,7 +487,7 @@ async function submit() {
           v-if="submitting"
           size="sm"
         />
-        {{ savedWarnings.length > 0 ? '完成' : submitting ? '保存中…' : '保存' }}
+        {{ savedWarnings.length > 0 ? '完成' : '保存' }}
       </button>
     </template>
   </ModalDialog>

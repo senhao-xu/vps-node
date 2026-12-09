@@ -3,7 +3,6 @@ package subscription
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,6 +29,13 @@ const (
 var errTooManyRedirects = fmt.Errorf("too many redirects")
 
 func newFetchClient(insecureSkipVerify bool) *http.Client {
+	// Clone the default transport so environment proxies, HTTP/2 and the
+	// default idle-connection tuning are preserved; only an admin opt-in
+	// disables upstream certificate verification.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if insecureSkipVerify {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // admin opt-in for self-signed upstreams
+	}
 	return &http.Client{
 		Timeout: FetchTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -38,9 +44,7 @@ func newFetchClient(insecureSkipVerify bool) *http.Client {
 			}
 			return nil
 		},
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: insecureSkipVerify},
-		},
+		Transport: transport,
 	}
 }
 
@@ -81,7 +85,7 @@ func FetchSubscriptionWithMeta(ctx context.Context, rawURL, userAgent string, in
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		// url.Parse embeds the raw (possibly token-carrying) URL in its error.
-		return FetchResult{}, fmt.Errorf("invalid subscription URL: %w", sanitizeFetchError(err))
+		return FetchResult{}, fmt.Errorf("invalid subscription URL: %w", sanitizeURLError(err))
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return FetchResult{}, fmt.Errorf("subscription URL must be http or https")
@@ -91,7 +95,7 @@ func FetchSubscriptionWithMeta(ctx context.Context, rawURL, userAgent string, in
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return FetchResult{}, fmt.Errorf("build subscription request: %w", sanitizeFetchError(err))
+		return FetchResult{}, fmt.Errorf("build subscription request: %w", sanitizeURLError(err))
 	}
 	if userAgent == "" {
 		userAgent = DefaultUserAgent
@@ -103,7 +107,7 @@ func FetchSubscriptionWithMeta(ctx context.Context, rawURL, userAgent string, in
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return FetchResult{}, fmt.Errorf("fetch subscription: %w", sanitizeFetchError(err))
+		return FetchResult{}, fmt.Errorf("fetch subscription: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -148,7 +152,9 @@ func NormalizeFetchedContent(content string) (links []string, proxies []map[stri
 }
 
 // extractClashProxies returns the proxies: sequence of a Clash YAML document,
-// or nil when the content is not such a document.
+// or nil when the content is not such a document (or no entry survives
+// validation). Entries without name/server/type are skipped individually so a
+// single malformed upstream proxy no longer discards the whole subscription.
 func extractClashProxies(content string) []map[string]any {
 	var doc map[string]any
 	if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
@@ -162,15 +168,18 @@ func extractClashProxies(content string) []map[string]any {
 	for _, item := range raw {
 		proxy, ok := item.(map[string]any)
 		if !ok {
-			return nil
+			continue
 		}
 		name, _ := proxy["name"].(string)
 		server, _ := proxy["server"].(string)
 		proxyType, _ := proxy["type"].(string)
 		if name == "" || server == "" || proxyType == "" {
-			return nil
+			continue
 		}
 		proxies = append(proxies, proxy)
+	}
+	if len(proxies) == 0 {
+		return nil
 	}
 	return proxies
 }
@@ -200,22 +209,4 @@ func SplitLinkLines(content string) []string {
 		}
 	}
 	return lines
-}
-
-// sanitizeFetchError strips everything after the host from every *url.Error in
-// the error chain: client.Do wraps each redirect hop in a nested *url.Error,
-// and url.Parse / http.NewRequestWithContext embed the raw URL (including
-// query-string tokens) in their errors. Redacting recursively closes every
-// path through which a token-carrying subscription URL could reach logs or
-// error responses.
-func sanitizeFetchError(err error) error {
-	var ue *url.Error
-	if !errors.As(err, &ue) {
-		return err
-	}
-	redacted := ""
-	if parsed, parseErr := url.Parse(ue.URL); parseErr == nil && parsed.Host != "" {
-		redacted = parsed.Scheme + "://" + parsed.Host
-	}
-	return &url.Error{Op: ue.Op, URL: redacted, Err: sanitizeFetchError(ue.Err)}
 }

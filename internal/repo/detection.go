@@ -15,6 +15,8 @@ const (
 	DetectionStateRunning   = "running"
 	DetectionStateCompleted = "completed"
 	DetectionStateFailed    = "failed"
+
+	staleDetectionRunError = "detection run timed out"
 )
 
 const detectionRunSelect = `SELECT id, server_id, type, params_json, state, error, requested_at, started_at, finished_at FROM detection_runs`
@@ -150,6 +152,33 @@ func (r *Repo) GetDetectionEpoch(ctx context.Context, serverID int64) (int64, er
 		return 0, mapErr(err)
 	}
 	return epoch, nil
+}
+
+// FailStaleDetectionRuns moves pending/running runs older than the given
+// horizon to the failed terminal state so the per-(server,type) active-run
+// slot frees up and the rows become retention candidates.
+func (r *Repo) FailStaleDetectionRuns(ctx context.Context, before time.Time) (int64, error) {
+	res, err := r.DB.ExecContext(ctx,
+		`UPDATE detection_runs SET state = 'failed', error = ?, finished_at = ?
+		 WHERE state IN ('pending', 'running')
+		   AND COALESCE(NULLIF(started_at, 0), requested_at) < ?`,
+		staleDetectionRunError, before.Unix(), before.Unix())
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	return res.RowsAffected()
+}
+
+// DeleteOldDetectionRuns deletes up to batchSize terminal runs whose end time
+// (finished_at, falling back to started_at/requested_at) precedes the cutoff.
+func (r *Repo) DeleteOldDetectionRuns(ctx context.Context, before time.Time, batchSize int64) (int64, error) {
+	return r.execDeleteBatch(ctx,
+		`DELETE FROM detection_runs WHERE id IN (
+			SELECT id FROM detection_runs
+			WHERE state IN ('completed', 'failed')
+			  AND COALESCE(NULLIF(finished_at, 0), NULLIF(started_at, 0), requested_at) < ?
+			LIMIT ?)`,
+		before.Unix(), batchSize)
 }
 
 type IPDetectionResult struct {

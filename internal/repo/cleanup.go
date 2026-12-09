@@ -2,6 +2,8 @@ package repo
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -51,10 +53,27 @@ func (r *Repo) CountTrafficRecords(ctx context.Context) (int64, error) {
 	return r.execCount(ctx, `SELECT COUNT(*) FROM traffic_records`)
 }
 
+// DeleteTrafficRecordsBeyondCap deletes up to limit of the oldest rows beyond
+// the keep-newest cap. The boundary is resolved once per call via a primary-key
+// DESC seek (the id of the newest row to delete), so each batch deletes by an
+// indexed id range instead of scanning OFFSET rows.
 func (r *Repo) DeleteTrafficRecordsBeyondCap(ctx context.Context, keep, limit int64) (int64, error) {
+	var cutoff int64
+	offset := keep
+	if offset < 0 {
+		offset = 0
+	}
+	err := r.DB.QueryRowContext(ctx,
+		`SELECT id FROM traffic_records ORDER BY id DESC LIMIT 1 OFFSET ?`, offset).Scan(&cutoff)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, mapErr(err)
+	}
 	return r.execDeleteBatch(ctx,
-		`DELETE FROM traffic_records WHERE id IN (SELECT id FROM traffic_records ORDER BY id DESC LIMIT ? OFFSET ?)`,
-		limit, keep)
+		`DELETE FROM traffic_records WHERE id IN (SELECT id FROM traffic_records WHERE id <= ? ORDER BY id LIMIT ?)`,
+		cutoff, limit)
 }
 
 func (r *Repo) execCount(ctx context.Context, query string) (int64, error) {

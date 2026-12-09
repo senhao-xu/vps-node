@@ -2,7 +2,10 @@ package adminauth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -265,5 +268,71 @@ func TestLimiterBoundsEntriesAndPrunesExpired(t *testing.T) {
 	l.Fail("ip|fresh", later)
 	if got := len(l.entries); got != 1 {
 		t.Fatalf("expected expired entries to be pruned, got %d", got)
+	}
+}
+
+func TestSameOriginRequest(t *testing.T) {
+	newReq := func(method string, headers map[string]string) *http.Request {
+		r := httptest.NewRequest(method, "https://panel.example.com/api/admin/me", nil)
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		return r
+	}
+	cases := []struct {
+		name string
+		req  *http.Request
+		want bool
+	}{
+		{"headerless non-browser passes", newReq(http.MethodPost, nil), true},
+		{"same-origin passes", newReq(http.MethodPost, map[string]string{"Origin": "https://panel.example.com", "Sec-Fetch-Site": "same-origin"}), true},
+		{"fetch-site none passes", newReq(http.MethodPost, map[string]string{"Sec-Fetch-Site": "none"}), true},
+		{"cross-site origin rejected", newReq(http.MethodPost, map[string]string{"Origin": "https://evil.example.com"}), false},
+		{"cross-site fetch-site rejected", newReq(http.MethodPost, map[string]string{"Sec-Fetch-Site": "cross-site"}), false},
+		{"same-site fetch-site rejected", newReq(http.MethodPost, map[string]string{"Sec-Fetch-Site": "same-site"}), false},
+		{"null origin rejected", newReq(http.MethodPost, map[string]string{"Origin": "null"}), false},
+		{"scheme difference on same host passes", newReq(http.MethodPost, map[string]string{"Origin": "http://panel.example.com"}), true},
+		{"port mismatch rejected", newReq(http.MethodPost, map[string]string{"Origin": "https://panel.example.com:8443"}), false},
+		{"GET exempt", newReq(http.MethodGet, map[string]string{"Origin": "https://evil.example.com", "Sec-Fetch-Site": "cross-site"}), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SameOriginRequest(tc.req); got != tc.want {
+				t.Fatalf("SameOriginRequest() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSameOriginMiddlewareRejectsWithEnvelope(t *testing.T) {
+	called := false
+	h := SameOrigin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	r := httptest.NewRequest(http.MethodPost, "https://panel.example.com/api/servers", nil)
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusForbidden || called {
+		t.Fatalf("cross-site request must be 403 without invoking the handler, got %d", rec.Code)
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if body.Error.Code != "forbidden" {
+		t.Fatalf("expected forbidden code, got %q", body.Error.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "https://panel.example.com/api/servers", nil))
+	if rec.Code != http.StatusOK || !called {
+		t.Fatalf("headerless request must pass, got %d", rec.Code)
 	}
 }

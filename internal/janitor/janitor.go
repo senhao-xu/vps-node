@@ -13,6 +13,9 @@ const (
 	defaultBatchSize   = int64(500)
 	staleDeviceHorizon = 24 * time.Hour
 
+	detectionRunTimeout       = 15 * time.Minute
+	detectionRunRetentionDays = 30
+
 	settingRetentionAggregate      = "retention.aggregate_days"
 	settingRetentionVisit          = "retention.visit_days"
 	settingRetentionVisitAggregate = "retention.visit_aggregate_days"
@@ -122,6 +125,16 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	failedRuns, err := j.repo.FailStaleDetectionRuns(ctx, now.Add(-detectionRunTimeout))
+	if err != nil {
+		return err
+	}
+	detectionRunsDeleted, err := j.drain(ctx, func(limit int64) (int64, error) {
+		return j.repo.DeleteOldDetectionRuns(ctx, now.AddDate(0, 0, -detectionRunRetentionDays), limit)
+	})
+	if err != nil {
+		return err
+	}
 	trafficCapped, err := j.enforceTrafficRecordsCap(ctx)
 	if err != nil {
 		return err
@@ -137,6 +150,8 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 		"visit_records_deleted", visitRecordsDeleted,
 		"visit_daily_domains_deleted", visitDailyDeleted,
 		"visit_batches_deleted", visitBatchesDeleted,
+		"detection_runs_failed", failedRuns,
+		"detection_runs_deleted", detectionRunsDeleted,
 		"traffic_records_cap_deleted", trafficCapped)
 	return nil
 }

@@ -148,12 +148,12 @@ func visitWhere(f VisitFilter) (string, []any) {
 		args = append(args, f.NodeID)
 	}
 	if f.Host != "" {
-		where = append(where, "vr.dest_host LIKE ?")
-		args = append(args, "%"+strings.ToLower(f.Host)+"%")
+		where = append(where, `vr.dest_host LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(strings.ToLower(f.Host))+"%")
 	}
 	if f.ClientIP != "" {
-		where = append(where, "vr.client_ip LIKE ?")
-		args = append(args, "%"+strings.ToLower(f.ClientIP)+"%")
+		where = append(where, `vr.client_ip LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(strings.ToLower(f.ClientIP))+"%")
 	}
 	if f.From != nil {
 		where = append(where, "vr.created_at >= ?")
@@ -229,8 +229,8 @@ func (r *Repo) TopVisitHosts(ctx context.Context, f VisitFilter, sinceDay int64,
 		args = append(args, f.NodeID)
 	}
 	if f.Host != "" {
-		where = append(where, "dest_host LIKE ?")
-		args = append(args, "%"+strings.ToLower(f.Host)+"%")
+		where = append(where, `dest_host LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(strings.ToLower(f.Host))+"%")
 	}
 
 	orderBy := "SUM(hits)"

@@ -309,6 +309,41 @@ func TestIP2LocationNormalization(t *testing.T) {
 	if items[0].IPType != "" {
 		t.Fatalf("non-proxy must leave the type empty, got %q", items[0].IPType)
 	}
+	if items[0].ASN != "" {
+		t.Fatalf("degenerate asn 0 must not render AS0, got %q", items[0].ASN)
+	}
+}
+
+func TestASNDegenerateValuesOmitted(t *testing.T) {
+	trace := traceStub(t, "203.0.113.30")
+	lookup := stubServer(t, http.StatusOK, `{"ip":"203.0.113.30","asn":0,"asOrganization":"Unknown","countryCode":"US","city":"NYC","registered_country_code":"US"}`)
+	d := testIPDetector(trace.URL, lookup.URL+"/", "http://unused.invalid/x", "https://unused.invalid/y", "https://unused.invalid/z")
+	items := runIPDetector(t, d, nil)
+	if items[0].ASN != "" {
+		t.Fatalf("net.coffee asn 0 must render an empty asn, got %q", items[0].ASN)
+	}
+
+	ippure := stubServer(t, http.StatusOK, `{"ip":"203.0.113.31","asn":0,"asOrganization":"Unknown","countryCode":"us","city":"NYC","isResidential":false,"latitude":"1","longitude":"2"}`)
+	d = testIPDetector("", "", "", ippure.URL, "")
+	items = runIPDetector(t, d, json.RawMessage(`{"source":"ippure.com"}`))
+	if items[0].ASN != "" {
+		t.Fatalf("ippure asn 0 must render an empty asn, got %q", items[0].ASN)
+	}
+
+	ip2loc := stubServer(t, http.StatusOK, `{"ip":"203.0.113.32","country_code":"SG","city_name":"SG","asn":"","as":"HKT","is_proxy":false,"latitude":1.3,"longitude":103.8}`)
+	d = testIPDetector("", "", "", "", ip2loc.URL)
+	items = runIPDetector(t, d, json.RawMessage(`{"source":"ip2location.io"}`))
+	if items[0].ASN != "" {
+		t.Fatalf("ip2location empty asn must render an empty asn, got %q", items[0].ASN)
+	}
+
+	// The ip-api.com path keeps its raw "as" string untouched.
+	ipapi := stubServer(t, http.StatusOK, `{"status":"success","countryCode":"US","city":"Dallas","isp":"Tier.Net","as":"40021","mobile":false,"proxy":false,"hosting":false,"query":"198.51.100.6","lat":1,"lon":2}`)
+	d = testIPDetector("", "", ipapi.URL, "", "")
+	items = runIPDetector(t, d, json.RawMessage(`{"source":"ip-api.com"}`))
+	if items[0].ASN != "40021" {
+		t.Fatalf("ip-api asn must pass through verbatim, got %q", items[0].ASN)
+	}
 }
 
 func TestIPDetectorSourceSelection(t *testing.T) {

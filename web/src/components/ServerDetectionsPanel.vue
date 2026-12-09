@@ -119,10 +119,10 @@ const unlockSnapshots = computed<UnlockDetectionResult[]>(() => overview.value?.
 const backRouteSnapshots = computed<BackRouteDetectionResult[]>(() => overview.value?.back_route ?? [])
 const runs = computed<DetectionRun[]>(() => overview.value?.runs ?? [])
 
-function latestTimestamp(items: Array<{ detected_at: string }>): string {
+function latestTimestamp(items: Array<{ detected_at: string | null }>): string {
   let latest = ''
   for (const item of items) {
-    if (item.detected_at > latest) latest = item.detected_at
+    if (item.detected_at !== null && item.detected_at > latest) latest = item.detected_at
   }
   return latest
 }
@@ -424,10 +424,11 @@ onUnmounted(() => {
               <span>{{ [row.country, row.city].filter(Boolean).join(' · ') || '—' }}</span>
             </template>
             <template #cell-asn="{ row }">
+              <!-- Backend stores the value with its "AS" prefix (e.g. "AS4837"); render it verbatim. -->
               <span
                 class="mono text-secondary"
                 :title="row.as_org"
-              >{{ row.asn ? `AS${row.asn}` : '—' }}</span>
+              >{{ row.asn || '—' }}</span>
             </template>
             <template #cell-ip_type="{ row }">
               <span class="chip">{{ ipDetectionTypeLabel(row.ip_type) }}</span>

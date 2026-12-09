@@ -303,7 +303,7 @@ async function expireNow() {
             v-if="saving"
             size="sm"
           />
-          {{ saving ? '保存中…' : '保存' }}
+          保存
         </button>
       </div>
     </div>

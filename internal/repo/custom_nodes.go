@@ -223,22 +223,27 @@ var ErrStaleCustomNodeCache = errors.New("custom node cache update skipped: conc
 // UpdateCustomNodeCacheAndBump stores a successful upstream fetch and — in the
 // SAME transaction — bumps the revision of every server whose nodes chain
 // through this source when the fetched content differs from prev's cache. The
-// write is guarded by an optimistic condition on the caller's snapshot (prev):
-// it only lands while the row keeps the same edit stamp, stored content, fetch
-// options, and no fresher fetched_at, so an in-flight stale fetch can never
-// overwrite a newer cache or an admin edit. RowsAffected == 0 yields
-// ErrStaleCustomNodeCache with the row left untouched. Lazy render fetches,
-// the admin manual refresh, and the background auto-refresh worker all share
-// this one method, so exactly one writer lands the cache and its bump.
+// write is a compare-and-swap on the caller's snapshot (prev): it only lands
+// while the row still carries exactly prev's edit stamp, stored content, fetch
+// options, and fetch stamp (fetched_at = prev.FetchedAt, 0 = never fetched),
+// so a slow fetch that raced a faster writer can never overwrite the winner or
+// an admin edit. RowsAffected == 0 yields ErrStaleCustomNodeCache with the row
+// left untouched. Lazy render fetches, the admin manual refresh, and the
+// background auto-refresh worker all share this one method, so exactly one
+// writer lands the cache and its bump.
 func (r *Repo) UpdateCustomNodeCacheAndBump(ctx context.Context, id int64, prev CustomNode, content, userinfo string, fetchedAt int64) error {
+	prevFetchedAt := int64(0)
+	if !prev.FetchedAt.IsZero() {
+		prevFetchedAt = prev.FetchedAt.Unix()
+	}
 	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
 			`UPDATE custom_nodes SET cached_content = ?, cached_userinfo = ?, fetched_at = ?
 			 WHERE id = ? AND source_type = ? AND updated_at = ? AND content_enc = ?
-			   AND user_agent = ? AND insecure_skip_verify = ? AND fetched_at <= ?`,
+			   AND user_agent = ? AND insecure_skip_verify = ? AND fetched_at = ?`,
 			content, userinfo, fetchedAt,
 			id, CustomNodeSourceSubscription, prev.UpdatedAt.Unix(), prev.ContentEnc,
-			prev.UserAgent, customNodeFlagInt(prev.InsecureSkipVerify), fetchedAt)
+			prev.UserAgent, customNodeFlagInt(prev.InsecureSkipVerify), prevFetchedAt)
 		if err != nil {
 			return mapErr(err)
 		}
@@ -438,14 +443,28 @@ func upsertCustomNodeEntryOverrideExec(ctx context.Context, q execer, customNode
 }
 
 func (r *Repo) DeleteCustomNode(ctx context.Context, id int64) error {
-	res, err := r.DB.ExecContext(ctx, `DELETE FROM custom_nodes WHERE id = ?`, id)
-	if err != nil {
-		return mapErr(err)
-	}
-	if rowsAffected(res) == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		// Re-check inside the write transaction: a source that is still the
+		// external chain exit of a node must not be deleted (409 semantics).
+		var ref int
+		err := tx.QueryRowContext(ctx,
+			`SELECT 1 FROM nodes WHERE chain_custom_node_id = ? LIMIT 1`, id).Scan(&ref)
+		switch {
+		case err == nil:
+			return ErrChainTargetReferenced
+		case errors.Is(err, sql.ErrNoRows):
+		default:
+			return mapErr(err)
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM custom_nodes WHERE id = ?`, id)
+		if err != nil {
+			return mapErr(err)
+		}
+		if rowsAffected(res) == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 // --- user_custom_nodes authorization (mirrors user_nodes.go semantics) ---

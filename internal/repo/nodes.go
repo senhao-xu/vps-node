@@ -120,8 +120,26 @@ func insertNodeExec(ctx context.Context, q execer, n NewNode) (int64, error) {
 	return res.LastInsertId()
 }
 
+// CreateNode inserts a node in one transaction, validating any chain exit
+// references (ErrInvalidChainTarget on rejection), and never bumps server
+// revisions. CreateNodeAndBump is the revision-signalling variant with the
+// same signature.
 func (r *Repo) CreateNode(ctx context.Context, n NewNode) (int64, error) {
-	return insertNodeExec(ctx, r.DB, n)
+	var id int64
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		var err error
+		id, err = createNodeExec(ctx, tx, n)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func getNodeExec(ctx context.Context, q execer, id int64) (Node, error) {
+	row := q.QueryRowContext(ctx, nodeSelect+` WHERE id = ?`, id)
+	return scanNode(row.Scan)
 }
 
 func (r *Repo) GetNode(ctx context.Context, id int64) (Node, error) {
@@ -231,36 +249,10 @@ var ErrChainCycle = errors.New("node chain would form a cycle")
 // ValidateNodeChain verifies that nodeID may chain to chainNodeID: the target
 // must exist and following the chain from the target must never reach
 // nodeID. nodeID == 0 means a not-yet-created node (no self/cycle possible).
-// It returns the target node so callers can check its status.
+// It returns the target node so callers can check its status. Missing target
+// surfaces ErrNotFound; a closed loop surfaces ErrChainCycle.
 func (r *Repo) ValidateNodeChain(ctx context.Context, nodeID, chainNodeID int64) (Node, error) {
-	target, err := r.GetNode(ctx, chainNodeID)
-	if err != nil {
-		return Node{}, err
-	}
-	if nodeID != 0 && chainNodeID == nodeID {
-		return target, ErrChainCycle
-	}
-	var total int64
-	if err := r.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes`).Scan(&total); err != nil {
-		return target, mapErr(err)
-	}
-	current := target
-	for step := int64(0); step <= total; step++ {
-		if current.ChainNodeID == nil {
-			return target, nil
-		}
-		next, err := r.GetNode(ctx, *current.ChainNodeID)
-		if err != nil {
-			// A dangling reference cannot close a loop on nodeID.
-			return target, nil
-		}
-		if nodeID != 0 && next.ID == nodeID {
-			return target, ErrChainCycle
-		}
-		current = next
-	}
-	// Walked further than the number of nodes: a pre-existing loop.
-	return target, ErrChainCycle
+	return validateNodeChainExec(ctx, r.DB, nodeID, chainNodeID)
 }
 
 // ListNodesByChainTarget returns the nodes chaining to chainNodeID (its

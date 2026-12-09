@@ -105,6 +105,18 @@ func decodeIPResultItems(raw []json.RawMessage) ([]repo.IPDetectionResult, error
 		if err := json.Unmarshal(item, &in); err != nil {
 			return nil, errValidation("invalid ip result item")
 		}
+		if !ipDetectionSources[in.Source] {
+			return nil, errValidation("invalid ip result source")
+		}
+		if in.IPVersion != "" && in.IPVersion != "v4" && in.IPVersion != "v6" {
+			return nil, errValidation("invalid ip result ip_version")
+		}
+		if len(in.IP) > 64 || len(in.ASN) > 64 || len(in.ASOrg) > 64 {
+			return nil, errValidation("invalid ip result item")
+		}
+		if len(in.Country) > 32 || len(in.City) > 32 || len(in.IPType) > 32 || len(in.Native) > 32 {
+			return nil, errValidation("invalid ip result item")
+		}
 		results = append(results, repo.IPDetectionResult{
 			Source:    in.Source,
 			IPVersion: in.IPVersion,
@@ -214,6 +226,12 @@ func (h *Handler) handleAgentDetectionResults(w http.ResponseWriter, r *http.Req
 	}
 	if run.ServerID != serverID {
 		writeErr(w, errNotFound("detection run not found"))
+		return
+	}
+	// A report whose type disagrees with the run would upsert the wrong
+	// snapshot table and prematurely close the run; reject it instead.
+	if run.Type != req.Type {
+		writeErr(w, errValidation("detection run type mismatch"))
 		return
 	}
 	if run.State == repo.DetectionStateCompleted || run.State == repo.DetectionStateFailed {

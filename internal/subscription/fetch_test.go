@@ -226,6 +226,23 @@ func TestNormalizeFetchedContent(t *testing.T) {
 		}
 	})
 
+	t.Run("clash yaml skips bad entries and keeps good ones", func(t *testing.T) {
+		content := "proxies:\n" +
+			"  - {name: '', type: ss, server: a.example.com, port: 443, cipher: aes-128-gcm, password: x}\n" +
+			"  - {name: no-server, type: ss, port: 443}\n" +
+			"  - {name: no-type, server: a.example.com, port: 443}\n" +
+			"  - 42\n" +
+			"  - {name: up-a, type: ss, server: a.example.com, port: 443, cipher: aes-128-gcm, password: x}\n" +
+			"  - {name: up-b, type: trojan, server: b.example.com, port: 443, password: y}\n"
+		links, proxies := NormalizeFetchedContent(content)
+		if len(links) != 0 || len(proxies) != 2 {
+			t.Fatalf("mixed proxies: links=%v proxies=%v", links, proxies)
+		}
+		if proxies[0]["name"] != "up-a" || proxies[1]["name"] != "up-b" {
+			t.Fatalf("good entries must be kept in order: %v", proxies)
+		}
+	})
+
 	t.Run("base64 share links", func(t *testing.T) {
 		content := base64.StdEncoding.EncodeToString([]byte(ssLink + "\nvless://uuid@b.example.com:443?security=none#node-b\n"))
 		links, proxies := NormalizeFetchedContent(content)

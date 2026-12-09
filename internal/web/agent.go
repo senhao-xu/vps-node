@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"vps-node/internal/adminauth"
 	"vps-node/internal/httpx"
@@ -68,13 +69,29 @@ func agentServerIDFrom(ctx context.Context) int64 {
 }
 
 type heartbeatRequest struct {
-	Version       string   `json:"version"`
-	CPUPercent    *float64 `json:"cpu_percent"`
-	MemoryPercent *float64 `json:"memory_percent"`
-	DiskPercent   *float64 `json:"disk_percent"`
-	UptimeSeconds *int64   `json:"uptime_seconds"`
-	ReportedIP    string   `json:"public_ip"`
-	ReportedIPv6  string   `json:"public_ipv6"`
+	Version        string   `json:"version"`
+	CPUPercent     *float64 `json:"cpu_percent"`
+	MemoryPercent  *float64 `json:"memory_percent"`
+	DiskPercent    *float64 `json:"disk_percent"`
+	UptimeSeconds  *int64   `json:"uptime_seconds"`
+	ReportedIP     string   `json:"public_ip"`
+	ReportedIPv6   string   `json:"public_ipv6"`
+	LastApplyError string   `json:"last_apply_error,omitempty"`
+}
+
+// maxLastApplyErrorBytes bounds the heartbeat-reported apply error stored on
+// the server row.
+const maxLastApplyErrorBytes = 1024
+
+func truncateUTF8Bytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	end := max
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }
 
 func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +121,7 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.repo.RecordHeartbeat(r.Context(), agentID, serverID, version,
 		*req.CPUPercent, *req.MemoryPercent, *req.DiskPercent, *req.UptimeSeconds, time.Now().UTC(),
-		observedIP(r, req.ReportedIP), observedIPv6(req.ReportedIPv6)); err != nil {
+		observedIP(r, req.ReportedIP), observedIPv6(req.ReportedIPv6), truncateUTF8Bytes(req.LastApplyError, maxLastApplyErrorBytes)); err != nil {
 		writeErr(w, err)
 		return
 	}

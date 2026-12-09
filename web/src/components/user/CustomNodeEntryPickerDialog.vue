@@ -56,10 +56,10 @@ const isSubscription = computed(() => props.node?.source_type === 'subscription'
 const notFetched = computed(
   () => loaded.value && isSubscription.value && !hasCache.value,
 )
-// A stale key (authorized before upstream changed the connection params) is
-// kept inert by the backend. It must not satisfy the "select at least one"
-// rule, otherwise confirming would save a whitelist that matches nothing and
-// silently hides the source.
+// Stale keys (authorized before upstream changed the connection params) do
+// not appear among the visible entries. They must not satisfy the "select at
+// least one" rule, and confirm() drops them from the submitted whitelist so a
+// saved whitelist can never match nothing and silently hide the source.
 const visibleKeys = computed(() => new Set(visibleEntries.value.map((entry) => entry.key)))
 const selectedVisibleCount = computed(
   () => selected.value.filter((key) => visibleKeys.value.has(key)).length,
@@ -98,7 +98,13 @@ function toggleEntry(key: string, checked: boolean) {
 
 function confirm() {
   if (!canConfirm.value) return
-  emit('confirm', scope.value === 'all' ? [] : [...selected.value])
+  if (scope.value === 'all') {
+    emit('confirm', [])
+    return
+  }
+  // Drop keys that no longer resolve to a visible entry (stale/dead keys);
+  // submitting them would persist a whitelist that matches nothing.
+  emit('confirm', selected.value.filter((key) => visibleKeys.value.has(key)))
 }
 
 watch(

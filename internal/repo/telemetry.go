@@ -213,7 +213,8 @@ func (r *Repo) IngestDeviceBatch(ctx context.Context, agentID, seq, serverID int
 			if online <= 0 {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE users SET last_online_at = ? WHERE id = ?`, seenAt, userID); err != nil {
+			// A retried stale batch must never roll last_online_at backwards.
+			if _, err := tx.ExecContext(ctx, `UPDATE users SET last_online_at = MAX(COALESCE(last_online_at, 0), ?) WHERE id = ?`, seenAt, userID); err != nil {
 				return mapErr(err)
 			}
 		}

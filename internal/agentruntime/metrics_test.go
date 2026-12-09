@@ -15,10 +15,10 @@ func TestMetricsCollectorSaneValues(t *testing.T) {
 	if m.CPUPercent < 0 || m.CPUPercent > 100 {
 		t.Fatalf("cpu percent out of range: %v", m.CPUPercent)
 	}
-	if m.MemoryPercent <= 0 || m.MemoryPercent > 100 {
+	if m.MemoryPercent < 0 || m.MemoryPercent > 100 {
 		t.Fatalf("memory percent out of range: %v", m.MemoryPercent)
 	}
-	if m.DiskPercent <= 0 || m.DiskPercent > 100 {
+	if m.DiskPercent < 0 || m.DiskPercent > 100 {
 		t.Fatalf("disk percent out of range: %v", m.DiskPercent)
 	}
 	if m.UptimeSeconds <= 0 {

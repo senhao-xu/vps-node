@@ -127,12 +127,16 @@ func (r *Repo) UpdateUserAndBump(ctx context.Context, userID int64, p UserPatch)
 			return err
 		}
 
+		now := time.Now()
 		status := existing.Status
 		if p.SetStatus {
 			status = p.Status
-		}
-		if p.SetExpiresAt && p.ExpiresAt != nil && p.ExpiresAt.Before(time.Now()) {
-			status = UserStatusExpired
+		} else if p.SetExpiresAt {
+			if p.ExpiresAt != nil && p.ExpiresAt.Before(now) {
+				status = UserStatusExpired
+			} else if existing.Status == UserStatusExpired && (p.ExpiresAt == nil || p.ExpiresAt.After(now)) {
+				status = UserStatusActive
+			}
 		}
 		quota := existing.TransferEnable
 		if p.SetTransferEnable {
@@ -354,11 +358,19 @@ func (r *Repo) SetNodeUsersAndBump(ctx context.Context, nodeID int64, userIDs []
 	return unique, nil
 }
 
+// ErrInvalidChainTarget is returned when a chain exit reference is missing,
+// disabled, self-referential, or would close a cycle. Callers map it to 422.
+var ErrInvalidChainTarget = errors.New("invalid chain target")
+
+// ErrChainTargetReferenced is returned when deleting a chain exit that entry
+// nodes still reference. Callers map it to 409.
+var ErrChainTargetReferenced = errors.New("chain target is still referenced by entry nodes")
+
 func (r *Repo) CreateNodeAndBump(ctx context.Context, n NewNode) (int64, error) {
 	var id int64
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		var err error
-		id, err = insertNodeExec(ctx, tx, n)
+		id, err = createNodeExec(ctx, tx, n)
 		if err != nil {
 			return err
 		}
@@ -370,17 +382,94 @@ func (r *Repo) CreateNodeAndBump(ctx context.Context, n NewNode) (int64, error) 
 			}
 			serverIDs = append(serverIDs, exitServerID)
 		}
-		for _, serverID := range dedupeInt64(serverIDs) {
-			if err := bumpRevisionExec(ctx, tx, serverID); err != nil {
-				return err
-			}
-		}
-		return nil
+		return bumpServersExec(ctx, tx, serverIDs...)
 	})
 	if err != nil {
 		return 0, err
 	}
 	return id, nil
+}
+
+// createNodeExec validates chain exit references and inserts the node inside
+// the caller's transaction, without touching server revisions.
+func createNodeExec(ctx context.Context, q execer, n NewNode) (int64, error) {
+	if n.ChainNodeID != nil {
+		if err := validateChainTargetExec(ctx, q, 0, *n.ChainNodeID); err != nil {
+			return 0, err
+		}
+	}
+	if n.ChainCustomNodeID != nil {
+		if err := validateCustomChainTargetExec(ctx, q, *n.ChainCustomNodeID); err != nil {
+			return 0, err
+		}
+	}
+	return insertNodeExec(ctx, q, n)
+}
+
+// validateChainTargetExec verifies a managed chain exit inside the caller's
+// transaction: the target must exist, be active, and not close a chain loop.
+// Every rejection surfaces as ErrInvalidChainTarget.
+func validateChainTargetExec(ctx context.Context, q execer, nodeID, chainNodeID int64) error {
+	target, err := validateNodeChainExec(ctx, q, nodeID, chainNodeID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrChainCycle) {
+			return ErrInvalidChainTarget
+		}
+		return err
+	}
+	if target.Status != NodeStatusActive {
+		return ErrInvalidChainTarget
+	}
+	return nil
+}
+
+// validateCustomChainTargetExec verifies an external chain exit inside the
+// caller's transaction: the source must exist and be active.
+func validateCustomChainTargetExec(ctx context.Context, q execer, customNodeID int64) error {
+	var status string
+	err := q.QueryRowContext(ctx, `SELECT status FROM custom_nodes WHERE id = ?`, customNodeID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidChainTarget
+	}
+	if err != nil {
+		return mapErr(err)
+	}
+	if status != CustomNodeStatusActive {
+		return ErrInvalidChainTarget
+	}
+	return nil
+}
+
+// validateNodeChainExec is the transaction-capable walk behind ValidateNodeChain.
+func validateNodeChainExec(ctx context.Context, q execer, nodeID, chainNodeID int64) (Node, error) {
+	target, err := getNodeExec(ctx, q, chainNodeID)
+	if err != nil {
+		return Node{}, err
+	}
+	if nodeID != 0 && chainNodeID == nodeID {
+		return target, ErrChainCycle
+	}
+	var total int64
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes`).Scan(&total); err != nil {
+		return target, mapErr(err)
+	}
+	current := target
+	for step := int64(0); step <= total; step++ {
+		if current.ChainNodeID == nil {
+			return target, nil
+		}
+		next, err := getNodeExec(ctx, q, *current.ChainNodeID)
+		if err != nil {
+			// A dangling reference cannot close a loop on nodeID.
+			return target, nil
+		}
+		if nodeID != 0 && next.ID == nodeID {
+			return target, ErrChainCycle
+		}
+		current = next
+	}
+	// Walked further than the number of nodes: a pre-existing loop.
+	return target, ErrChainCycle
 }
 
 // nodeServerIDExec resolves a node's owning server inside a transaction.
@@ -443,6 +532,28 @@ func bumpServersExec(ctx context.Context, q execer, serverIDs ...int64) error {
 
 func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, address, name, protocol, ipv6Address string, ipv6Enabled bool, port int, settings string, secretEnc []byte, rate float64, tags string, chainNodeID *int64, chainCustomNodeID *int64, chainCustomEntryKey string, status *string) error {
 	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		// Chain exit references are re-validated inside the write transaction
+		// so a concurrent disable/delete of the target cannot slip past the
+		// handler's pre-check. Unlinking (nil) needs no validation, and an
+		// unchanged target is skipped too: validation only guards newly added
+		// or rewired references, so admins can still edit or disable an entry
+		// node after its exit was deactivated.
+		current, err := getNodeExec(ctx, tx, nodeID)
+		if err != nil {
+			return err
+		}
+		chainChanged := chainNodeID != nil && (current.ChainNodeID == nil || *current.ChainNodeID != *chainNodeID)
+		if chainChanged {
+			if err := validateChainTargetExec(ctx, tx, nodeID, *chainNodeID); err != nil {
+				return err
+			}
+		}
+		customChanged := chainCustomNodeID != nil && (current.ChainCustomNodeID == nil || *current.ChainCustomNodeID != *chainCustomNodeID)
+		if customChanged {
+			if err := validateCustomChainTargetExec(ctx, tx, *chainCustomNodeID); err != nil {
+				return err
+			}
+		}
 		// Chain writes/rewires and exit-node changes affect both ends: bump
 		// the owning server, both chain-target servers, and every server
 		// whose nodes chain through this node. An external custom exit has no
@@ -495,6 +606,18 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 
 func (r *Repo) DeleteNodeAndBump(ctx context.Context, nodeID, serverID int64) error {
 	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		// Re-check inside the write transaction: a node that is still the
+		// chain exit of an entry node must not be deleted (409 semantics).
+		var ref int
+		err := tx.QueryRowContext(ctx,
+			`SELECT 1 FROM nodes WHERE chain_node_id = ? LIMIT 1`, nodeID).Scan(&ref)
+		switch {
+		case err == nil:
+			return ErrChainTargetReferenced
+		case errors.Is(err, sql.ErrNoRows):
+		default:
+			return mapErr(err)
+		}
 		// Removing a chained entry node drops the relay pseudo user from its
 		// exit server's inbounds, so the exit server must resync too.
 		affected := []int64{serverID}
@@ -523,6 +646,10 @@ func (r *Repo) UpdateServerAndBump(ctx context.Context, id int64, name, status s
 		expiresAt = inventory.ExpiresAt.Unix()
 	}
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		existing, err := getServerExec(ctx, tx, id)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`UPDATE servers SET name = ?, status = ?, notes = ?, public_visible = ?, offline_notify = ?, ipv6 = ?, traffic_accounting = ?, traffic_reset_day = ?, billing_cycle = ?, ip = ?, region = ?, price_cents = ?, price_currency = ?, traffic_limit_bytes = ?, expires_at = ?, updated_at = ? WHERE id = ?`,
 			name, status, inventory.Notes, inventory.PublicVisible, inventory.OfflineNotify, inventory.IPv6, inventory.TrafficAccounting, inventory.TrafficResetDay, inventory.BillingCycle, inventory.IP, inventory.Region, inventory.PriceCents, inventory.PriceCurrency, inventory.TrafficLimitBytes, expiresAt, nowUnix(), id)
@@ -532,8 +659,13 @@ func (r *Repo) UpdateServerAndBump(ctx context.Context, id int64, name, status s
 		if rowsAffected(res) == 0 {
 			return ErrNotFound
 		}
-		if err := bumpRevisionExec(ctx, tx, id); err != nil {
-			return err
+		// Status is the only server field the agent config payload reads
+		// (disabled → 403 on config pull); inventory and display columns
+		// never reach the agent, so only a status change forces a resync.
+		if existing.Status != status {
+			if err := bumpRevisionExec(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 		s, err = getServerExec(ctx, tx, id)
 		return err

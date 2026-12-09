@@ -47,12 +47,12 @@ type IPDetector struct {
 }
 
 func NewIPDetector() *IPDetector {
+	tcp4Transport := http.DefaultTransport.(*http.Transport).Clone()
+	tcp4Transport.DialContext = dialTCP4
 	return &IPDetector{
 		tcp4: &http.Client{
-			Timeout: ipFetchTimeout,
-			Transport: &http.Transport{
-				DialContext: dialTCP4,
-			},
+			Timeout:   ipFetchTimeout,
+			Transport: tcp4Transport,
 		},
 		plain:              &http.Client{Timeout: ipFetchTimeout},
 		netCoffeeTraceURL:  defaultNetCoffeeTraceURL,
@@ -65,6 +65,24 @@ func NewIPDetector() *IPDetector {
 
 func dialTCP4(ctx context.Context, _, addr string) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
+}
+
+// formatASNNumber prefixes a numeric ASN with "AS"; a zero ASN (unknown) maps
+// to an empty string instead of the degenerate "AS0".
+func formatASNNumber(asn int) string {
+	if asn == 0 {
+		return ""
+	}
+	return fmt.Sprintf("AS%d", asn)
+}
+
+// formatASNString prefixes a textual ASN with "AS"; empty and "0" values map
+// to an empty string instead of "AS"/"AS0".
+func formatASNString(asn string) string {
+	if asn == "" || asn == "0" {
+		return ""
+	}
+	return "AS" + asn
 }
 
 func (d *IPDetector) Type() string { return detectionTypeIP }
@@ -170,7 +188,7 @@ func (d *IPDetector) fetchNetCoffee(ctx context.Context) (agentclient.IPResultIt
 		Source:    IPSourceNetCoffee,
 		IPVersion: "v4",
 		IP:        result.IP,
-		ASN:       fmt.Sprintf("AS%d", result.ASN),
+		ASN:       formatASNNumber(result.ASN),
 		ASOrg:     result.ASOrganization,
 		Country:   strings.ToUpper(result.CountryCode),
 		City:      result.City,
@@ -305,7 +323,7 @@ func (d *IPDetector) fetchIppure(ctx context.Context) (agentclient.IPResultItem,
 		Source:    IPSourceIppure,
 		IPVersion: "v4",
 		IP:        result.IP,
-		ASN:       fmt.Sprintf("AS%d", result.ASN),
+		ASN:       formatASNNumber(result.ASN),
 		ASOrg:     result.AsOrganization,
 		Country:   strings.ToUpper(result.CountryCode),
 		City:      result.City,
@@ -342,7 +360,7 @@ func (d *IPDetector) fetchIP2Location(ctx context.Context) (agentclient.IPResult
 		Source:    IPSourceIP2Location,
 		IPVersion: "v4",
 		IP:        result.IP,
-		ASN:       fmt.Sprintf("AS%s", result.ASN),
+		ASN:       formatASNString(result.ASN),
 		ASOrg:     result.As,
 		Country:   strings.ToUpper(result.CountryCode),
 		City:      result.CityName,

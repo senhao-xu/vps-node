@@ -210,6 +210,21 @@ func (r *Runtime) DrainVisits() []Visit {
 	return visits
 }
 
+// TrackersIdle reports whether every retired tracker has released all of its
+// connections. While false, retired trackers still hold live connections whose
+// close-time records only the next DrainVisits can return.
+func (r *Runtime) TrackersIdle() bool {
+	r.mu.Lock()
+	pending := r.pendingTrackers
+	r.mu.Unlock()
+	for _, pt := range pending {
+		if pt.hasLive() {
+			return false
+		}
+	}
+	return true
+}
+
 func Validate(configJSON []byte) error {
 	prepared, err := prepareConfig(configJSON)
 	if err != nil {

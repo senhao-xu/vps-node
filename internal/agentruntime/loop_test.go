@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -27,6 +28,9 @@ type stubKernel struct {
 	snapshot  kernelsingbox.Snapshot
 	visits    []kernelsingbox.Visit
 	stopped   bool
+	// trackersBusy simulates retired trackers still holding live connections;
+	// zero value means idle.
+	trackersBusy bool
 	// stoppedAtDrain records whether the kernel had been stopped when the
 	// most recent DrainVisits ran; shutdownFlush must drain after Stop so
 	// close-time records buffered by Stop are captured.
@@ -64,6 +68,18 @@ func (k *stubKernel) Snapshot() kernelsingbox.Snapshot {
 func (k *stubKernel) setSnapshot(snap kernelsingbox.Snapshot) {
 	k.mu.Lock()
 	k.snapshot = snap
+	k.mu.Unlock()
+}
+
+func (k *stubKernel) TrackersIdle() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return !k.trackersBusy
+}
+
+func (k *stubKernel) setTrackersBusy(busy bool) {
+	k.mu.Lock()
+	k.trackersBusy = busy
 	k.mu.Unlock()
 }
 
@@ -801,6 +817,266 @@ func TestShutdownFlushDrainsVisitsAfterStop(t *testing.T) {
 	}
 	if !kernel.wasStoppedAtDrain() {
 		t.Fatal("shutdown flush must call DrainVisits after kernel.Stop")
+	}
+}
+
+func TestShutdownFlushWaitsForRetiredTrackerIdle(t *testing.T) {
+	var mu sync.Mutex
+	var accepted []agentclient.VisitRecord
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/agent/visits" {
+			http.NotFound(w, r)
+			return
+		}
+		var batch agentclient.VisitBatch
+		_ = json.NewDecoder(r.Body).Decode(&batch)
+		mu.Lock()
+		accepted = append(accepted, batch.Records...)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(agentclient.VisitAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	kernel := &stubKernel{}
+	loop := NewLoop(LoopOptions{
+		Config: &config.Agent{Collection: config.Collection{Visits: true}},
+		Client: client,
+		State:  &agentstate.State{},
+		Kernel: kernel,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	loop.mu.Lock()
+	loop.awaitingHeartbeat = false
+	loop.mu.Unlock()
+
+	// The retired tracker still holds a live connection whose close-time
+	// record lands only after Stop(); shutdownFlush must wait for it to wind
+	// down before the final drain, or the tail record is lost.
+	kernel.setTrackersBusy(true)
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		kernel.setVisits([]kernelsingbox.Visit{{
+			UserID: 1, NodeID: 7, DestHost: "tail.example.com", DestPort: 443,
+			Network: "tcp", Upload: 7, Download: 9, At: time.Now().UTC(),
+		}})
+		kernel.setTrackersBusy(false)
+	}()
+
+	loop.shutdownFlush()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(accepted) != 1 || accepted[0].DestHost != "tail.example.com" {
+		t.Fatalf("shutdown flush must wait for the retired tracker and drain the tail visit, got %+v", accepted)
+	}
+	if accepted[0].Upload != 7 || accepted[0].Download != 9 {
+		t.Fatalf("tail visit must carry byte counts, got %+v", accepted[0])
+	}
+	if !kernel.wasStoppedAtDrain() {
+		t.Fatal("final drain must run after Stop")
+	}
+}
+
+func TestWaitTrackersIdleStopsAtDeadline(t *testing.T) {
+	kernel := &stubKernel{}
+	kernel.setTrackersBusy(true)
+	loop := newTestLoop(t, nil, kernel, nil)
+
+	start := time.Now()
+	loop.waitTrackersIdle(time.Now().Add(250 * time.Millisecond))
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("waitTrackersIdle must stop at the deadline, took %v", elapsed)
+	}
+}
+
+func TestFlushVisitsIsolatesPoisonRecord(t *testing.T) {
+	var mu sync.Mutex
+	var accepted []agentclient.VisitRecord
+	rejections := 0
+	poisonHost := "poison.example.com"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/agent/visits" {
+			http.NotFound(w, r)
+			return
+		}
+		var batch agentclient.VisitBatch
+		_ = json.NewDecoder(r.Body).Decode(&batch)
+		mu.Lock()
+		poison := false
+		for _, rec := range batch.Records {
+			if rec.DestHost == poisonHost {
+				poison = true
+				break
+			}
+		}
+		if poison {
+			rejections++
+			mu.Unlock()
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":{"code":"validation","message":"unknown user on node"}}`))
+			return
+		}
+		accepted = append(accepted, batch.Records...)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(agentclient.VisitAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	kernel := &stubKernel{}
+	state := &agentstate.State{}
+	loop := NewLoop(LoopOptions{
+		Config: &config.Agent{Collection: config.Collection{Visits: true}},
+		Client: client,
+		State:  state,
+		Kernel: kernel,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	ctx := context.Background()
+
+	visits := make([]kernelsingbox.Visit, 0, 8)
+	for i := 0; i < 7; i++ {
+		visits = append(visits, kernelsingbox.Visit{
+			UserID: 1, NodeID: 7, DestHost: fmt.Sprintf("good-%d.example.com", i), DestPort: 443,
+			Network: "tcp", Upload: 10, Download: 20, At: time.Now().UTC(),
+		})
+	}
+	visits = append(visits, kernelsingbox.Visit{
+		UserID: 1, NodeID: 7, DestHost: poisonHost, DestPort: 443,
+		Network: "tcp", Upload: 10, Download: 20, At: time.Now().UTC(),
+	})
+	kernel.setVisits(visits)
+	loop.telemetryPass(ctx)
+
+	mu.Lock()
+	delivered := map[string]int{}
+	for _, rec := range accepted {
+		delivered[rec.DestHost]++
+	}
+	rejectCount := rejections
+	mu.Unlock()
+	for i := 0; i < 7; i++ {
+		host := fmt.Sprintf("good-%d.example.com", i)
+		if delivered[host] != 1 {
+			t.Fatalf("good visit %s must be delivered exactly once, got %d", host, delivered[host])
+		}
+	}
+	if delivered[poisonHost] != 0 {
+		t.Fatalf("poison record must be dropped, got %d deliveries", delivered[poisonHost])
+	}
+	if rejectCount > 4 { // initial rejection + log2(8) bisection steps
+		t.Fatalf("isolation attempts must stay bounded by log2(batch)+1, got %d rejections", rejectCount)
+	}
+	if state.VisitBatchSeq == 0 {
+		t.Fatal("isolation must advance the batch sequence")
+	}
+
+	// The queue must keep working after isolation: a fresh visit is delivered
+	// under the next sequence.
+	kernel.setVisits([]kernelsingbox.Visit{{
+		UserID: 1, NodeID: 7, DestHost: "after.example.com", DestPort: 443,
+		Network: "tcp", Upload: 1, Download: 2, At: time.Now().UTC(),
+	}})
+	loop.telemetryPass(ctx)
+
+	mu.Lock()
+	defer mu.Unlock()
+	afterCount := 0
+	for _, rec := range accepted {
+		if rec.DestHost == "after.example.com" {
+			afterCount++
+		}
+	}
+	if afterCount != 1 {
+		t.Fatalf("visits after isolation must still be delivered, got %d", afterCount)
+	}
+}
+
+func TestFlushVisitsIsolationPreservesTailBatches(t *testing.T) {
+	var mu sync.Mutex
+	accepted := map[string]int{}
+	rejections := 0
+	poisonHost := "z-poison.example.com"
+	tailHost := "zz-tail.example.com"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/agent/visits" {
+			http.NotFound(w, r)
+			return
+		}
+		var batch agentclient.VisitBatch
+		_ = json.NewDecoder(r.Body).Decode(&batch)
+		mu.Lock()
+		defer mu.Unlock()
+		for _, rec := range batch.Records {
+			if rec.DestHost == poisonHost {
+				rejections++
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"error":{"code":"validation","message":"unknown user on node"}}`))
+				return
+			}
+		}
+		for _, rec := range batch.Records {
+			accepted[rec.DestHost]++
+		}
+		_ = json.NewEncoder(w).Encode(agentclient.VisitAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	kernel := &stubKernel{}
+	loop := NewLoop(LoopOptions{
+		Config: &config.Agent{Collection: config.Collection{Visits: true}},
+		Client: client,
+		State:  &agentstate.State{},
+		Kernel: kernel,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+
+	// 1001 visits: the first batch (1000 records) carries one poisoned record,
+	// the tail batch a good one. Sorting puts g-* < z-poison < zz-tail, so the
+	// poison lands in batch 1 and the tail record in batch 2.
+	at := time.Now().UTC()
+	visits := make([]kernelsingbox.Visit, 0, maxBatchRecords+1)
+	for i := 0; i < maxBatchRecords-1; i++ {
+		visits = append(visits, kernelsingbox.Visit{
+			UserID: 1, NodeID: 7, DestHost: fmt.Sprintf("g-%04d.example.com", i), DestPort: 443,
+			Network: "tcp", At: at,
+		})
+	}
+	visits = append(visits, kernelsingbox.Visit{UserID: 1, NodeID: 7, DestHost: poisonHost, DestPort: 443, Network: "tcp", At: at})
+	visits = append(visits, kernelsingbox.Visit{UserID: 1, NodeID: 7, DestHost: tailHost, DestPort: 443, Network: "tcp", At: at})
+	kernel.setVisits(visits)
+	loop.telemetryPass(context.Background())
+
+	mu.Lock()
+	defer mu.Unlock()
+	for i := 0; i < maxBatchRecords-1; i++ {
+		host := fmt.Sprintf("g-%04d.example.com", i)
+		if accepted[host] != 1 {
+			t.Fatalf("good visit %s must be delivered exactly once, got %d", host, accepted[host])
+		}
+	}
+	if accepted[tailHost] != 1 {
+		t.Fatalf("tail batch visit must be delivered exactly once, got %d", accepted[tailHost])
+	}
+	if accepted[poisonHost] != 0 {
+		t.Fatalf("poison record must be dropped, got %d deliveries", accepted[poisonHost])
+	}
+	if rejections > 13 { // initial rejection + log2(1000)+1 bisection steps
+		t.Fatalf("isolation attempts must stay bounded, got %d rejections", rejections)
 	}
 }
 

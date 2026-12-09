@@ -1,6 +1,12 @@
 package singbox
 
-import "fmt"
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // ProxyToOutbound converts a Clash Meta (mihomo) proxy mapping into a sing-box
 // outbound mapping without a tag. It is the client-side counterpart of the
@@ -50,11 +56,47 @@ func OutboundSupported(clashType string) bool {
 	}
 }
 
+// clashSSCiphers mirrors the AEAD methods the embedded sing-box shadowsocks
+// client accepts; anything else fails at box.New and must be rejected here so
+// the chain degrades to direct instead.
+var clashSSCiphers = map[string]bool{
+	"aes-128-gcm":             true,
+	"aes-256-gcm":             true,
+	"chacha20-ietf-poly1305":  true,
+	"xchacha20-ietf-poly1305": true,
+	SSMethod2022Aes128Gcm:     true,
+	SSMethod2022Aes256Gcm:     true,
+	SSMethod2022Chacha20:      true,
+	"none":                    true,
+}
+
+// vlessFlows are the flow values sing-box vless clients accept.
+const vlessFlowVision = "xtls-rprx-vision"
+
+// uTLSClients mirrors the sing-box uTLS fingerprint enum (loose subset).
+var uTLSClients = map[string]bool{
+	"chrome": true, "firefox": true, "safari": true, "ios": true, "android": true,
+	"edge": true, "360": true, "qq": true, "random": true, "randomized": true,
+}
+
+// snellV6Modes mirrors snellv6.ParseMode of the pinned sing-snell version.
+var snellV6Modes = map[string]bool{
+	"": true, "default": true, SnellModeUnshaped: true, SnellModeUnsafeRaw: true,
+}
+
+// snellV4ObfsModes mirrors snellprotocol.ParseObfsMode (case-insensitive).
+var snellV4ObfsModes = map[string]bool{
+	"": true, "none": true, "http": true, "tls": true,
+}
+
 func shadowsocksProxyOutbound(proxy map[string]any, server string, port int) (map[string]any, error) {
 	method := SettingString(proxy, "cipher")
 	password := SettingString(proxy, "password")
 	if method == "" || password == "" {
 		return nil, fmt.Errorf("%w: ss proxy requires cipher and password", ErrUnrenderable)
+	}
+	if !clashSSCiphers[method] {
+		return nil, fmt.Errorf("%w: unsupported ss cipher %q", ErrUnrenderable, method)
 	}
 	return map[string]any{
 		"type":        ProtocolShadowsocks,
@@ -77,6 +119,9 @@ func vlessProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 		"uuid":        uuid,
 	}
 	if flow := SettingString(proxy, "flow"); flow != "" {
+		if flow != vlessFlowVision {
+			return nil, fmt.Errorf("%w: unsupported vless flow %q", ErrUnrenderable, flow)
+		}
 		outbound["flow"] = flow
 	}
 	tls, err := v2rayTLS(proxy)
@@ -86,7 +131,11 @@ func vlessProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 	if tls != nil {
 		outbound["tls"] = tls
 	}
-	if transport := v2rayTransport(proxy); transport != nil {
+	transport, err := v2rayTransport(proxy)
+	if err != nil {
+		return nil, err
+	}
+	if transport != nil {
 		outbound["transport"] = transport
 	}
 	return outbound, nil
@@ -111,7 +160,11 @@ func trojanProxyOutbound(proxy map[string]any, server string, port int) (map[str
 		"password":    password,
 		"tls":         tls,
 	}
-	if transport := v2rayTransport(proxy); transport != nil {
+	transport, err := v2rayTransport(proxy)
+	if err != nil {
+		return nil, err
+	}
+	if transport != nil {
 		outbound["transport"] = transport
 	}
 	return outbound, nil
@@ -145,7 +198,11 @@ func vmessProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 	if tls != nil {
 		outbound["tls"] = tls
 	}
-	if transport := v2rayTransport(proxy); transport != nil {
+	transport, err := v2rayTransport(proxy)
+	if err != nil {
+		return nil, err
+	}
+	if transport != nil {
 		outbound["transport"] = transport
 	}
 	return outbound, nil
@@ -208,6 +265,9 @@ func snellProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 	if psk == "" {
 		return nil, fmt.Errorf("%w: snell proxy requires psk", ErrUnrenderable)
 	}
+	if len(psk) < 8 {
+		return nil, fmt.Errorf("%w: snell psk must be at least 8 bytes", ErrUnrenderable)
+	}
 	version := 4
 	if v, ok := settingInt(proxy, "version"); ok {
 		if v != 4 && v != 6 {
@@ -230,10 +290,16 @@ func snellProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 	}
 	if version == 6 {
 		if mode := SettingString(proxy, "mode"); mode != "" {
+			if !snellV6Modes[mode] {
+				return nil, fmt.Errorf("%w: unsupported snell v6 mode %q", ErrUnrenderable, mode)
+			}
 			outbound["mode"] = mode
 		}
 	} else if obfs := SettingMap(proxy, "obfs-opts"); obfs != nil {
 		if obfsMode := SettingString(obfs, "mode"); obfsMode != "" {
+			if !snellV4ObfsModes[strings.ToLower(obfsMode)] {
+				return nil, fmt.Errorf("%w: unsupported snell obfs mode %q", ErrUnrenderable, obfsMode)
+			}
 			outbound["obfs_mode"] = obfsMode
 		}
 		if obfsHost := SettingString(obfs, "host"); obfsHost != "" {
@@ -304,11 +370,20 @@ func v2rayTLS(proxy map[string]any) (map[string]any, error) {
 		if publicKey == "" {
 			return nil, fmt.Errorf("%w: reality proxy requires public-key", ErrUnrenderable)
 		}
+		if key, err := base64.RawURLEncoding.DecodeString(publicKey); err != nil || len(key) != 32 {
+			return nil, fmt.Errorf("%w: reality public-key must be a 43-character base64url x25519 key", ErrUnrenderable)
+		}
 		realityOut := map[string]any{
 			"enabled":    true,
 			"public_key": publicKey,
 		}
 		if shortID := SettingString(reality, "short-id"); shortID != "" {
+			if len(shortID) > 16 {
+				return nil, fmt.Errorf("%w: reality short-id must be at most 16 hexadecimal characters", ErrUnrenderable)
+			}
+			if _, err := hex.DecodeString(shortID); err != nil {
+				return nil, fmt.Errorf("%w: reality short-id must be hexadecimal", ErrUnrenderable)
+			}
 			realityOut["short_id"] = shortID
 		}
 		tls["reality"] = realityOut
@@ -317,6 +392,8 @@ func v2rayTLS(proxy map[string]any) (map[string]any, error) {
 		fingerprint := SettingString(proxy, "client-fingerprint")
 		if fingerprint == "" {
 			fingerprint = "chrome"
+		} else if !uTLSClients[fingerprint] {
+			return nil, fmt.Errorf("%w: unsupported client-fingerprint %q", ErrUnrenderable, fingerprint)
 		}
 		tls["utls"] = map[string]any{"enabled": true, "fingerprint": fingerprint}
 	}
@@ -325,7 +402,7 @@ func v2rayTLS(proxy map[string]any) (map[string]any, error) {
 
 // v2rayTransport maps the Clash transport options (network + ws-opts /
 // grpc-opts) onto a sing-box v2ray transport. Plain TCP maps to nil.
-func v2rayTransport(proxy map[string]any) map[string]any {
+func v2rayTransport(proxy map[string]any) (map[string]any, error) {
 	switch SettingString(proxy, "network") {
 	case "ws":
 		ws := SettingMap(proxy, "ws-opts")
@@ -333,20 +410,53 @@ func v2rayTransport(proxy map[string]any) map[string]any {
 		if path := SettingString(ws, "path"); path != "" {
 			transport["path"] = path
 		}
-		if headers := SettingMap(ws, "headers"); len(headers) > 0 {
+		headers, err := wsHeaders(ws)
+		if err != nil {
+			return nil, err
+		}
+		if headers != nil {
 			transport["headers"] = headers
 		}
-		return transport
+		return transport, nil
 	case "grpc":
 		grpc := SettingMap(proxy, "grpc-opts")
 		transport := map[string]any{"type": "grpc"}
 		if service := SettingString(grpc, "grpc-service-name"); service != "" {
 			transport["service_name"] = service
 		}
-		return transport
+		return transport, nil
 	default:
-		return nil
+		return nil, nil
 	}
+}
+
+// wsHeaders normalizes ws-opts.headers into a string map: strings pass
+// through, numbers and booleans (YAML parse artifacts) stringify, and
+// composite values are rejected instead of reaching sing-box as invalid
+// header options.
+func wsHeaders(ws map[string]any) (map[string]any, error) {
+	raw := SettingMap(ws, "headers")
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	headers := make(map[string]any, len(raw))
+	for key, value := range raw {
+		switch v := value.(type) {
+		case string:
+			headers[key] = v
+		case bool:
+			headers[key] = strconv.FormatBool(v)
+		case int:
+			headers[key] = strconv.Itoa(v)
+		case int64:
+			headers[key] = strconv.FormatInt(v, 10)
+		case float64:
+			headers[key] = strconv.FormatFloat(v, 'f', -1, 64)
+		default:
+			return nil, fmt.Errorf("%w: ws-opts header %q is not a scalar value", ErrUnrenderable, key)
+		}
+	}
+	return headers, nil
 }
 
 func proxyServerName(proxy map[string]any) string {

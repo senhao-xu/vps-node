@@ -312,6 +312,93 @@ func TestRenderHTTPLinkAndProxy(t *testing.T) {
 	}
 }
 
+func TestRenderAllowInsecurePropagation(t *testing.T) {
+	key := make([]byte, 32)
+	user := User{UUID: "user-uuid"}
+
+	hy2 := testNode(t, "hysteria2")
+	anyTLSNode := testNode(t, "anytls")
+	for _, n := range []Node{hy2, anyTLSNode} {
+		n.Settings["tls"] = map[string]any{"server_name": "example.com", "allow_insecure": true}
+	}
+
+	encoded, err := RenderGeneral(key, user, []Node{hy2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "insecure=1") {
+		t.Fatalf("hy2 link must carry insecure=1 when allow_insecure is set: %q", string(raw))
+	}
+
+	template := "proxy-groups:\n  - {name: all, type: select, proxies: [__ALL_PROXIES__]}\n"
+	out, err := RenderClash(key, user, template, []Node{hy2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := yaml.Unmarshal(out, &config); err != nil {
+		t.Fatal(err)
+	}
+	hy2Proxy := config["proxies"].([]any)[0].(map[string]any)
+	if hy2Proxy["skip-cert-verify"] != true {
+		t.Fatalf("hy2 clash proxy must honor allow_insecure: %+v", hy2Proxy)
+	}
+
+	encoded, err = RenderGeneral(key, user, []Node{anyTLSNode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "insecure=1") {
+		t.Fatalf("anytls link must carry insecure=1 when allow_insecure is set: %q", string(raw))
+	}
+	out, err = RenderClash(key, user, template, []Node{anyTLSNode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config = map[string]any{}
+	if err := yaml.Unmarshal(out, &config); err != nil {
+		t.Fatal(err)
+	}
+	anyProxy := config["proxies"].([]any)[0].(map[string]any)
+	if anyProxy["skip-cert-verify"] != true {
+		t.Fatalf("anytls clash proxy must honor allow_insecure: %+v", anyProxy)
+	}
+
+	// Without the flag (or explicitly false) links carry no insecure param and
+	// the Clash proxies keep certificate verification on.
+	for _, n := range []Node{testNode(t, "hysteria2"), testNode(t, "anytls")} {
+		n.Settings["tls"] = map[string]any{"server_name": "example.com", "allow_insecure": false}
+		encoded, err = RenderGeneral(key, user, []Node{n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ = base64.StdEncoding.DecodeString(encoded)
+		if strings.Contains(string(raw), "insecure=1") {
+			t.Fatalf("link with allow_insecure=false must not carry insecure=1: %q", string(raw))
+		}
+		out, err = RenderClash(key, user, template, []Node{n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		config = map[string]any{}
+		if err := yaml.Unmarshal(out, &config); err != nil {
+			t.Fatal(err)
+		}
+		proxy := config["proxies"].([]any)[0].(map[string]any)
+		if proxy["skip-cert-verify"] != false {
+			t.Fatalf("clash proxy with allow_insecure=false must verify certificates: %+v", proxy)
+		}
+	}
+}
+
 func TestRenderClashPlaceholdersAndRestrictions(t *testing.T) {
 	nodes := []Node{testNode(t, "shadowsocks"), testNode(t, "vless"), testNode(t, "hysteria2"), testNode(t, "socks")}
 	nodes[0].Name, nodes[1].Name, nodes[2].Name, nodes[3].Name = "ss-node", "vless-node", "hy2-node", "socks-node"

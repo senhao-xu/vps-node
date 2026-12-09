@@ -9,7 +9,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
+
+	"vps-node/internal/httpx"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -122,6 +126,39 @@ func (s *Sessions) Resolve(ctx context.Context, token string) (int64, error) {
 func (s *Sessions) Revoke(ctx context.Context, token string) error {
 	_, err := s.DB.ExecContext(ctx, `DELETE FROM admin_sessions WHERE token_hash = ?`, HashToken(token))
 	return err
+}
+
+// SameOrigin rejects state-changing browser requests that do not originate
+// from the panel itself: a request advertising Sec-Fetch-Site must declare
+// same-origin or none, and a present Origin header must carry the request's
+// own host (host:port only — schemes legitimately differ behind TLS-terminating
+// proxies). Non-browser clients send neither header and pass.
+func SameOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !SameOriginRequest(r) {
+			httpx.WriteError(w, http.StatusForbidden, "forbidden", "cross-site request rejected")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// SameOriginRequest reports whether r may perform a state-changing request.
+func SameOriginRequest(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+			return false
+		}
+	}
+	return true
 }
 
 func SetSessionCookie(w http.ResponseWriter, token string, secure bool) {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"mime"
 	"net/http"
 	"strconv"
 	"time"
@@ -63,12 +64,26 @@ func writeErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "resource not found")
 	case errors.Is(err, repo.ErrConflict):
 		httpx.WriteError(w, http.StatusConflict, "conflict", "resource conflict")
+	case errors.Is(err, repo.ErrInvalidChainTarget):
+		httpx.WriteError(w, http.StatusUnprocessableEntity, "validation", "chain_node_id refers to an invalid chain exit")
+	case errors.Is(err, repo.ErrChainTargetReferenced):
+		httpx.WriteError(w, http.StatusConflict, "conflict", "resource is the chain exit of other nodes; unlink those nodes first")
 	default:
 		httpx.WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
 	}
 }
 
+// hasJSONContentType reports whether the request declares a JSON body
+// (application/json, with an optional charset parameter).
+func hasJSONContentType(r *http.Request) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && mediaType == "application/json"
+}
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	if !hasJSONContentType(r) {
+		return errInvalid("Content-Type must be application/json")
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
 		var mbe *http.MaxBytesError

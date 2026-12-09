@@ -115,14 +115,19 @@ func (h *Handler) buildAgentConfigPayload(ctx context.Context, server repo.Serve
 		return agentConfigPayload{}, err
 	}
 
+	userIDs := make([]int64, 0, len(users))
+	for _, u := range users {
+		userIDs = append(userIDs, u.ID)
+	}
+	effectiveNodeIDs, err := h.repo.ListEffectiveNodeIDsByUsers(ctx, userIDs)
+	if err != nil {
+		return agentConfigPayload{}, err
+	}
+
 	usersByNode := make(map[int64][]singbox.User, len(users))
 	nodesByUser := make(map[int64][]int64, len(users))
 	for _, u := range users {
-		nodeIDs, err := h.repo.ListEffectiveNodeIDsByUser(ctx, u.ID)
-		if err != nil {
-			return agentConfigPayload{}, err
-		}
-		for _, nodeID := range nodeIDs {
+		for _, nodeID := range effectiveNodeIDs[u.ID] {
 			if _, ok := nodeByID[nodeID]; !ok {
 				continue
 			}

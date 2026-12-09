@@ -241,6 +241,8 @@ export type Server = {
   disk_percent: number
   uptime_seconds: number
   agent_version: string
+  /** Last config-apply error reported via Agent heartbeat; empty string = no error. */
+  last_apply_error: string
   last_seen_at: string | null
   node_count: number
   online_users: number
@@ -615,7 +617,7 @@ export type UnlockDetectionResult = {
   platform: string
   status: UnlockStatus
   region: string
-  detected_at: string
+  detected_at: string | null
 }
 
 export type BackRouteDetectionResult = {

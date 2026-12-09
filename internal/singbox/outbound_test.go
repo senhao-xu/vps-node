@@ -47,7 +47,7 @@ func TestProxyToOutboundVLESSReality(t *testing.T) {
 		"name": "ext-vless", "type": "vless", "server": "vless.example.com", "port": 443,
 		"uuid": "11111111-2222-3333-4444-555555555555", "flow": "xtls-rprx-vision",
 		"tls": true, "servername": "reality.example.com", "network": "ws",
-		"reality-opts":       map[string]any{"public-key": "pbk", "short-id": "abcd1234"},
+		"reality-opts":       map[string]any{"public-key": "PEmtSVVDt_yrv6Qdcyx3B52_AiG-9da_7olMXDnmDD8", "short-id": "abcd1234"},
 		"client-fingerprint": "firefox",
 		"ws-opts":            map[string]any{"path": "/ws", "headers": map[string]any{"Host": "h.example.com"}},
 	})
@@ -62,7 +62,7 @@ func TestProxyToOutboundVLESSReality(t *testing.T) {
 		t.Fatalf("unexpected vless tls: %+v", tls)
 	}
 	reality := tls["reality"].(map[string]any)
-	if reality["enabled"] != true || reality["public_key"] != "pbk" || reality["short_id"] != "abcd1234" {
+	if reality["enabled"] != true || reality["public_key"] != "PEmtSVVDt_yrv6Qdcyx3B52_AiG-9da_7olMXDnmDD8" || reality["short_id"] != "abcd1234" {
 		t.Fatalf("unexpected reality block: %+v", reality)
 	}
 	utls := tls["utls"].(map[string]any)
@@ -253,6 +253,117 @@ func TestProxyToOutboundRequiresFields(t *testing.T) {
 	} {
 		if _, err := singbox.ProxyToOutbound(tc.proxy); err == nil {
 			t.Fatalf("%s must return an error", tc.name)
+		}
+	}
+}
+
+func TestProxyToOutboundRejectsInvalidProtocolFields(t *testing.T) {
+	validRealityKey := "PEmtSVVDt_yrv6Qdcyx3B52_AiG-9da_7olMXDnmDD8"
+	for _, tc := range []struct {
+		name  string
+		proxy map[string]any
+	}{
+		{"ss unsupported cipher", map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": "aes-192-gcm", "password": "p"}},
+		{"ss stream cipher", map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": "rc4-md5", "password": "p"}},
+		{"vless bad flow", map[string]any{"type": "vless", "server": "a.com", "port": 1, "uuid": "u", "flow": "xtls-rprx-direct"}},
+		{"vless reality short public-key", map[string]any{"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true, "reality-opts": map[string]any{"public-key": "PUBKEY"}}},
+		{"vless reality non-base64 public-key", map[string]any{"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true, "reality-opts": map[string]any{"public-key": "!!!!invalid!!!!"}}},
+		{"vless reality non-hex short-id", map[string]any{"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true, "reality-opts": map[string]any{"public-key": validRealityKey, "short-id": "zzzz"}}},
+		{"vless reality overlong short-id", map[string]any{"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true, "reality-opts": map[string]any{"public-key": validRealityKey, "short-id": "0123456789abcdef0"}}},
+		{"vless reality bad fingerprint", map[string]any{"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true, "reality-opts": map[string]any{"public-key": validRealityKey}, "client-fingerprint": "chrome90"}},
+		{"snell short psk", map[string]any{"type": "snell", "server": "a.com", "port": 1, "psk": "shortpk"}},
+		{"snell v6 unsupported mode", map[string]any{"type": "snell", "server": "a.com", "port": 1, "psk": "valid-psk", "version": 6, "mode": "concurrent"}},
+		{"snell v4 unsupported obfs mode", map[string]any{"type": "snell", "server": "a.com", "port": 1, "psk": "valid-psk", "obfs-opts": map[string]any{"mode": "quic"}}},
+		{"vless ws header array value", map[string]any{"type": "vless", "server": "a.com", "port": 1, "uuid": "u", "network": "ws", "ws-opts": map[string]any{"headers": map[string]any{"X-Array": []any{"a"}}}}},
+		{"trojan ws header nested map", map[string]any{"type": "trojan", "server": "a.com", "port": 1, "password": "p", "network": "ws", "ws-opts": map[string]any{"headers": map[string]any{"X-Nested": map[string]any{"a": "b"}}}}},
+		{"vmess ws header null value", map[string]any{"type": "vmess", "server": "a.com", "port": 1, "uuid": "u", "network": "ws", "ws-opts": map[string]any{"headers": map[string]any{"X-Null": nil}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := singbox.ProxyToOutbound(tc.proxy)
+			if err == nil {
+				t.Fatalf("%s must return an error", tc.name)
+			}
+		})
+	}
+}
+
+func TestProxyToOutboundAcceptsValidProtocolFields(t *testing.T) {
+	validRealityKey := "PEmtSVVDt_yrv6Qdcyx3B52_AiG-9da_7olMXDnmDD8"
+
+	for _, cipher := range []string{"aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305", "none"} {
+		if _, err := singbox.ProxyToOutbound(map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": cipher, "password": "p"}); err != nil {
+			t.Fatalf("ss cipher %q must be accepted: %v", cipher, err)
+		}
+	}
+
+	for _, flow := range []string{"", "xtls-rprx-vision"} {
+		if _, err := singbox.ProxyToOutbound(map[string]any{"type": "vless", "server": "a.com", "port": 1, "uuid": "u", "flow": flow}); err != nil {
+			t.Fatalf("vless flow %q must be accepted: %v", flow, err)
+		}
+	}
+
+	for _, shortID := range []string{"", "abcd", "0123456789abcdef"} {
+		if _, err := singbox.ProxyToOutbound(map[string]any{"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true, "reality-opts": map[string]any{"public-key": validRealityKey, "short-id": shortID}}); err != nil {
+			t.Fatalf("vless reality short-id %q must be accepted: %v", shortID, err)
+		}
+	}
+
+	for _, fingerprint := range []string{"", "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized"} {
+		proxy := map[string]any{"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true, "reality-opts": map[string]any{"public-key": validRealityKey}}
+		if fingerprint != "" {
+			proxy["client-fingerprint"] = fingerprint
+		}
+		outbound, err := singbox.ProxyToOutbound(proxy)
+		if err != nil {
+			t.Fatalf("client-fingerprint %q must be accepted: %v", fingerprint, err)
+		}
+		got := outbound["tls"].(map[string]any)["utls"].(map[string]any)["fingerprint"]
+		want := fingerprint
+		if want == "" {
+			want = "chrome"
+		}
+		if got != want {
+			t.Fatalf("uTLS fingerprint = %v, want %v", got, want)
+		}
+	}
+
+	for _, mode := range []string{"", "default", "unshaped", "unsafe-raw"} {
+		proxy := map[string]any{"type": "snell", "server": "a.com", "port": 1, "psk": "valid-psk", "version": 6}
+		if mode != "" {
+			proxy["mode"] = mode
+		}
+		outbound, err := singbox.ProxyToOutbound(proxy)
+		if err != nil {
+			t.Fatalf("snell v6 mode %q must be accepted: %v", mode, err)
+		}
+		if mode != "" && outbound["mode"] != mode {
+			t.Fatalf("snell v6 mode = %v, want %v", outbound["mode"], mode)
+		}
+	}
+
+	for _, mode := range []string{"", "none", "http", "tls", "HTTP"} {
+		obfs := map[string]any{}
+		if mode != "" {
+			obfs["mode"] = mode
+		}
+		if _, err := singbox.ProxyToOutbound(map[string]any{"type": "snell", "server": "a.com", "port": 1, "psk": "valid-psk", "obfs-opts": obfs}); err != nil {
+			t.Fatalf("snell v4 obfs mode %q must be accepted: %v", mode, err)
+		}
+	}
+
+	outbound, err := singbox.ProxyToOutbound(map[string]any{
+		"type": "vless", "server": "a.com", "port": 1, "uuid": "u", "network": "ws",
+		"ws-opts": map[string]any{"path": "/ws", "headers": map[string]any{
+			"Host": "h.example.com", "X-Number": 8080, "X-Float": 1.5, "X-Bool": true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("scalar ws headers must be accepted: %v", err)
+	}
+	headers := outbound["transport"].(map[string]any)["headers"].(map[string]any)
+	for key, want := range map[string]any{"Host": "h.example.com", "X-Number": "8080", "X-Float": "1.5", "X-Bool": "true"} {
+		if headers[key] != want {
+			t.Fatalf("ws header %s = %v, want %v", key, headers[key], want)
 		}
 	}
 }

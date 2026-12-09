@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"vps-node/internal/config"
 )
@@ -302,5 +303,33 @@ func TestLoadAgentMissingFields(t *testing.T) {
 	path = writeAgentConfig(t, "panel_url: https://p.example.com\nserver_id: 1\n")
 	if _, err := config.LoadAgent(path); err == nil {
 		t.Fatal("expected error for missing agent_key")
+	}
+}
+
+func TestLoadAgentIntervalEnvOverrides(t *testing.T) {
+	path := writeAgentConfig(t, "panel_url: https://p.example.com\nagent_key: k\nserver_id: 1\n")
+	t.Setenv("AGENT_HEARTBEAT_INTERVAL", "45")
+	t.Setenv("AGENT_SYNC_INTERVAL", "40")
+	t.Setenv("AGENT_TRAFFIC_INTERVAL", "90")
+
+	cfg, err := config.LoadAgent(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.HeartbeatInterval != 45*time.Second || cfg.SyncInterval != 40*time.Second || cfg.TrafficInterval != 90*time.Second {
+		t.Fatalf("unexpected intervals: %+v", cfg)
+	}
+}
+
+func TestLoadAgentRejectsInvalidIntervalEnv(t *testing.T) {
+	path := writeAgentConfig(t, "panel_url: https://p.example.com\nagent_key: k\nserver_id: 1\n")
+	for _, env := range []string{"AGENT_HEARTBEAT_INTERVAL", "AGENT_SYNC_INTERVAL", "AGENT_TRAFFIC_INTERVAL"} {
+		for _, value := range []string{"abc", "0", "-5"} {
+			t.Setenv(env, value)
+			if _, err := config.LoadAgent(path); err == nil {
+				t.Fatalf("%s=%q must fail config load", env, value)
+			}
+		}
+		t.Setenv(env, "")
 	}
 }

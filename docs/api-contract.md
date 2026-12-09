@@ -356,6 +356,7 @@ Response `200`: paginated list of:
   "uptime_seconds": 123456,
   "agent_version": "1.0.0",
   "last_seen_at": "...",
+  "last_apply_error": "",
   "node_count": 4,
   "online_users": 32,
   "created_at": "..."
@@ -368,7 +369,7 @@ Response `200`: paginated list of:
 { "name": "HK-01", "ip": "103.21.244.18", "region": "HK", "price_cents": 3500, "price_currency": "USD", "traffic_limit_bytes": 1073741824000, "expires_at": "2026-12-31T23:59:59Z" }
 ```
 
-All inventory fields are optional. Empty IP, IPv6 and region mean unspecified; zero traffic limit means unlimited; empty expiry means no expiry. Price is stored in minor currency units. `billing_cycle` is one of `monthly`, `quarterly`, `semiannual`, `yearly`, or `one_time`. `traffic_accounting` is `max` or `sum`, and `traffic_reset_day` is `1..31` with short months clamped to their last day. `traffic_used_bytes` is a read-only lifetime counter. Monthly fields are computed from durable daily totals in the active UTC billing window. Detailed traffic retention and row caps do not reduce these totals. Upgrade backfills available history; traffic already purged before the upgrade cannot be recovered. Lists are ordered by `sort_order`, then id. `public_visible` and `offline_notify` persist preferences for future public-page and notification integrations.
+All inventory fields are optional. Empty IP, IPv6 and region mean unspecified; zero traffic limit means unlimited; empty expiry means no expiry. Price is stored in minor currency units. `billing_cycle` is one of `monthly`, `quarterly`, `semiannual`, `yearly`, or `one_time`. `traffic_accounting` is `max` or `sum`, and `traffic_reset_day` is `1..31` with short months clamped to their last day. `traffic_used_bytes` is a read-only lifetime counter. Monthly fields are computed from durable daily totals in the active UTC billing window. Detailed traffic retention and row caps do not reduce these totals. Upgrade backfills available history; traffic already purged before the upgrade cannot be recovered. Lists are ordered by `sort_order`, then id. `public_visible` and `offline_notify` persist preferences for future public-page and notification integrations. `last_apply_error` is the most recent config-apply failure message reported by the agent's heartbeat; empty string means the last apply succeeded.
 
 Response `201`: server DTO plus `agent_key`, the plaintext Agent Key issued automatically on creation. `status` starts as `active`. The key uses the same mechanism as `POST /api/servers/:id/agent-key` and can be read back via `GET /api/servers/:id/agent-key`. No server revision is bumped (identity is not runtime config).
 
@@ -446,7 +447,7 @@ Detection overview for one server: the recent runs plus the latest stored snapsh
 
 - `runs` holds the 10 most recent runs, newest first; `state` is `pending` | `running` | `completed` | `failed`.
 - `ip` holds one snapshot per data source (ordered by source name); `ip_version` is always `v4` today and omitted from the snapshot shape.
-- `unlock` holds one snapshot per platform (ordered by platform name). `platform` is one of `netflix`, `disney`, `youtube_premium`, `chatgpt`, `claude`, `gemini`; `status` is `true` (available) | `false` (unavailable) | `reject` (restricted, e.g. original-content-only) | `unknown` (probe failed); `region` is a country code or empty (the agent uppercases it where the upstream source reports lowercase).
+- `unlock` holds one snapshot per platform (ordered by platform name). `platform` is one of `netflix`, `disney`, `youtube_premium`, `chatgpt`, `claude`, `gemini`; `status` is `true` (available) | `false` (unavailable) | `reject` (restricted, e.g. original-content-only) | `unknown` (probe failed); `region` is a country code or empty (the agent uppercases it where the upstream source reports lowercase). `detected_at` is an RFC3339 timestamp or `null` when no probe has been recorded.
 - `back_route` holds one snapshot per city in the fixed order `shanghai`, `beijing`, `guangzhou`; `city` is one of those three values, and `telecom`/`unicom`/`mobile` are the detected line types (`CN2 GIA`/`CN2 GT`/`163`, `9929`/`4837`/`169`, `CMIN2`/`CMI Basic`/`CMI`) or `检测失败` when the agent could not probe any target for that carrier.
 - `404 not_found` when the server does not exist. Requires an admin session.
 
@@ -866,7 +867,7 @@ Production traffic must use HTTPS with certificate verification.
 { "version": "1.0.0", "cpu_percent": 23, "memory_percent": 52, "disk_percent": 41, "uptime_seconds": 123456, "last_apply_error": "", "public_ip": "", "public_ipv6": "" }
 ```
 
-`last_apply_error` is an optional extension field: when non-empty it carries the most recent config-apply failure message (see Config below). Panel ignores unknown fields today but must not reject this one.
+`last_apply_error` is an optional extension field: when non-empty it carries the most recent config-apply failure message (see Config below). The panel stores it on the server row (truncated to 1024 bytes) and exposes it as `last_apply_error` on the server DTO; a later heartbeat with an empty value clears it.
 
 `public_ip` is an optional extension field: when non-empty it carries the agent's self-detected outbound public IP (HTTP probe against a configurable endpoint, or a static config override). The panel adopts it for the server's `observed_ip` only when it parses as a public IP; invalid or private values are silently ignored and the panel falls back to its connection-derived resolution (forwarding headers from private peers, then the peer address). Display-only: it never participates in authentication or ownership decisions.
 

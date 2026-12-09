@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
@@ -26,10 +27,6 @@ type customNodeTrafficDTO struct {
 	TotalBytes    int64   `json:"total_bytes"`
 	ExpiresAt     *string `json:"expires_at"`
 }
-
-// maxUserinfoExpireSeconds bounds the upstream `expire` field to the largest
-// unix second with a valid RFC3339 rendering (9999-12-31T23:59:59Z UTC).
-const maxUserinfoExpireSeconds = 253402300799
 
 func toCustomNodeTrafficDTO(sourceType, cachedUserinfo string) *customNodeTrafficDTO {
 	if sourceType != repo.CustomNodeSourceSubscription || cachedUserinfo == "" {
@@ -290,7 +287,7 @@ type customNodeEntryOverrideRequest struct {
 }
 
 func validateEntryNameOverride(name string) error {
-	if len(name) > 128 {
+	if utf8.RuneCountInString(name) > 128 {
 		return errValidation("name must be at most 128 characters")
 	}
 	for _, r := range name {
@@ -672,7 +669,7 @@ func validateAutoRefreshInterval(minutes int) error {
 }
 
 func validateCustomNodeName(name string) error {
-	if name == "" || len(name) > 128 {
+	if name == "" || utf8.RuneCountInString(name) > 128 {
 		return errValidation("name must be 1-128 characters")
 	}
 	return nil
@@ -914,24 +911,35 @@ func (h *Handler) handleCustomNodeDelete(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
-	referencing, err := h.repo.ListNodesByCustomChainTarget(r.Context(), id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if len(referencing) > 0 {
-		names := make([]string, 0, len(referencing))
-		for _, ref := range referencing {
-			names = append(names, ref.Name)
-		}
-		writeErr(w, errConflict(fmt.Sprintf("custom node is the chain exit of %s; unlink those nodes first", strings.Join(names, ", "))))
-		return
-	}
+	// The chain-exit reference check lives inside the repo's write transaction
+	// (ErrChainTargetReferenced); the names here are display-only context for
+	// the conflict message.
 	if err := h.repo.DeleteCustomNode(r.Context(), id); err != nil {
+		if errors.Is(err, repo.ErrChainTargetReferenced) {
+			writeErr(w, errConflict(fmt.Sprintf("custom node is the chain exit of %s; unlink those nodes first", h.customChainExitReferencingNames(r.Context(), id))))
+			return
+		}
 		writeErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// customChainExitReferencingNames lists the nodes that still use the custom
+// node as their external chain exit, for the delete-conflict message.
+func (h *Handler) customChainExitReferencingNames(ctx context.Context, id int64) string {
+	referencing, err := h.repo.ListNodesByCustomChainTarget(ctx, id)
+	if err != nil {
+		return "other nodes"
+	}
+	names := make([]string, 0, len(referencing))
+	for _, ref := range referencing {
+		names = append(names, ref.Name)
+	}
+	if len(names) == 0 {
+		return "other nodes"
+	}
+	return strings.Join(names, ", ")
 }
 
 // customNodeEntrySelectionDTO is one source's entry-key whitelist. It is

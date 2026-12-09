@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"vps-node/internal/adminauth"
 	"vps-node/internal/httpx"
@@ -47,14 +48,18 @@ func (h *Handler) handleServerList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	usage, err := h.repo.ServersMonthlyUsage(r.Context(), servers, now)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+
 	items := make([]serverDTO, 0, len(servers))
 	for _, s := range servers {
 		dto := toServerDTO(s, nodeCounts[s.ID], onlineUsers[s.ID])
-		dto.MonthlyUploadBytes, dto.MonthlyDownloadBytes, dto.MonthlyUsedBytes, err = h.repo.ServerMonthlyUsage(r.Context(), s, now)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
+		dto.MonthlyUploadBytes = usage[s.ID].UploadBytes
+		dto.MonthlyDownloadBytes = usage[s.ID].DownloadBytes
+		dto.MonthlyUsedBytes = usage[s.ID].UsedBytes
 		dto.Status = effectiveServerStatus(s, offlineAfter, now)
 		items = append(items, dto)
 	}
@@ -126,7 +131,7 @@ func (h *Handler) handleServerCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateServerName(name string) error {
-	if name == "" || len(name) > 128 {
+	if name == "" || utf8.RuneCountInString(name) > 128 {
 		return errValidation("name must be 1-128 characters")
 	}
 	return nil

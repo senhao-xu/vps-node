@@ -365,19 +365,34 @@ func LoadAgent(path string) (*Agent, error) {
 		cfg.LogLevel = v
 	}
 	if v := os.Getenv("AGENT_HEARTBEAT_INTERVAL"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.HeartbeatInterval = time.Duration(n) * time.Second
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return nil, fmt.Errorf("AGENT_HEARTBEAT_INTERVAL: %w", err)
 		}
+		if n <= 0 {
+			return nil, fmt.Errorf("AGENT_HEARTBEAT_INTERVAL must be >= 1")
+		}
+		cfg.HeartbeatInterval = time.Duration(n) * time.Second
 	}
 	if v := os.Getenv("AGENT_SYNC_INTERVAL"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.SyncInterval = time.Duration(n) * time.Second
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return nil, fmt.Errorf("AGENT_SYNC_INTERVAL: %w", err)
 		}
+		if n <= 0 {
+			return nil, fmt.Errorf("AGENT_SYNC_INTERVAL must be >= 1")
+		}
+		cfg.SyncInterval = time.Duration(n) * time.Second
 	}
 	if v := os.Getenv("AGENT_TRAFFIC_INTERVAL"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.TrafficInterval = time.Duration(n) * time.Second
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return nil, fmt.Errorf("AGENT_TRAFFIC_INTERVAL: %w", err)
 		}
+		if n <= 0 {
+			return nil, fmt.Errorf("AGENT_TRAFFIC_INTERVAL must be >= 1")
+		}
+		cfg.TrafficInterval = time.Duration(n) * time.Second
 	}
 	if v := os.Getenv("AGENT_COLLECTION_VISITS"); v != "" {
 		enabled, err := strconv.ParseBool(v)
