@@ -22,6 +22,7 @@ import { listNodes } from '@/api/nodes'
 import { listServers } from '@/api/servers'
 import { listUsers } from '@/api/users'
 import type {
+  DashboardUserNodeTraffic,
   DashboardUserTraffic,
   DashboardUserTrafficItem,
   DashboardUserTrafficRange,
@@ -79,9 +80,13 @@ const rankModeOptions: Array<{ value: 'users' | 'nodes'; label: string }> = [
   { value: 'nodes', label: '节点' },
 ]
 
+type TrafficSortKey = 'username' | 'upload_bytes' | 'download_bytes' | 'total_bytes' | 'quota'
+
 const trafficLoading = ref(false)
 const trafficError = ref('')
 const trafficQuery = ref('')
+const trafficSortKey = ref<TrafficSortKey>('total_bytes')
+const trafficSortDir = ref<'asc' | 'desc'>('desc')
 const expandedUsers = ref<Set<number>>(new Set())
 let trafficRequestId = 0
 
@@ -110,13 +115,18 @@ const headerSubtitle = computed(() => {
 })
 
 const trafficColumns = computed<Column[]>(() => [
-  { key: 'username', label: '用户', width: '22%' },
-  { key: 'status', label: '状态', width: '12%' },
-  { key: 'upload_bytes', label: '↑ 上传', align: 'right', width: '13%' },
-  { key: 'download_bytes', label: '↓ 下载', align: 'right', width: '13%' },
-  { key: 'total_bytes', label: '合计', align: 'right', width: '13%' },
-  { key: 'quota', label: trafficRange.value === 'today' ? '今日占配额' : '配额使用', width: '22%' },
-  { key: 'expand', label: '', width: '5%' },
+  { key: 'username', label: '用户', sortable: true },
+  { key: 'status', label: '状态', width: '100px' },
+  { key: 'upload_bytes', label: '上传', align: 'right', width: '12%', sortable: true },
+  { key: 'download_bytes', label: '下载', align: 'right', width: '12%', sortable: true },
+  { key: 'total_bytes', label: '合计', align: 'right', width: '13%', sortable: true },
+  {
+    key: 'quota',
+    label: trafficRange.value === 'today' ? '今日占配额' : '配额使用',
+    width: '25%',
+    sortable: true,
+  },
+  { key: 'expand', label: '', align: 'center', width: '48px' },
 ])
 
 function splitBytesParts(bytes: number): { value: string; unit: string } {
@@ -290,12 +300,71 @@ const attentionItems = computed<AttentionEntry[]>(() => {
   return result.sort((a, b) => b.severity - a.severity).slice(0, 8)
 })
 
+const totalTrafficUserCount = computed(() => traffic.value?.items.length ?? 0)
+
 const filteredTraffic = computed(() => {
   const items = traffic.value?.items ?? []
   const query = trafficQuery.value.trim().toLowerCase()
-  if (!query) return items
-  return items.filter((item) => item.username.toLowerCase().includes(query))
+  const matched = query ? items.filter((item) => item.username.toLowerCase().includes(query)) : items
+
+  const dir = trafficSortDir.value === 'asc' ? 1 : -1
+  return matched.slice().sort((a, b) => {
+    let diff = 0
+    switch (trafficSortKey.value) {
+      case 'username':
+        diff = a.username.localeCompare(b.username)
+        break
+      case 'upload_bytes':
+        diff = a.upload_bytes - b.upload_bytes
+        break
+      case 'download_bytes':
+        diff = a.download_bytes - b.download_bytes
+        break
+      case 'total_bytes':
+        diff = a.total_bytes - b.total_bytes
+        break
+      case 'quota': {
+        const aRatio = a.transfer_enable > 0 ? a.total_bytes / a.transfer_enable : -1
+        const bRatio = b.transfer_enable > 0 ? b.total_bytes / b.transfer_enable : -1
+        diff = aRatio - bRatio
+        if (diff === 0) diff = a.total_bytes - b.total_bytes
+        break
+      }
+    }
+    if (diff !== 0) return diff * dir
+    return a.user_id - b.user_id
+  })
 })
+
+const visibleTrafficTotals = computed(() => {
+  let upload = 0
+  let download = 0
+  let total = 0
+  for (const item of filteredTraffic.value) {
+    upload += item.upload_bytes
+    download += item.download_bytes
+    total += item.total_bytes
+  }
+  return { upload, download, total }
+})
+
+const nodeBreakdownByUser = computed(() => {
+  const map = new Map<number, { nodes: DashboardUserNodeTraffic[]; sum: number }>()
+  for (const item of traffic.value?.items ?? []) {
+    const nodes = item.nodes
+      .slice()
+      .sort((a, b) => b.total_bytes - a.total_bytes || a.node_id - b.node_id)
+    const sum = nodes.reduce((acc, node) => acc + node.total_bytes, 0)
+    map.set(item.user_id, { nodes, sum })
+  }
+  return map
+})
+
+const allVisibleExpanded = computed(
+  () =>
+    filteredTraffic.value.length > 0 &&
+    filteredTraffic.value.every((item) => expandedUsers.value.has(item.user_id)),
+)
 
 const RANK_LIMIT = 8
 
@@ -440,6 +509,26 @@ function toggleExpand(userId: number) {
   expandedUsers.value = next
 }
 
+function onTrafficSort(key: string) {
+  const nextKey = key as TrafficSortKey
+  if (trafficSortKey.value === nextKey) {
+    trafficSortDir.value = trafficSortDir.value === 'desc' ? 'asc' : 'desc'
+  } else {
+    trafficSortKey.value = nextKey
+    trafficSortDir.value = nextKey === 'username' ? 'asc' : 'desc'
+  }
+}
+
+function toggleExpandAll() {
+  const next = new Set(expandedUsers.value)
+  if (allVisibleExpanded.value) {
+    for (const item of filteredTraffic.value) next.delete(item.user_id)
+  } else {
+    for (const item of filteredTraffic.value) next.add(item.user_id)
+  }
+  expandedUsers.value = next
+}
+
 function onRowClick(item: DashboardUserTrafficItem) {
   toggleExpand(item.user_id)
 }
@@ -449,13 +538,57 @@ function onRankSelect(item: RankListItem) {
 }
 
 function quotaPercent(item: DashboardUserTrafficItem): number {
-  if (item.transfer_enable <= 0) return 0
-  return Math.min(100, (item.total_bytes / item.transfer_enable) * 100)
+  if (item.transfer_enable <= 0 || item.total_bytes <= 0) return 0
+  return (item.total_bytes / item.transfer_enable) * 100
 }
 
-function quotaText(item: DashboardUserTrafficItem): string {
-  if (item.transfer_enable <= 0) return `${formatBytes(item.total_bytes)} / 不限`
-  return `${formatBytes(item.total_bytes)} / ${formatBytes(item.transfer_enable)}`
+function quotaBarPercent(item: DashboardUserTrafficItem): number {
+  const pct = quotaPercent(item)
+  if (pct <= 0) return 0
+  return Math.min(100, Math.max(2, pct))
+}
+
+function quotaTone(item: DashboardUserTrafficItem): 'ok' | 'warning' | 'danger' {
+  const pct = quotaPercent(item)
+  if (pct >= 90) return 'danger'
+  if (pct >= 75) return 'warning'
+  return 'ok'
+}
+
+function quotaPctToneClass(item: DashboardUserTrafficItem): string {
+  const pct = quotaPercent(item)
+  if (pct >= 90) return 'danger'
+  if (pct >= 75) return 'warning'
+  return ''
+}
+
+function formatSharePercent(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0%'
+  if (pct < 0.1) return '<0.1%'
+  if (pct >= 100) return `${Math.round(pct)}%`
+  if (pct >= 99) return `${Math.min(99.9, Number(pct.toFixed(1)))}%`
+  if (pct >= 9.95) return `${Math.round(pct)}%`
+  return `${pct.toFixed(1)}%`
+}
+
+function userNodeBreakdown(userId: number): { nodes: DashboardUserNodeTraffic[]; sum: number } {
+  return nodeBreakdownByUser.value.get(userId) ?? { nodes: [], sum: 0 }
+}
+
+function nodeSharePercent(node: DashboardUserNodeTraffic, sum: number): number {
+  if (sum <= 0 || node.total_bytes <= 0) return 0
+  return Math.min(100, (node.total_bytes / sum) * 100)
+}
+
+function nodeShareBarWidth(node: DashboardUserNodeTraffic, sum: number): number {
+  const pct = nodeSharePercent(node, sum)
+  if (pct <= 0) return 0
+  return Math.min(100, Math.max(3, pct))
+}
+
+function nodeUploadRatio(node: DashboardUserNodeTraffic): number {
+  if (node.total_bytes <= 0) return 0
+  return Math.min(100, Math.max(0, (node.upload_bytes / node.total_bytes) * 100))
 }
 
 function serverTrafficPercent(s: ServerItem): number {
@@ -798,133 +931,256 @@ onUnmounted(() => {
           @dismiss="trafficError = ''"
         />
 
-        <DataTable
-          :columns="trafficColumns"
-          :rows="filteredTraffic"
-          :row-key="(row) => row.user_id"
-          :loading="trafficInitialLoading"
-          :bordered="false"
-          clickable
-          aria-label="用户流量表格"
-          @row-click="onRowClick"
+        <div
+          class="traffic-table-wrap"
+          :class="{ refreshing: trafficLoading && !trafficInitialLoading }"
         >
-          <template #cell-username="{ row }">
-            <div class="user-cell">
+          <DataTable
+            :columns="trafficColumns"
+            :rows="filteredTraffic"
+            :row-key="(row) => row.user_id"
+            :loading="trafficInitialLoading"
+            :bordered="false"
+            :sort-key="trafficSortKey"
+            :sort-dir="trafficSortDir"
+            min-width="780px"
+            clickable
+            aria-label="用户流量表格"
+            @sort="onTrafficSort"
+            @row-click="onRowClick"
+          >
+            <template #cell-username="{ row }">
+              <div class="user-cell">
+                <span
+                  class="mono-avatar small"
+                  :style="{ background: avatarColor(row.user_id) }"
+                >{{ nameInitials(row.username) }}</span>
+                <RouterLink
+                  :to="`/users/${row.user_id}`"
+                  class="user-link"
+                  :title="row.username"
+                  @click.stop
+                >
+                  {{ row.username }}
+                </RouterLink>
+                <span
+                  v-if="row.nodes.length > 0"
+                  class="user-node-count mono"
+                >{{ row.nodes.length }} 节点</span>
+              </div>
+            </template>
+            <template #cell-status="{ row }">
+              <StatusBadge v-bind="userStatusInfo(row.status)" />
+            </template>
+            <template #cell-upload_bytes="{ row }">
               <span
-                class="mono-avatar small"
-                :style="{ background: avatarColor(row.user_id) }"
-              >{{ nameInitials(row.username) }}</span>
-              <RouterLink
-                :to="`/users/${row.user_id}`"
-                class="user-link"
-                @click.stop
-              >
-                {{ row.username }}
-              </RouterLink>
-            </div>
-          </template>
-          <template #cell-status="{ row }">
-            <StatusBadge v-bind="userStatusInfo(row.status)" />
-          </template>
-          <template #cell-upload_bytes="{ row }">
-            <span class="mono">{{ formatBytes(row.upload_bytes) }}</span>
-          </template>
-          <template #cell-download_bytes="{ row }">
-            <span class="mono">{{ formatBytes(row.download_bytes) }}</span>
-          </template>
-          <template #cell-total_bytes="{ row }">
-            <strong class="mono">{{ formatBytes(row.total_bytes) }}</strong>
-          </template>
-          <template #cell-quota="{ row }">
-            <div class="quota-cell">
-              <ProgressBar
+                class="mono traffic-num"
+                :class="{ zero: row.upload_bytes === 0 }"
+              >{{ formatBytes(row.upload_bytes) }}</span>
+            </template>
+            <template #cell-download_bytes="{ row }">
+              <span
+                class="mono traffic-num"
+                :class="{ zero: row.download_bytes === 0 }"
+              >{{ formatBytes(row.download_bytes) }}</span>
+            </template>
+            <template #cell-total_bytes="{ row }">
+              <strong
+                class="mono traffic-total"
+                :class="{ zero: row.total_bytes === 0 }"
+              >{{ formatBytes(row.total_bytes) }}</strong>
+            </template>
+            <template #cell-quota="{ row }">
+              <div
                 v-if="row.transfer_enable > 0"
-                :percent="quotaPercent(row)"
-                compact
-              />
-              <span class="quota-text mono">{{ quotaText(row) }}</span>
-            </div>
-          </template>
-          <template #cell-expand="{ row }">
-            <button
-              type="button"
-              class="expand-btn"
-              :aria-expanded="expandedUsers.has(row.user_id)"
-              :aria-label="'展开 ' + row.username + ' 的节点明细'"
-              @click.stop="toggleExpand(row.user_id)"
-            >
-              <ChevronRight
-                :size="14"
-                class="chevron"
-                :class="{ open: expandedUsers.has(row.user_id) }"
-              />
-            </button>
-          </template>
-          <template #row-extra="{ row, colspan }">
-            <tr
-              v-if="expandedUsers.has(row.user_id)"
-              class="detail-row"
-            >
-              <td :colspan="colspan">
-                <p
-                  v-if="row.nodes.length === 0"
-                  class="empty-tip"
-                >
-                  该范围内无节点流量记录
-                </p>
-                <div
-                  v-else
-                  class="node-subtable-wrap"
-                >
-                  <table class="node-subtable">
-                    <thead>
-                      <tr>
-                        <th>节点</th>
-                        <th>服务器</th>
-                        <th class="r">
-                          ↑ 上传
-                        </th>
-                        <th class="r">
-                          ↓ 下载
-                        </th>
-                        <th class="r">
-                          合计
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr
-                        v-for="node in row.nodes"
-                        :key="node.node_id"
-                      >
-                        <td>{{ node.node_name }}</td>
-                        <td class="text-secondary">
-                          {{ node.server_name }}
-                        </td>
-                        <td class="r mono">
-                          {{ formatBytes(node.upload_bytes) }}
-                        </td>
-                        <td class="r mono">
-                          {{ formatBytes(node.download_bytes) }}
-                        </td>
-                        <td class="r mono">
-                          {{ formatBytes(node.total_bytes) }}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
+                class="quota-cell"
+              >
+                <ProgressBar
+                  :percent="quotaBarPercent(row)"
+                  :tone="quotaTone(row)"
+                  compact
+                />
+                <div class="quota-meta mono">
+                  <span class="quota-ratio">
+                    <span class="quota-used">{{ formatBytes(row.total_bytes) }}</span>
+                    <span class="quota-sep">/</span>
+                    <span>{{ formatBytes(row.transfer_enable) }}</span>
+                  </span>
+                  <span
+                    class="quota-pct"
+                    :class="quotaPctToneClass(row)"
+                  >{{ formatSharePercent(quotaPercent(row)) }}</span>
                 </div>
-              </td>
-            </tr>
-          </template>
-          <template #empty>
-            {{ trafficQuery ? '没有匹配的用户' : '暂无用户流量数据' }}
-          </template>
-        </DataTable>
+              </div>
+              <span
+                v-else
+                class="quota-unlimited"
+              >不限配额</span>
+            </template>
+            <template #cell-expand="{ row }">
+              <button
+                type="button"
+                class="expand-btn"
+                :class="{ open: expandedUsers.has(row.user_id) }"
+                :aria-expanded="expandedUsers.has(row.user_id)"
+                :aria-label="(expandedUsers.has(row.user_id) ? '收起 ' : '展开 ') + row.username + ' 的节点明细'"
+                @click.stop="toggleExpand(row.user_id)"
+              >
+                <ChevronRight
+                  :size="14"
+                  class="chevron"
+                  :class="{ open: expandedUsers.has(row.user_id) }"
+                />
+              </button>
+            </template>
+            <template #row-extra="{ row, colspan }">
+              <tr
+                v-if="expandedUsers.has(row.user_id)"
+                class="detail-row"
+              >
+                <td :colspan="colspan">
+                  <p
+                    v-if="row.nodes.length === 0"
+                    class="empty-tip"
+                  >
+                    该范围内无节点流量记录
+                  </p>
+                  <div
+                    v-else
+                    class="node-subtable-wrap"
+                  >
+                    <table class="node-subtable">
+                      <colgroup>
+                        <col class="col-node">
+                        <col class="col-server">
+                        <col class="col-up">
+                        <col class="col-down">
+                        <col class="col-total">
+                        <col class="col-share">
+                      </colgroup>
+                      <thead>
+                        <tr>
+                          <th>节点</th>
+                          <th>服务器</th>
+                          <th class="r">
+                            <span
+                              class="dir-up"
+                              aria-hidden="true"
+                            >↑</span> 上传
+                          </th>
+                          <th class="r">
+                            <span
+                              class="dir-down"
+                              aria-hidden="true"
+                            >↓</span> 下载
+                          </th>
+                          <th class="r">
+                            合计
+                          </th>
+                          <th class="share-col">
+                            节点占比
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr
+                          v-for="node in userNodeBreakdown(row.user_id).nodes"
+                          :key="node.node_id"
+                        >
+                          <td
+                            class="sub-node-name"
+                            :title="node.node_name"
+                          >
+                            {{ node.node_name }}
+                          </td>
+                          <td class="sub-server-cell">
+                            <RouterLink
+                              :to="`/servers/${node.server_id}`"
+                              class="sub-server-link"
+                              :title="node.server_name"
+                              @click.stop
+                            >
+                              {{ node.server_name }}
+                            </RouterLink>
+                          </td>
+                          <td
+                            class="r mono traffic-num"
+                            :class="{ zero: node.upload_bytes === 0 }"
+                          >
+                            {{ formatBytes(node.upload_bytes) }}
+                          </td>
+                          <td
+                            class="r mono traffic-num"
+                            :class="{ zero: node.download_bytes === 0 }"
+                          >
+                            {{ formatBytes(node.download_bytes) }}
+                          </td>
+                          <td
+                            class="r mono sub-total"
+                            :class="{ zero: node.total_bytes === 0 }"
+                          >
+                            {{ formatBytes(node.total_bytes) }}
+                          </td>
+                          <td class="share-col">
+                            <div class="share-cell">
+                              <div
+                                class="share-track"
+                                aria-hidden="true"
+                              >
+                                <div
+                                  v-if="node.total_bytes > 0"
+                                  class="share-split"
+                                  :style="{ width: `${nodeShareBarWidth(node, userNodeBreakdown(row.user_id).sum)}%` }"
+                                >
+                                  <i
+                                    class="split-down"
+                                    :style="{ width: `${100 - nodeUploadRatio(node)}%` }"
+                                  />
+                                  <i
+                                    class="split-up"
+                                    :style="{ width: `${nodeUploadRatio(node)}%` }"
+                                  />
+                                </div>
+                              </div>
+                              <span class="share-pct mono">{{ formatSharePercent(nodeSharePercent(node, userNodeBreakdown(row.user_id).sum)) }}</span>
+                            </div>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </td>
+              </tr>
+            </template>
+            <template #empty>
+              {{ trafficQuery ? '没有匹配的用户' : '暂无用户流量数据' }}
+            </template>
+          </DataTable>
+        </div>
 
         <div class="traffic-foot">
-          <span>共 {{ filteredTraffic.length }} 位用户</span>
-          <span>点击行可展开节点明细</span>
+          <span class="traffic-foot-summary">
+            <template v-if="trafficQuery.trim()">
+              匹配 {{ filteredTraffic.length }} / {{ totalTrafficUserCount }} 位用户
+            </template>
+            <template v-else>
+              共 {{ filteredTraffic.length }} 位用户
+            </template>
+            <template v-if="filteredTraffic.length > 0">
+              <span class="foot-sep">·</span>
+              <span class="mono">合计 {{ formatBytes(visibleTrafficTotals.total) }}</span>
+              <span class="foot-split mono">（↑ {{ formatBytes(visibleTrafficTotals.upload) }} / ↓ {{ formatBytes(visibleTrafficTotals.download) }}）</span>
+            </template>
+          </span>
+          <button
+            v-if="filteredTraffic.length > 1"
+            type="button"
+            class="btn link foot-toggle"
+            @click="toggleExpandAll"
+          >
+            {{ allVisibleExpanded ? '全部收起' : '全部展开' }}
+          </button>
+          <span v-else>点击行可展开节点明细</span>
         </div>
       </section>
     </div>
@@ -1220,15 +1476,42 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+.traffic-table-wrap {
+  transition: opacity 0.16s ease;
+}
+
+.traffic-table-wrap.refreshing {
+  opacity: 0.62;
+}
+
 .traffic-card :deep(.data-table) {
-  min-width: 660px;
-  /* Fixed layout + percentage columns spreads content evenly across the
-     wide card instead of packing everything to the right of 用户. */
+  /* Fixed layout distributes columns evenly across the wide card while letting
+     the user column absorb remaining space cleanly. */
   table-layout: fixed;
 }
 
-.traffic-card :deep(.data-table td:last-child) {
-  text-align: center;
+/* Give breathing room between right-aligned 合计 and left-aligned 配额列. */
+.traffic-card :deep(.data-table > thead > tr > th:nth-child(6)),
+.traffic-card :deep(.data-table > tbody > tr:not(.detail-row) > td:nth-child(6)) {
+  padding-left: 28px;
+}
+
+.traffic-card :deep(.data-table > thead > tr > th:last-child),
+.traffic-card :deep(.data-table > tbody > tr:not(.detail-row) > td:last-child:not(.empty-cell)) {
+  padding-inline: 8px;
+}
+
+/* Visually couple an expanded user row with its node breakdown panel. */
+.traffic-card :deep(.data-table > tbody > tr:has(+ tr.detail-row)) {
+  background: var(--color-surface-muted);
+}
+
+.traffic-card :deep(.data-table > tbody > tr:has(+ tr.detail-row) > td) {
+  border-bottom-color: transparent;
+}
+
+.traffic-card :deep(.data-table > tbody > tr:has(+ tr.detail-row) > td:first-child) {
+  box-shadow: inset 3px 0 0 var(--color-accent);
 }
 
 .traffic-head {
@@ -1261,50 +1544,130 @@ onUnmounted(() => {
 }
 
 .user-cell {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .mono-avatar.small {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   font-size: 10px;
 }
 
 .user-link {
+  min-width: 0;
+  overflow: hidden;
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .user-link:hover {
   color: var(--color-accent);
 }
 
+.user-node-count {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--color-sunken);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 540;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.traffic-num {
+  color: var(--color-text-ink-2);
+  white-space: nowrap;
+}
+
+.traffic-total {
+  font-weight: 650;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.traffic-num.zero,
+.traffic-total.zero,
+.sub-total.zero {
+  color: var(--color-text-faint);
+  font-weight: 400;
+}
+
 .quota-cell {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 135px;
+  gap: 5px;
+  min-width: 0;
 }
 
-.quota-text {
+.quota-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 11.5px;
+  line-height: 1.3;
   color: var(--color-text-secondary);
+}
+
+.quota-ratio {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quota-used {
+  color: var(--color-text-ink-2);
+  font-weight: 540;
+}
+
+.quota-sep {
+  color: var(--color-text-faint);
+}
+
+.quota-pct {
+  flex: none;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.quota-pct.warning {
+  color: var(--color-warning);
+}
+
+.quota-pct.danger {
+  color: var(--color-danger);
+}
+
+.quota-unlimited {
+  font-size: 12px;
+  color: var(--color-text-faint);
 }
 
 .expand-btn {
   display: inline-grid;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   place-items: center;
   border: 0;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-secondary);
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
-.expand-btn:hover {
+.expand-btn:hover,
+.expand-btn.open {
   background: var(--color-sunken);
   color: var(--color-text);
 }
@@ -1317,27 +1680,56 @@ onUnmounted(() => {
   transform: rotate(90deg);
 }
 
-.detail-row td {
+.detail-row > td {
   padding: 0 !important;
+  text-align: left;
   background: var(--color-surface-muted);
+  border-bottom: 1px solid var(--color-border);
+  box-shadow: inset 3px 0 0 var(--color-accent-border);
+}
+
+.detail-row:last-child > td {
+  border-bottom: 0;
 }
 
 .node-subtable-wrap {
-  padding: 2px 16px 14px 44px;
+  padding: 6px 20px 14px 48px;
   overflow-x: auto;
 }
 
-/* Inset panel: keeps columns readable on wide cards instead of stretching edge to edge. */
 .node-subtable {
   width: 100%;
-  max-width: 760px;
+  min-width: 600px;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
+}
+
+.node-subtable .col-node {
+  width: 26%;
+}
+
+.node-subtable .col-server {
+  width: 15%;
+}
+
+.node-subtable .col-up,
+.node-subtable .col-down {
+  width: 12%;
+}
+
+.node-subtable .col-total {
+  width: 13%;
+}
+
+.node-subtable .col-share {
+  width: 22%;
 }
 
 .node-subtable th {
@@ -1361,6 +1753,8 @@ onUnmounted(() => {
 
 .node-subtable td {
   padding: 8px 12px;
+  text-align: left;
+  vertical-align: middle;
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -1385,12 +1779,92 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-.node-subtable td.r:last-child {
-  font-weight: 600;
+.node-subtable .share-col {
+  padding-left: 24px;
+}
+
+.dir-up {
+  color: var(--color-chart-up);
+}
+
+.dir-down {
+  color: var(--color-chart-down);
+}
+
+.sub-node-name {
+  overflow: hidden;
+  font-weight: 560;
+  color: var(--color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub-server-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub-server-link {
+  color: var(--color-text-secondary);
+  transition: color 0.12s ease;
+}
+
+.sub-server-link:hover {
+  color: var(--color-accent);
+}
+
+.sub-total {
+  font-weight: 620;
+  color: var(--color-text);
+}
+
+.share-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.share-track {
+  flex: 1;
+  min-width: 48px;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--color-sunken);
+  overflow: hidden;
+}
+
+.share-split {
+  display: flex;
+  height: 100%;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.share-split .split-down {
+  display: block;
+  height: 100%;
+  background: var(--color-chart-down);
+}
+
+.share-split .split-up {
+  display: block;
+  height: 100%;
+  background: var(--color-chart-up);
+}
+
+.share-pct {
+  flex: none;
+  min-width: 38px;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+  text-align: right;
+  white-space: nowrap;
 }
 
 .detail-row .empty-tip {
-  margin: 2px 16px 14px 44px;
+  margin: 6px 20px 14px 48px;
   padding: 18px 0;
   font-size: 12.5px;
   color: var(--color-text-faint);
@@ -1401,11 +1875,34 @@ onUnmounted(() => {
 
 .traffic-foot {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 6px 12px;
+  flex-wrap: wrap;
   padding: 10px 16px;
   border-top: 1px solid var(--color-border);
   background: var(--color-surface-muted);
   color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.traffic-foot-summary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.foot-sep {
+  margin: 0 2px;
+  color: var(--color-text-faint);
+}
+
+.foot-split {
+  color: var(--color-text-faint);
+}
+
+.foot-toggle {
   font-size: 12px;
 }
 
@@ -1454,6 +1951,20 @@ onUnmounted(() => {
 @media (max-width: 1024px) {
   .dash-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 700px) {
+  .node-subtable-wrap {
+    padding: 6px 12px 12px 16px;
+  }
+
+  .detail-row .empty-tip {
+    margin: 6px 12px 12px 16px;
+  }
+
+  .foot-split {
+    display: none;
   }
 }
 
