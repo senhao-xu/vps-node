@@ -15,7 +15,10 @@ import (
 	"vps-node/internal/logx"
 )
 
-const agentVersion = "0.1.0"
+// agentVersion is overridden at build time via
+// -ldflags "-X main.agentVersion=<version>" (Makefile / Dockerfile.agent);
+// the fallback only applies to bare `go build` without injection.
+var agentVersion = "0.1.0"
 
 func main() {
 	if err := run(); err != nil {

@@ -13,10 +13,13 @@ COPY internal ./internal
 # across target architectures instead of being split per TARGETOS/TARGETARCH.
 ARG TARGETOS
 ARG TARGETARCH
+# APP_VERSION is injected into the agent's self-reported heartbeat version
+# (semver tag name on v* tag pushes, short SHA on branch pushes).
+ARG APP_VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -tags with_quic,with_utls -trimpath -ldflags "-s -w" -o /out/panel-agent ./cmd/agent
+    go build -tags with_quic,with_utls -trimpath -ldflags "-s -w -X main.agentVersion=${APP_VERSION}" -o /out/panel-agent ./cmd/agent
 
 # mtr (mtr-tiny + its mtr-packet helper and shared libraries) enables the
 # back-route detection probe; back-route runs degrade to a per-run failure

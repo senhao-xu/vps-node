@@ -68,6 +68,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: ${{ matrix.name == 'panel' && format('APP_VERSION={0}', steps.app_version.outputs.value) || '' }}
+          # APP_VERSION feeds the panel UI footer AND the agent's heartbeat
+          # version (injected via -X main.agentVersion in Dockerfile.agent).
+          build-args: APP_VERSION=${{ steps.app_version.outputs.value }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}

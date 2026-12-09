@@ -1,7 +1,8 @@
 BINARY_PANEL ?= panel
 BINARY_AGENT ?= panel-agent
 GO ?= go
-VERSION ?= $(shell date -u +%Y%m%d)
+VERSION ?= $(shell git describe --tags --always 2>/dev/null || date -u +%Y%m%d)
+AGENT_LDFLAGS = -s -w -X main.agentVersion=$(VERSION)
 DOWNLOAD_BASE ?= https://github.com/senhao-xu/vps-node/releases/latest/download
 PANEL_IMAGE ?= vps-node-panel:latest
 AGENT_IMAGE ?= vps-node-agent:latest
@@ -15,7 +16,7 @@ all: build
 build: vet test agent panel
 
 agent:
-	$(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "-s -w" -o $(BINARY_AGENT) ./cmd/agent
+	$(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" -o $(BINARY_AGENT) ./cmd/agent
 
 panel:
 	$(GO) build -trimpath -ldflags "-s -w" -o $(BINARY_PANEL) ./cmd/panel
@@ -43,7 +44,7 @@ test-integration:
 release-agent:
 	set -e; for arch in amd64 arm64 386; do \
 		mkdir -p dist/panel-agent-linux-$$arch; \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "-s -w" \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" \
 			-o dist/panel-agent-linux-$$arch/panel-agent ./cmd/agent; \
 		cp deploy/panel-agent.service deploy/install-agent.sh dist/panel-agent-linux-$$arch/; \
 		tar -czf dist/panel-agent-$(VERSION)-linux-$$arch.tar.gz -C dist/panel-agent-linux-$$arch \
@@ -57,7 +58,9 @@ docker-panel:
 		-t $(PANEL_IMAGE) .
 
 docker-agent:
-	docker build $(if $(strip $(DOCKER_PLATFORM)),--platform $(strip $(DOCKER_PLATFORM)) )-f deploy/Dockerfile.agent -t $(AGENT_IMAGE) .
+	docker build $(if $(strip $(DOCKER_PLATFORM)),--platform $(strip $(DOCKER_PLATFORM)) )-f deploy/Dockerfile.agent \
+		--build-arg APP_VERSION=$$(git describe --tags --always 2>/dev/null || echo dev) \
+		-t $(AGENT_IMAGE) .
 
 clean:
 	rm -rf dist $(BINARY_PANEL) $(BINARY_AGENT)
