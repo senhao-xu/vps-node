@@ -66,20 +66,27 @@ const selectedVisibleCount = computed(
 )
 const canConfirm = computed(() => scope.value === 'all' || selectedVisibleCount.value > 0)
 
+let loadSeq = 0
+
 async function load() {
   const node = props.node
   if (!node) return
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
     const result = await getCustomNodeEntries(node.id)
+    if (seq !== loadSeq || !props.open) return
     entries.value = result.entries
     hasCache.value = result.has_cache
   } catch (err) {
+    if (seq !== loadSeq || !props.open) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
-    loaded.value = true
+    if (seq === loadSeq) {
+      loading.value = false
+      loaded.value = true
+    }
   }
 }
 
@@ -97,7 +104,13 @@ function confirm() {
 watch(
   () => props.open,
   (open) => {
-    if (!open) return
+    if (!open) {
+      // Invalidate an in-flight load so a late response cannot populate a
+      // closed dialog or leak into the next open's state.
+      loadSeq += 1
+      loading.value = false
+      return
+    }
     error.value = ''
     loaded.value = false
     hasCache.value = false

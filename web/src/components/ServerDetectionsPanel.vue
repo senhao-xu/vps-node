@@ -83,6 +83,19 @@ const loading = ref(false)
 const error = ref('')
 const selectedSource = ref<string>(SOURCE_OPTIONS[0]?.value ?? 'ip.net.coffee')
 
+/**
+ * Staleness guard: bump `generation` whenever the server changes or the panel
+ * unmounts, and drop every in-flight result that belongs to an older
+ * generation. Without it, switching tabs (unmount) or servers mid-poll leaves
+ * zombie timers refreshing the old server and toasts firing for a dead panel.
+ */
+let generation = 0
+let unmounted = false
+
+function isStale(seq: number): boolean {
+  return seq !== generation || unmounted
+}
+
 function createPollState(): PollState {
   return {
     timer: null,
@@ -221,8 +234,10 @@ function finishPolling(type: PollableType, terminalRun: DetectionRun | null): vo
 
 async function pollOnce(type: PollableType): Promise<void> {
   pollStates[type].timer = null
+  const seq = generation
   try {
     const result = await getServerDetections(props.serverId)
+    if (isStale(seq)) return
     overview.value = result
     emit('loaded', result)
     const run = findWatchedRun(result, type)
@@ -240,6 +255,7 @@ async function pollOnce(type: PollableType): Promise<void> {
       (pollStates[type].watchedRunId === null ? (result.runs.find((item) => item.type === type) ?? null) : null)
     finishPolling(type, fallback)
   } catch {
+    if (isStale(seq)) return
     if (Date.now() >= pollStates[type].deadline) {
       stopPolling(type)
       pollStates[type].notice = '检测仍在进行中，已停止自动刷新。'
@@ -255,11 +271,14 @@ async function startDetection(type: PollableType, input: RunDetectionInput = {})
   state.starting = true
   state.error = ''
   state.notice = ''
+  const seq = generation
   try {
     const run = await runServerDetection(props.serverId, type, input)
+    if (isStale(seq)) return
     state.notice = '任务已下发，等待 Agent 执行…'
     beginPolling(type, run.id)
   } catch (err) {
+    if (isStale(seq)) return
     if (err instanceof ApiError && err.status === 409) {
       state.notice = `已有 ${detectionTypeLabel(type)}任务进行中，正在等待完成…`
       beginPolling(type, null)
@@ -267,27 +286,31 @@ async function startDetection(type: PollableType, input: RunDetectionInput = {})
       state.error = errorMessage(err)
     }
   } finally {
-    state.starting = false
+    if (seq === generation) state.starting = false
   }
 }
 
 async function load(): Promise<void> {
+  const seq = generation
   loading.value = true
   error.value = ''
   try {
     const result = await getServerDetections(props.serverId)
+    if (isStale(seq)) return
     overview.value = result
     emit('loaded', result)
   } catch (err) {
+    if (isStale(seq)) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (seq === generation) loading.value = false
   }
 }
 
 watch(
   () => props.serverId,
   () => {
+    generation += 1
     stopPolling('ip')
     stopPolling('unlock')
     stopPolling('back_route')
@@ -304,6 +327,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  unmounted = true
+  generation += 1
   stopPolling('ip')
   stopPolling('unlock')
   stopPolling('back_route')

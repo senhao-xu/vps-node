@@ -47,6 +47,8 @@
   --color-text-ink-2: var(--palette-ink-2);
   --color-text-secondary: var(--palette-muted);
   --color-text-faint: var(--palette-faint);
+  /* Neutral avatar background; stays dark enough for white initials in dark mode. */
+  --color-avatar-ink: var(--palette-ink-2);
 
   --color-primary: var(--palette-ink);
   --color-primary-hover: #272a32;
@@ -179,6 +181,8 @@
   --color-text-ink-2: #c3c1bb;
   --color-text-secondary: #8a8d94;
   --color-text-faint: #5d6068;
+  /* #4d525c keeps ≥4.5:1 contrast under white initials (ink-2 would fail at 1.76:1). */
+  --color-avatar-ink: #4d525c;
 
   --color-primary: #eceae4;
   --color-primary-hover: #ffffff;

@@ -132,6 +132,48 @@ func TestFetchSubscription(t *testing.T) {
 		}
 	})
 
+	t.Run("redacts nested redirect transport errors", func(t *testing.T) {
+		// The first hop redirects to a token-carrying URL that then fails to
+		// connect, so the transport error nests *url.Error values (one per hop).
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://user:pass@127.0.0.1:1/secret-path?token=super-secret-token", http.StatusFound)
+		}))
+		t.Cleanup(srv.Close)
+		_, err := FetchSubscription(context.Background(), srv.URL+"/entry?token=entry-secret", "", false)
+		if err == nil {
+			t.Fatal("expected redirect error")
+		}
+		for _, secret := range []string{"super-secret-token", "secret-path", "user:pass"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("redirect error leaked %q: %v", secret, err)
+			}
+		}
+	})
+
+	t.Run("redacts url parse errors", func(t *testing.T) {
+		_, err := FetchSubscription(context.Background(), "https://user:pass@sub.example.com/secret\x7f path?token=super-secret-token", "", false)
+		if err == nil {
+			t.Fatal("expected parse error")
+		}
+		for _, secret := range []string{"super-secret-token", "secret-path", "user:pass"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("parse error leaked %q: %v", secret, err)
+			}
+		}
+	})
+
+	t.Run("rejects an empty upstream body", func(t *testing.T) {
+		for _, payload := range []string{"", "   \n\t "} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(payload))
+			}))
+			t.Cleanup(srv.Close)
+			if _, err := FetchSubscription(context.Background(), srv.URL, "", false); err == nil {
+				t.Fatalf("expected empty/blank body %q to be a fetch error", payload)
+			}
+		}
+	})
+
 	t.Run("captures subscription userinfo header", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("subscription-userinfo", "upload=11; download=22; total=333; expire=1798761600")

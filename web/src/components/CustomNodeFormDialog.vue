@@ -57,6 +57,13 @@ const savedWarnings = ref<string[]>([])
 const contentLoading = ref(false)
 const contentError = ref('')
 const originalContent = ref('')
+// Form state as echoed at open: the backend clears the fetch cache whenever a
+// differing user_agent arrives, and the form echoes the default preset for a
+// stored empty UA — so "changed" is measured against the echoed choice, not
+// the stored raw value.
+const originalUserAgentChoice = ref('')
+const originalCustomUserAgent = ref('')
+const originalInsecureSkipVerify = ref(false)
 let contentRequest = 0
 
 const isEdit = computed(() => props.node !== null)
@@ -111,6 +118,7 @@ watch(
     content.value = ''
     status.value = props.node?.status === 'disabled' ? 'disabled' : 'active'
     const userAgent = props.node?.user_agent ?? ''
+    originalInsecureSkipVerify.value = props.node?.insecure_skip_verify ?? false
     if (userAgent === '' || isUserAgentPreset(userAgent)) {
       userAgentChoice.value = userAgent === '' ? DEFAULT_CUSTOM_NODE_USER_AGENT : userAgent
       customUserAgent.value = ''
@@ -118,6 +126,8 @@ watch(
       userAgentChoice.value = CUSTOM_USER_AGENT_CHOICE
       customUserAgent.value = userAgent
     }
+    originalUserAgentChoice.value = userAgentChoice.value
+    originalCustomUserAgent.value = customUserAgent.value
     insecureSkipVerify.value = props.node?.insecure_skip_verify ?? false
     autoRefreshEnabled.value = props.node?.auto_refresh_enabled ?? false
     const intervalMinutes = props.node?.auto_refresh_interval_minutes || DEFAULT_AUTO_REFRESH_MINUTES
@@ -207,11 +217,22 @@ async function submit() {
   try {
     const trimmedContent = content.value.trim()
     const contentChanged = trimmedContent !== '' && trimmedContent !== originalContent.value.trim()
+    // On edit, submit user_agent / insecure_skip_verify only when the admin
+    // actually changed the echoed form state: re-sending it (e.g. the default
+    // preset shown for a stored empty UA) would clear the upstream cache.
+    const userAgentChanged =
+      userAgentChoice.value !== originalUserAgentChoice.value ||
+      customUserAgent.value.trim() !== originalCustomUserAgent.value.trim()
+    const insecureChanged = insecureSkipVerify.value !== originalInsecureSkipVerify.value
     const subscriptionFields =
       sourceType.value === 'subscription'
         ? {
-            user_agent: effectiveUserAgent.value,
-            insecure_skip_verify: insecureSkipVerify.value,
+            ...(isEdit.value
+              ? {
+                  ...(userAgentChanged ? { user_agent: effectiveUserAgent.value } : {}),
+                  ...(insecureChanged ? { insecure_skip_verify: insecureSkipVerify.value } : {}),
+                }
+              : { user_agent: effectiveUserAgent.value, insecure_skip_verify: insecureSkipVerify.value }),
             auto_refresh_enabled: autoRefreshEnabled.value,
             ...(autoRefreshEnabled.value
               ? { auto_refresh_interval_minutes: effectiveAutoRefreshMinutes.value }

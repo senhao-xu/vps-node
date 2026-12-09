@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { createUser } from '@/api/users'
+import { fetchAllPages } from '@/api/pagination'
 import { listNodes } from '@/api/nodes'
 import { listServers } from '@/api/servers'
+import { listGroups } from '@/api/groups'
 import { errorMessage } from '@/api/http'
-import type { NodeBrief, Server, UserCreated } from '@/api/types'
+import type { Group, NodeBrief, Server, UserCreated } from '@/api/types'
 import type { QuotaUnit } from '@/utils/format'
 import { localInputToIso, quotaFromInput } from '@/utils/format'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -35,6 +37,8 @@ const deviceLimit = ref<number | null>(0)
 const startedAt = ref('')
 const expiresAt = ref('')
 const selectedNodeIds = ref<number[]>([])
+const groups = ref<Group[]>([])
+const selectedGroupIds = ref<number[]>([])
 const submitting = ref(false)
 const error = ref('')
 const created = ref<UserCreated | null>(null)
@@ -56,21 +60,39 @@ watch(
     startedAt.value = ''
     expiresAt.value = ''
     selectedNodeIds.value = []
+    selectedGroupIds.value = []
     void loadRefs()
   },
 )
 
 async function loadRefs() {
   try {
-    const [nodePage, serverPage] = await Promise.all([
-      listNodes({ page: 1, pageSize: 100 }),
-      listServers({ page: 1, pageSize: 100 }),
+    const [nodePage, serverPage, groupList] = await Promise.all([
+      fetchAllPages((page) => listNodes({ page, pageSize: 100 })),
+      fetchAllPages((page) => listServers({ page, pageSize: 100 })),
+      listGroups(),
     ])
     nodes.value = nodePage.items
     servers.value = serverPage.items
+    groups.value = groupList.items
   } catch (err) {
     error.value = errorMessage(err)
   }
+}
+
+const inheritedNodeIds = computed(() => {
+  const ids = new Set<number>()
+  for (const group of groups.value) {
+    if (!selectedGroupIds.value.includes(group.id)) continue
+    for (const id of group.node_ids) ids.add(id)
+  }
+  return [...ids]
+})
+
+function toggleGroup(id: number, checked: boolean) {
+  selectedGroupIds.value = checked
+    ? [...selectedGroupIds.value, id]
+    : selectedGroupIds.value.filter((v) => v !== id)
 }
 
 const quotaBytes = computed(() => {
@@ -114,6 +136,7 @@ async function submit() {
       started_at: localInputToIso(startedAt.value),
       expires_at: localInputToIso(expiresAt.value),
       node_ids: selectedNodeIds.value,
+      group_ids: selectedGroupIds.value,
     })
     created.value = user
     emit('created', user)
@@ -244,12 +267,36 @@ async function submit() {
             >
           </div>
         </div>
+        <div
+          v-if="groups.length > 0"
+          class="field"
+        >
+          <label>权限组（可多选）</label>
+          <div class="group-chips">
+            <label
+              v-for="group in groups"
+              :key="group.id"
+              class="group-chip"
+              :class="{ on: selectedGroupIds.includes(group.id) }"
+              :title="group.description || group.name"
+            >
+              <input
+                type="checkbox"
+                :checked="selectedGroupIds.includes(group.id)"
+                @change="toggleGroup(group.id, ($event.target as HTMLInputElement).checked)"
+              >
+              <span>{{ group.name }}</span>
+              <span class="text-secondary">{{ group.node_ids.length }} 节点</span>
+            </label>
+          </div>
+        </div>
         <div class="field">
-          <label>授权节点（可多选）</label>
+          <label>单独授权节点（可多选，与权限组取并集）</label>
           <NodeChecklist
             v-model="selectedNodeIds"
             :nodes="nodes"
             :servers="servers"
+            :inherited-ids="inheritedNodeIds"
           />
         </div>
       </div>
@@ -306,6 +353,32 @@ async function submit() {
 
 .quota-row input[type='number'] {
   width: 120px;
+}
+
+.group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+
+.group-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.group-chip.on {
+  border-color: var(--color-primary);
+  background: var(--color-surface-muted);
+}
+
+.group-chip input {
+  accent-color: var(--color-primary);
 }
 
 .created-info {

@@ -74,10 +74,14 @@ func FetchSubscription(ctx context.Context, rawURL, userAgent string, insecureSk
 
 // FetchSubscriptionWithMeta performs the same upstream fetch as
 // FetchSubscription and additionally parses the Subscription-Userinfo header.
+// An empty or whitespace-only upstream payload is treated as a fetch error so
+// the caller keeps its previous cache (a stored empty body would defeat the
+// cache: cached_content == "" reads as "never fetched" on every render).
 func FetchSubscriptionWithMeta(ctx context.Context, rawURL, userAgent string, insecureSkipVerify bool) (FetchResult, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return FetchResult{}, fmt.Errorf("invalid subscription URL: %w", err)
+		// url.Parse embeds the raw (possibly token-carrying) URL in its error.
+		return FetchResult{}, fmt.Errorf("invalid subscription URL: %w", sanitizeFetchError(err))
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return FetchResult{}, fmt.Errorf("subscription URL must be http or https")
@@ -87,7 +91,7 @@ func FetchSubscriptionWithMeta(ctx context.Context, rawURL, userAgent string, in
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return FetchResult{}, fmt.Errorf("build subscription request: %w", err)
+		return FetchResult{}, fmt.Errorf("build subscription request: %w", sanitizeFetchError(err))
 	}
 	if userAgent == "" {
 		userAgent = DefaultUserAgent
@@ -112,9 +116,13 @@ func FetchSubscriptionWithMeta(ctx context.Context, rawURL, userAgent string, in
 	if len(body) > MaxFetchBytes {
 		return FetchResult{}, fmt.Errorf("fetch subscription: response exceeds %d bytes", MaxFetchBytes)
 	}
+	content := string(body)
+	if strings.TrimSpace(content) == "" {
+		return FetchResult{}, fmt.Errorf("fetch subscription: upstream returned an empty body")
+	}
 	userinfo, _ := ParseUserinfo(resp.Header.Get("Subscription-Userinfo"))
 	return FetchResult{
-		Content:  string(body),
+		Content:  content,
 		Userinfo: userinfo,
 	}, nil
 }
@@ -194,6 +202,12 @@ func SplitLinkLines(content string) []string {
 	return lines
 }
 
+// sanitizeFetchError strips everything after the host from every *url.Error in
+// the error chain: client.Do wraps each redirect hop in a nested *url.Error,
+// and url.Parse / http.NewRequestWithContext embed the raw URL (including
+// query-string tokens) in their errors. Redacting recursively closes every
+// path through which a token-carrying subscription URL could reach logs or
+// error responses.
 func sanitizeFetchError(err error) error {
 	var ue *url.Error
 	if !errors.As(err, &ue) {
@@ -203,5 +217,5 @@ func sanitizeFetchError(err error) error {
 	if parsed, parseErr := url.Parse(ue.URL); parseErr == nil && parsed.Host != "" {
 		redacted = parsed.Scheme + "://" + parsed.Host
 	}
-	return &url.Error{Op: ue.Op, URL: redacted, Err: ue.Err}
+	return &url.Error{Op: ue.Op, URL: redacted, Err: sanitizeFetchError(ue.Err)}
 }

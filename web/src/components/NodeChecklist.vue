@@ -9,6 +9,10 @@ const props = defineProps<{
   servers: Server[]
   modelValue: number[]
   variant?: 'grid' | 'list'
+  /** Node ids granted through permission groups: shown checked and locked. */
+  inheritedIds?: number[]
+  /** Allow selecting disabled nodes (used for group pre-provisioning). */
+  allowDisabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -43,11 +47,22 @@ function isSelected(node: NodeBrief): boolean {
   return props.modelValue.includes(node.id)
 }
 
+/** Granted through a permission group; the「权限组」label shows even when the node is also directly selected. */
+function inGroup(node: NodeBrief): boolean {
+  return props.inheritedIds?.includes(node.id) ?? false
+}
+
+/** Inherited-only: granted by a group and not directly selected (dashed + locked). */
+function isInherited(node: NodeBrief): boolean {
+  return inGroup(node) && !isSelected(node)
+}
+
 function selectable(node: NodeBrief): boolean {
-  return node.status === 'active'
+  return Boolean(props.allowDisabled) || node.status === 'active'
 }
 
 function toggle(node: NodeBrief, checked: boolean) {
+  if (isInherited(node)) return
   if (checked && !selectable(node)) return
   const next = checked
     ? [...props.modelValue, node.id]
@@ -56,7 +71,7 @@ function toggle(node: NodeBrief, checked: boolean) {
 }
 
 function groupSelectedCount(nodes: NodeBrief[]): number {
-  return nodes.filter((n) => props.modelValue.includes(n.id)).length
+  return nodes.filter((n) => isSelected(n) || isInherited(n)).length
 }
 </script>
 
@@ -89,14 +104,16 @@ function groupSelectedCount(nodes: NodeBrief[]): number {
           class="nchip"
           :class="{
             on: isSelected(node),
-            dis: !selectable(node) && !isSelected(node),
+            inherited: isInherited(node),
+            dis: !selectable(node) && !isSelected(node) && !isInherited(node),
           }"
+          :title="isInherited(node) ? '来自权限组，需在权限组中修改' : undefined"
         >
           <input
             type="checkbox"
             class="nchip-input"
-            :checked="isSelected(node)"
-            :disabled="!selectable(node) && !isSelected(node)"
+            :checked="isSelected(node) || isInherited(node)"
+            :disabled="isInherited(node) || (!selectable(node) && !isSelected(node))"
             @change="toggle(node, ($event.target as HTMLInputElement).checked)"
           >
           <span
@@ -106,7 +123,11 @@ function groupSelectedCount(nodes: NodeBrief[]): number {
           <span class="nchip-name">{{ node.name }}</span>
           <span :class="protocolClass(node.protocol)">{{ protocolShortLabel(node.protocol) }}</span>
           <span
-            v-if="!selectable(node)"
+            v-if="inGroup(node)"
+            class="inherit-note"
+          >权限组</span>
+          <span
+            v-if="node.status !== 'active'"
             class="dis-note"
           >{{ nodeStatusInfo(node.status).label }}</span>
         </label>
@@ -220,6 +241,32 @@ function groupSelectedCount(nodes: NodeBrief[]): number {
   border-top: 0;
   border-right: 0;
   transform: rotate(-45deg) translate(1px, -1px);
+}
+
+.nchip.inherited {
+  border-style: dashed;
+  border-color: var(--color-primary);
+  cursor: default;
+}
+
+.nchip.inherited .nchip-box {
+  background: var(--color-text-faint);
+  border-color: var(--color-text-faint);
+}
+
+.nchip.inherited .nchip-box::after {
+  content: '';
+  width: 7px;
+  height: 4px;
+  border: 2px solid var(--color-on-primary);
+  border-top: 0;
+  border-right: 0;
+  transform: rotate(-45deg) translate(1px, -1px);
+}
+
+.inherit-note {
+  font-size: 11px;
+  color: var(--color-primary);
 }
 
 .nchip-name {

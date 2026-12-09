@@ -58,6 +58,12 @@ watch(
     statusDraft.value = props.user.status === 'disabled' ? 'disabled' : 'active'
     usernameDraft.value = props.user.username
     editingUsername.value = false
+    // Switching users must not leak the previous user's error banner or any
+    // dialog that was left open.
+    error.value = ''
+    showResetTokenConfirm.value = false
+    showRotateConfirm.value = false
+    showQrDialog.value = false
     subscription.value = { configured: false, url: null }
     loadingSubscription.value = true
     try {
@@ -72,6 +78,15 @@ watch(
     }
   },
   { immediate: true },
+)
+
+// The page header can enable/disable the user independently of this card;
+// keep the draft switch in sync with whatever the parent now reports.
+watch(
+  () => props.user.status,
+  (status) => {
+    statusDraft.value = status === 'disabled' ? 'disabled' : 'active'
+  },
 )
 
 async function provisionSubscription() {
@@ -161,6 +176,11 @@ watch(
 )
 
 const status = computed(() => displayUserStatus(props.user))
+
+function cancelUsernameEdit() {
+  editingUsername.value = false
+  usernameDraft.value = props.user.username
+}
 
 async function saveUsername() {
   const next = usernameDraft.value.trim()
@@ -418,7 +438,7 @@ async function resetToken() {
                 maxlength="64"
                 :disabled="savingUsername"
                 @keyup.enter="saveUsername"
-                @keyup.esc="editingUsername = false"
+                @keyup.esc="cancelUsernameEdit"
               >
               <button
                 type="button"
@@ -432,7 +452,7 @@ async function resetToken() {
                 type="button"
                 class="btn secondary small"
                 :disabled="savingUsername"
-                @click="editingUsername = false; usernameDraft = props.user.username"
+                @click="cancelUsernameEdit"
               >
                 取消
               </button>

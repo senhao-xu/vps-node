@@ -17,6 +17,7 @@ import {
 } from 'lucide-vue-next'
 import { getDashboardTraffic, getDashboardUserTraffic } from '@/api/dashboard'
 import { errorMessage } from '@/api/http'
+import { fetchAllPages } from '@/api/pagination'
 import { listNodes } from '@/api/nodes'
 import { listServers } from '@/api/servers'
 import { listUsers } from '@/api/users'
@@ -108,15 +109,15 @@ const headerSubtitle = computed(() => {
   return `${stats.servers_online}/${stats.servers_total} 台服务器在线 · ${stats.users_online} 位用户在线 · 今日已转发 ${formatBytes(stats.traffic_today_bytes)}`
 })
 
-const trafficColumns: Column[] = [
+const trafficColumns = computed<Column[]>(() => [
   { key: 'username', label: '用户' },
   { key: 'status', label: '状态', width: '90px' },
   { key: 'upload_bytes', label: '↑ 上传', align: 'right', width: '105px' },
   { key: 'download_bytes', label: '↓ 下载', align: 'right', width: '105px' },
   { key: 'total_bytes', label: '合计', align: 'right', width: '105px' },
-  { key: 'quota', label: '配额使用', width: '175px' },
+  { key: 'quota', label: trafficRange.value === 'today' ? '今日占配额' : '配额使用', width: '175px' },
   { key: 'expand', label: '', width: '36px' },
-]
+])
 
 function splitBytesParts(bytes: number): { value: string; unit: string } {
   const formatted = formatBytes(bytes)
@@ -373,33 +374,36 @@ async function loadTraffic() {
   }
 }
 
+let serversRequestId = 0
+
 async function loadServers() {
+  const requestId = ++serversRequestId
   serversLoading.value = true
   serversError.value = ''
   const loaded: ServerItem[] = []
   try {
-    let page = 1
-    let total = 0
-    do {
-      const result = await listServers({ page, pageSize: 100 })
-      loaded.push(...result.items)
-      total = result.total
-      page += 1
-      if (result.items.length === 0) break
-    } while (loaded.length < total)
+    // Page through everything: the attention panel and fleet grid both assume
+    // the full server set (offline alerts, expiry warnings) must not be
+    // silently truncated at the backend's 100-item page cap.
+    const result = await fetchAllPages((page) => listServers({ page, pageSize: 100 }))
+    loaded.push(...result.items)
+    if (requestId !== serversRequestId) return
     servers.value = loaded
     serversLoaded.value = true
   } catch (cause) {
+    if (requestId !== serversRequestId) return
     if (loaded.length > 0) servers.value = loaded
     serversError.value = errorMessage(cause)
   } finally {
-    serversLoading.value = false
+    if (requestId === serversRequestId) serversLoading.value = false
   }
 }
 
 async function loadUsersSnapshot() {
   try {
-    const res = await listUsers({ status: 'active', page: 1, pageSize: 100 })
+    // Feeds the "7 天内到期" and "流量超过 90%" attention entries — the whole
+    // active population, not just the first page.
+    const res = await fetchAllPages((page) => listUsers({ status: 'active', page, pageSize: 100 }))
     usersSnapshot.value = res.items
   } catch {
     // Non-critical enrichment for attention panel
@@ -495,6 +499,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   trafficRequestId += 1
+  serversRequestId += 1
 })
 </script>
 

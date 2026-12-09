@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ChevronDown, SlidersHorizontal } from 'lucide-vue-next'
 import { createNode, generateRealityKeypair, getNode, listNodes, updateNode } from '@/api/nodes'
 import { getCustomNodeEntries, listCustomNodes } from '@/api/customNodes'
+import { fetchAllPages } from '@/api/pagination'
 import { listServers } from '@/api/servers'
 import { errorMessage } from '@/api/http'
 import type {
@@ -197,7 +198,10 @@ watch(
 async function loadChainCandidates() {
   loadingChainCandidates.value = true
   try {
-    const result = await listNodes({ status: 'active', page: 1, pageSize: 500 })
+    // Page through the whole active list: the backend caps page_size at 100,
+    // so a single oversized request would silently drop later nodes from the
+    // chain selector.
+    const result = await fetchAllPages((page) => listNodes({ status: 'active', page, pageSize: 100 }))
     chainCandidates.value = result.items
   } catch (err) {
     error.value = errorMessage(err)
@@ -381,7 +385,7 @@ async function loadNodeDetail(nodeId: number) {
 async function loadServers() {
   loadingServers.value = true
   try {
-    const result = await listServers({ page: 1, pageSize: 100 })
+    const result = await fetchAllPages((page) => listServers({ page, pageSize: 100 }))
     servers.value = result.items
   } catch (err) {
     error.value = errorMessage(err)

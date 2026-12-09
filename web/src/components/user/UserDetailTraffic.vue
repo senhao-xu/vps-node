@@ -6,6 +6,8 @@ import { errorMessage } from '@/api/http'
 import type { UserDetail } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
+import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
+import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { useToastStore } from '@/stores/toast'
 import type { QuotaUnit } from '@/utils/format'
 import { formatBytes, quotaFromInput, splitQuota } from '@/utils/format'
@@ -158,7 +160,9 @@ async function resetTraffic() {
             stroke="var(--color-sunken)"
             stroke-width="10"
           />
+          <!-- A zero-length round-cap dash renders as a stray dot; hide it. -->
           <circle
+            v-if="usedRatio > 0"
             cx="59"
             cy="59"
             :r="RADIUS"
@@ -203,12 +207,15 @@ async function resetTraffic() {
       v-else
       class="quota-editor"
     >
-      <label class="checkbox-label">
-        <input
+      <label class="toggle-row panel">
+        <span class="toggle-row-text">
+          <span class="toggle-row-label">不限流量</span>
+          <span class="toggle-row-desc">关闭后可设置流量配额</span>
+        </span>
+        <ToggleSwitch
           v-model="editUnlimited"
-          type="checkbox"
-        >
-        不限流量
+          label="不限流量"
+        />
       </label>
 
       <div
@@ -269,9 +276,14 @@ async function resetTraffic() {
         <button
           type="button"
           class="btn small"
+          :class="{ 'is-loading': saving }"
           :disabled="saving"
           @click="saveQuota"
         >
+          <LoadingSpinner
+            v-if="saving"
+            size="sm"
+          />
           {{ saving ? '保存中…' : '保存额度' }}
         </button>
       </div>
@@ -357,6 +369,7 @@ async function resetTraffic() {
 }
 
 .quota-editor {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -384,6 +397,9 @@ async function resetTraffic() {
 .editor-acts {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
 }
 
 @media (max-width: 420px) {

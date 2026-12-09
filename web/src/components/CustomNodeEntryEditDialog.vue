@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { RotateCcw } from 'lucide-vue-next'
 import { resetCustomNodeEntry, updateCustomNodeEntry } from '@/api/customNodes'
 import { errorMessage } from '@/api/http'
@@ -27,6 +27,7 @@ const server = ref('')
 const submitting = ref(false)
 const resetting = ref(false)
 const error = ref('')
+const formId = useId()
 
 const busy = computed(() => submitting.value || resetting.value)
 
@@ -122,6 +123,7 @@ async function resetOverride() {
 
     <form
       v-if="props.entry"
+      :id="formId"
       class="form"
       @submit.prevent="submit"
     >
@@ -185,11 +187,11 @@ async function resetOverride() {
         取消
       </button>
       <button
-        type="button"
+        type="submit"
+        :form="formId"
         class="btn"
         :class="{ 'is-loading': submitting }"
         :disabled="busy"
-        @click="submit"
       >
         <LoadingSpinner
           v-if="submitting"

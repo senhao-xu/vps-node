@@ -13,8 +13,9 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import { deleteServer, listServers, reorderServers } from '@/api/servers'
+import { fetchAllPages } from '@/api/pagination'
 import { errorMessage } from '@/api/http'
-import type { Paged, Server as ServerItem, ServerStatus } from '@/api/types'
+import type { Server as ServerItem, ServerStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -22,7 +23,6 @@ import ProgressBar from '@/components/ProgressBar.vue'
 import ServerBillingDialog from '@/components/ServerBillingDialog.vue'
 import ServerFormDialog from '@/components/ServerFormDialog.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
-import TablePaginator from '@/components/TablePaginator.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import { useOverviewStore } from '@/stores/overview'
@@ -37,9 +37,6 @@ const overview = useOverviewStore()
 const toast = useToastStore()
 
 const items = ref<ServerItem[]>([])
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
 const loading = ref(false)
 const error = ref('')
 
@@ -112,6 +109,8 @@ const filteredItems = computed(() => {
   })
 })
 
+const totalCount = computed(() => items.value.length)
+
 function primaryIpv4(row: ServerItem): string {
   return row.ip || row.observed_ip || ''
 }
@@ -165,13 +164,7 @@ async function onRowDrop(from: ServerItem, to: ServerItem) {
   ordering.value = true
   error.value = ''
   try {
-    const first = await listServers({ page: 1, pageSize: 100 })
-    const all = [...first.items]
-    for (let nextPage = 2; all.length < first.total; nextPage += 1) {
-      const next = await listServers({ page: nextPage, pageSize: 100 })
-      if (next.items.length === 0) throw new Error('服务器列表已变化，请刷新后重试')
-      all.push(...next.items)
-    }
+    const all = (await fetchAllPages((page) => listServers({ page, pageSize: 100 }))).items
     const fromIndex = all.findIndex((row) => row.id === from.id)
     const toIndex = all.findIndex((row) => row.id === to.id)
     if (fromIndex < 0 || toIndex < 0) return
@@ -188,33 +181,30 @@ async function onRowDrop(from: ServerItem, to: ServerItem) {
   }
 }
 
+let loadSeq = 0
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
-    const result: Paged<ServerItem> = await listServers({ page: page.value, pageSize: pageSize.value })
+    // Search and status filtering happen client-side, so the table needs the
+    // full list; a single page-20 request would hide every later server and
+    // skew the filter-pill counts.
+    const result = await fetchAllPages((page) => listServers({ page, pageSize: 100 }))
+    if (seq !== loadSeq) return
     items.value = result.items
-    total.value = result.total
-    if (result.items.length === 0 && result.total > 0 && page.value > 1) {
-      page.value = Math.ceil(result.total / pageSize.value)
-      void load()
-    }
   } catch (err) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 async function reload() {
   await load()
   void overview.refresh().catch(() => undefined)
-}
-
-function onPageChange(nextPage: number, nextSize: number) {
-  page.value = nextPage
-  pageSize.value = nextSize
-  void load()
 }
 
 function onServerCreated(id: number) {
@@ -252,7 +242,7 @@ onBeforeUnmount(() => {
   <section class="page">
     <PageHeader
       title="服务器"
-      :subtitle="`共 ${total} 台服务器 · 每台 VPS 运行一个 Agent，可承载多个协议节点`"
+      :subtitle="`共 ${totalCount} 台服务器 · 每台 VPS 运行一个 Agent，可承载多个协议节点`"
     >
       <template #actions>
         <button
@@ -491,7 +481,7 @@ onBeforeUnmount(() => {
         :rows="filteredItems"
         :row-key="(row) => row.id"
         :loading="loading"
-        :total-count="total"
+        :total-count="totalCount"
         draggable
         clickable
         aria-label="服务器列表"
@@ -649,17 +639,10 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <template #empty>
-          还没有服务器，点击右上角添加
+          {{ items.length === 0 ? '还没有服务器，点击右上角添加' : '没有符合筛选条件的服务器' }}
         </template>
       </DataTable>
     </div>
-
-    <TablePaginator
-      :page="page"
-      :page-size="pageSize"
-      :total="total"
-      @change="onPageChange"
-    />
 
     <ServerFormDialog
       :open="showCreate"

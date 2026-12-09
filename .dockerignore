@@ -14,8 +14,8 @@ deploy/*.yml
 deploy/*.service
 *.md
 *.log
-.env
-.env.*
+**/.env
+**/.env.*
 /agent.yaml
 /panel.yaml
 panel

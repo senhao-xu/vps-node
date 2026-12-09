@@ -526,8 +526,9 @@ traffic/device statistics. Individual lines may also be selected as a managed en
 **external chain exit** (`chain_custom_node_id` on the node): the entry agent dials the external
 server directly with the line's own credentials, so no relay user is injected and the exit hop is
 outside panel accounting. Adding/updating/removing such a reference keeps the source's own content
-untouched; only the entry node's server revision reacts to node changes, while source
-`PUT`/`refresh` bumps every server whose entries reference it.
+untouched; only the entry node's server revision reacts to node changes, while source `PUT` bumps
+every server whose entries reference it and source `refresh` bumps them when the upstream content
+actually changed (write + bump share one transaction).
 
 ### GET /api/custom-nodes
 
@@ -654,7 +655,11 @@ no admin session → `401 unauthorized`; a decrypt failure → `500 internal`.
 Only valid for `subscription` sources: ignores the render-path 5-minute cache TTL, force-fetches
 the upstream URL, writes the cache + `fetched_at` + parsed `Subscription-Userinfo` (`traffic`) and returns the same shape as
 `GET /api/custom-nodes/:id/nodes` with `has_cache=true`. On success it bumps the revision of every
-server whose nodes reference this source as their external chain exit. `links` sources →
+server whose nodes reference this source as their external chain exit **when the fetched content
+differs from the cached one** — cache write and revision bump share one transaction with the
+render-path lazy fetch and the background auto-refresh, so the first writer wins and an in-flight
+stale fetch never clobbers a fresher cache or a concurrent admin edit. An empty or whitespace-only
+upstream payload is treated as a fetch failure (the previous cache is kept). `links` sources →
 `422 validation`. Unknown id → `404 not_found`. An upstream failure returns `500 internal` with a
 readable message and leaves the previous cache, `traffic` and `fetched_at` untouched (and bumps no revision).
 

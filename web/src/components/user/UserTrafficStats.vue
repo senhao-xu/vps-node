@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { getUserTraffic } from '@/api/users'
 import { errorMessage } from '@/api/http'
 import type { TrafficBucket, TrafficSeries } from '@/api/types'
@@ -44,32 +44,47 @@ function rangeBounds(): { from: string; to: string } {
   return { from: toRfc3339(from), to: toRfc3339(to) }
 }
 
+let loadSeq = 0
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
     const { from, to } = rangeBounds()
-    data.value = await getUserTraffic(props.userId, { from, to, bucket: bucket.value })
+    const result = await getUserTraffic(props.userId, { from, to, bucket: bucket.value })
+    if (seq !== loadSeq) return
+    data.value = result
   } catch (err) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 watch([range, bucket], () => {
+  // The old series was fetched with the previous bucket; keeping it around
+  // would format the same timestamps under the new granularity until the
+  // request lands.
+  data.value = null
   void load()
 })
 
 watch(
   () => props.userId,
   () => {
+    data.value = null
     void load()
   },
 )
 
 onMounted(() => {
   void load()
+})
+
+onUnmounted(() => {
+  loadSeq += 1
 })
 </script>
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   Moon,
@@ -12,6 +12,7 @@ import {
   type LucideIcon,
 } from 'lucide-vue-next'
 import { listNodes } from '@/api/nodes'
+import { fetchAllPages } from '@/api/pagination'
 import { listServers } from '@/api/servers'
 import { listUsers } from '@/api/users'
 import type { NodeBrief, Server, User } from '@/api/types'
@@ -58,7 +59,11 @@ const servers = ref<Server[]>([])
 const users = ref<User[]>([])
 const nodes = ref<NodeBrief[]>([])
 const loadingData = ref(false)
-let loadedOnce = false
+// Entries are re-fetched on open after a short TTL; a failed refresh leaves
+// the timestamp untouched so the next open retries instead of being locked
+// out forever by a stale `loadedOnce` flag.
+const ENTITIES_TTL_MS = 60_000
+let entitiesLoadedAt = 0
 
 useScrollLock(isOpen)
 useFocusTrap(paletteRef, isOpen)
@@ -67,15 +72,19 @@ async function loadEntities() {
   if (loadingData.value) return
   loadingData.value = true
   try {
+    // Page through each list: palette search must find users/servers/nodes
+    // beyond the backend's 100-item page cap.
     const [srvRes, usrRes, ndRes] = await Promise.allSettled([
-      listServers({ page: 1, pageSize: 50 }),
-      listUsers({ page: 1, pageSize: 50 }),
-      listNodes({ page: 1, pageSize: 50 }),
+      fetchAllPages((page) => listServers({ page, pageSize: 100 })),
+      fetchAllPages((page) => listUsers({ page, pageSize: 100 })),
+      fetchAllPages((page) => listNodes({ page, pageSize: 100 })),
     ])
     if (srvRes.status === 'fulfilled') servers.value = srvRes.value.items
     if (usrRes.status === 'fulfilled') users.value = usrRes.value.items
     if (ndRes.status === 'fulfilled') nodes.value = ndRes.value.items
-    loadedOnce = true
+    if (srvRes.status === 'fulfilled' || usrRes.status === 'fulfilled' || ndRes.status === 'fulfilled') {
+      entitiesLoadedAt = Date.now()
+    }
   } finally {
     loadingData.value = false
   }
@@ -212,10 +221,10 @@ watch(
       pushDialog(dialogId)
       query.value = ''
       activeIndex.value = 0
-      if (!loadedOnce) {
+      if (Date.now() - entitiesLoadedAt > ENTITIES_TTL_MS) {
         void loadEntities()
       }
-      window.setTimeout(() => inputRef.value?.focus(), 10)
+      void nextTick(() => inputRef.value?.focus())
     } else {
       removeDialog(dialogId)
     }
@@ -249,7 +258,19 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+// Bound on window so Escape (and the arrow keys) keep working even when focus
+// drifted outside the palette overlay.
+function onWindowKeydown(event: KeyboardEvent) {
+  if (!props.open) return
+  onKeydown(event)
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown)
+})
+
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWindowKeydown)
   removeDialog(dialogId)
 })
 </script>
@@ -268,7 +289,6 @@ onBeforeUnmount(() => {
         aria-modal="true"
         aria-label="全局搜索与命令"
         tabindex="-1"
-        @keydown="onKeydown"
       >
         <div class="palette-input-row">
           <Search

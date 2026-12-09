@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ChevronDown,
@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { copyNode, deleteNode, listNodes, updateNode } from '@/api/nodes'
+import { fetchAllPages } from '@/api/pagination'
 import { listServers } from '@/api/servers'
 import { errorMessage } from '@/api/http'
 import type { NodeBrief, NodeStatus, Paged, Protocol, Server } from '@/api/types'
@@ -217,7 +218,10 @@ function onSort(key: string) {
   }
 }
 
+let loadSeq = 0
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
@@ -230,6 +234,7 @@ async function load() {
       page: page.value,
       pageSize: pageSize.value,
     })
+    if (seq !== loadSeq) return
     items.value = result.items
     total.value = result.total
     if (result.items.length > 0) {
@@ -243,17 +248,25 @@ async function load() {
       void load()
     }
   } catch (err) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
+let serversSeq = 0
+
 async function loadServers() {
+  const seq = ++serversSeq
   try {
-    const result = await listServers({ page: 1, pageSize: 100 })
+    // The server FilterChip menu lists every server — fetch all pages so
+    // entries beyond the backend's 100-item cap stay selectable.
+    const result = await fetchAllPages((page) => listServers({ page, pageSize: 100 }))
+    if (seq !== serversSeq) return
     servers.value = result.items
   } catch (err) {
+    if (seq !== serversSeq) return
     error.value = errorMessage(err)
   }
 }
@@ -341,7 +354,7 @@ async function confirmDelete() {
 function restoreFromQuery() {
   const raw = route.query
   const serverId = typeof raw['server_id'] === 'string' ? Number(raw['server_id']) : NaN
-  if (Number.isInteger(serverId) && serverId > 0) serverFilter.value = String(serverId)
+  serverFilter.value = Number.isInteger(serverId) && serverId > 0 ? String(serverId) : ''
   const protocol = raw['protocol']
   if (
     protocol === 'shadowsocks' ||
@@ -353,13 +366,47 @@ function restoreFromQuery() {
     protocol === 'snell'
   ) {
     protocolFilter.value = protocol
+  } else {
+    protocolFilter.value = ''
   }
   const status = raw['status']
-  if (status === 'active' || status === 'disabled') statusFilter.value = status
-  if (typeof raw['q'] === 'string') query.value = raw['q']
+  statusFilter.value = status === 'active' || status === 'disabled' ? status : ''
+  query.value = typeof raw['q'] === 'string' ? raw['q'] : ''
   const rawPage = typeof raw['page'] === 'string' ? Number(raw['page']) : NaN
-  if (Number.isInteger(rawPage) && rawPage > 0) page.value = rawPage
+  page.value = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1
 }
+
+/**
+ * True when the URL query already reflects the current filters. `syncQuery()`
+ * uses router.replace, which re-triggers a query watcher; this guard keeps
+ * that self-induced change from reloading the list twice.
+ */
+function queryMatchesFilters(): boolean {
+  const raw = route.query
+  const want: Record<string, string> = {}
+  if (serverFilter.value) want['server_id'] = serverFilter.value
+  if (protocolFilter.value) want['protocol'] = protocolFilter.value
+  if (statusFilter.value) want['status'] = statusFilter.value
+  if (query.value.trim()) want['q'] = query.value.trim()
+  if (page.value > 1) want['page'] = String(page.value)
+  const keys = new Set([...Object.keys(raw), ...Object.keys(want)])
+  for (const key of keys) {
+    const current = typeof raw[key] === 'string' ? (raw[key] as string) : ''
+    if (current !== (want[key] ?? '')) return false
+  }
+  return true
+}
+
+// React to in-page ⌘K jumps (/nodes?q=…) and browser back/forward instead of
+// leaving stale filters on screen after the URL changed underneath us.
+watch(
+  () => route.query,
+  () => {
+    if (queryMatchesFilters()) return
+    restoreFromQuery()
+    void load()
+  },
+)
 
 onMounted(() => {
   restoreFromQuery()
@@ -409,7 +456,10 @@ onMounted(() => {
           @click="selectProtocol('')"
         >
           <span>全部协议</span>
-          <span class="pill-count">{{ total }}</span>
+          <span
+            v-if="protocolFilter === ''"
+            class="pill-count"
+          >{{ total }}</span>
         </button>
         <button
           v-for="proto in presentProtocols"
@@ -646,6 +696,7 @@ onMounted(() => {
                   type="button"
                   class="icon-btn"
                   title="复制节点"
+                  aria-label="复制节点"
                   @click="copyRow(row)"
                 >
                   <Copy :size="13" />
@@ -654,6 +705,7 @@ onMounted(() => {
                   type="button"
                   class="icon-btn"
                   title="编辑"
+                  aria-label="编辑节点"
                   @click="editTarget = row"
                 >
                   <Pencil :size="13" />
@@ -662,6 +714,7 @@ onMounted(() => {
                   type="button"
                   class="icon-btn danger"
                   title="删除"
+                  aria-label="删除节点"
                   @click="deleteTarget = row"
                 >
                   <Trash2 :size="13" />
@@ -766,6 +819,7 @@ onMounted(() => {
             type="button"
             class="icon-btn"
             title="复制节点"
+            aria-label="复制节点"
             @click="copyRow(row)"
           >
             <Copy :size="13" />
@@ -774,6 +828,7 @@ onMounted(() => {
             type="button"
             class="icon-btn"
             title="编辑"
+            aria-label="编辑节点"
             @click="editTarget = row"
           >
             <Pencil :size="13" />
@@ -782,6 +837,7 @@ onMounted(() => {
             type="button"
             class="icon-btn danger"
             title="删除"
+            aria-label="删除节点"
             @click="deleteTarget = row"
           >
             <Trash2 :size="13" />

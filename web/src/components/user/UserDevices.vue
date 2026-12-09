@@ -32,16 +32,21 @@ const columns: Column[] = [
   { key: 'last_seen_at', label: '最后活动', width: '260px' },
 ]
 
+let loadSeq = 0
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
     const result = await getUserDevices(props.userId)
+    if (seq !== loadSeq) return
     items.value = result.items
   } catch (err) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

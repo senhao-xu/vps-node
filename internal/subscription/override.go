@@ -145,7 +145,9 @@ func rewriteShadowsocksURI(line, scheme, nameOverride, serverOverride string) (s
 				return "", fmt.Errorf("invalid ss link: %w", err)
 			}
 			rebuilt := userinfo + "@" + net.JoinHostPort(serverOverride, strconv.Itoa(port))
-			core = base64.RawURLEncoding.EncodeToString([]byte(rebuilt))
+			// Old-style ss:// links carry standard base64; emit the same
+			// encoding so strict clients can decode the rewritten link.
+			core = base64.StdEncoding.EncodeToString([]byte(rebuilt))
 		}
 	}
 

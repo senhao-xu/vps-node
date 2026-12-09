@@ -62,6 +62,17 @@ const error = ref('')
 const editTarget = ref<CustomNodeEntry | null>(null)
 const resettingKey = ref('')
 
+/**
+ * Request sequences: `requestSeq` invalidates stale result writes; the flag
+ * seqs keep each busy flag owned by exactly one in-flight flow (doRefresh's
+ * fallback loadEntries bumps requestSeq but must not abandon its own
+ * refreshing flag). Closing the dialog bumps all of them so a late response
+ * can neither write stale rows nor resurrect busy flags.
+ */
+let requestSeq = 0
+let loadingSeq = 0
+let refreshSeq = 0
+
 const isSubscription = computed(() => props.node?.source_type === 'subscription')
 const notFetched = computed(
   () => isSubscription.value && result.value !== null && !result.value.has_cache,
@@ -106,32 +117,42 @@ const subtitle = computed(() => {
 async function loadEntries(preserveError = false) {
   const node = props.node
   if (!node) return
+  const seq = ++requestSeq
+  const flagSeq = ++loadingSeq
   loading.value = true
   if (!preserveError) error.value = ''
   try {
-    result.value = await getCustomNodeEntries(node.id)
+    const entries = await getCustomNodeEntries(node.id)
+    if (seq !== requestSeq || !props.open) return
+    result.value = entries
   } catch (err) {
+    if (seq !== requestSeq || !props.open) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (flagSeq === loadingSeq) loading.value = false
   }
 }
 
 async function doRefresh() {
   const node = props.node
   if (!node) return
+  const seq = ++requestSeq
+  const flagSeq = ++refreshSeq
   refreshing.value = true
   error.value = ''
   try {
-    result.value = await refreshCustomNode(node.id)
+    const entries = await refreshCustomNode(node.id)
+    if (seq !== requestSeq || !props.open) return
+    result.value = entries
     emit('refreshed')
   } catch (err) {
+    if (seq !== requestSeq || !props.open) return
     error.value = errorMessage(err)
     // A failed refresh keeps the old cache: show it without discarding the
     // refresh error, so the admin sees why the upstream fetch failed.
     if (result.value === null) await loadEntries(true)
   } finally {
-    refreshing.value = false
+    if (flagSeq === refreshSeq) refreshing.value = false
   }
 }
 
@@ -157,10 +178,12 @@ function applyUpdatedEntry(updated: CustomNodeEntry) {
 async function resetRow(row: EntryRow) {
   const node = props.node
   if (!node || resettingKey.value) return
+  const seq = ++requestSeq
   resettingKey.value = row.key
   error.value = ''
   try {
     await resetCustomNodeEntry(node.id, row.key)
+    if (seq !== requestSeq || !props.open) return
     applyUpdatedEntry({
       ...row,
       name: row.original_name,
@@ -168,9 +191,10 @@ async function resetRow(row: EntryRow) {
       has_override: false,
     })
   } catch (err) {
+    if (seq !== requestSeq || !props.open) return
     error.value = errorMessage(err)
   } finally {
-    resettingKey.value = ''
+    if (seq === requestSeq) resettingKey.value = ''
   }
 }
 
@@ -178,6 +202,14 @@ watch(
   () => props.open,
   (open) => {
     if (!open) {
+      // Invalidate every in-flight request and clear the busy flags so a late
+      // response cannot render into a closed dialog.
+      requestSeq += 1
+      loadingSeq += 1
+      refreshSeq += 1
+      loading.value = false
+      refreshing.value = false
+      resettingKey.value = ''
       editTarget.value = null
       return
     }

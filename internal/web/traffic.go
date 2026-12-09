@@ -40,7 +40,10 @@ func parseTrafficQuery(r *http.Request) (from, to *time.Time, bucketSeconds int6
 }
 
 func fillTrafficBuckets(buckets []repo.TrafficBucket, from, to *time.Time, bucketSeconds int64) []repo.TrafficBucket {
-	if bucketSeconds < 1 || from == nil || to == nil || from.Unix() < 0 || !from.Before(*to) {
+	// Compare whole unix seconds to match the SQL filter, which is exclusive
+	// on to.Unix(): a from/to pair that truncates to the same second selects
+	// no rows, so there is nothing to zero-fill.
+	if bucketSeconds < 1 || from == nil || to == nil || from.Unix() < 0 || from.Unix() >= to.Unix() {
 		return buckets
 	}
 	start := from.Unix() / bucketSeconds * bucketSeconds
@@ -65,13 +68,18 @@ func fillTrafficBuckets(buckets []repo.TrafficBucket, from, to *time.Time, bucke
 }
 
 func (h *Handler) buildTrafficSeries(ctx context.Context, filter repo.TrafficFilter, from, to *time.Time, bucketSeconds int64) (trafficSeriesDTO, error) {
-	upload, download, err := h.repo.SumTraffic(ctx, filter)
-	if err != nil {
-		return trafficSeriesDTO{}, err
-	}
+	// Totals are accumulated from the bucket aggregates instead of issuing a
+	// second SUM query: one full scan instead of two, and upload/download
+	// always agree with the rendered series even when ingestion races the
+	// read (two separate queries could see different row snapshots).
 	buckets, err := h.repo.SumTrafficBuckets(ctx, filter, bucketSeconds)
 	if err != nil {
 		return trafficSeriesDTO{}, err
+	}
+	var upload, download int64
+	for _, b := range buckets {
+		upload += b.U
+		download += b.D
 	}
 	filled := fillTrafficBuckets(buckets, from, to, bucketSeconds)
 	series := make([]trafficBucketDTO, 0, len(filled))

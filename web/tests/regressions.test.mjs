@@ -148,9 +148,29 @@ test('disabled authorization can be removed but cannot be added', t => {
   assert.equal(ui.emitted.length, 1)
 })
 
+test('inherited nodes are locked while allowDisabled permits pre-provisioning', t => {
+  const active = { id: 1, status: 'active' }
+  const disabled = { id: 2, status: 'disabled' }
+  const ui = component(
+    t,
+    'NodeChecklist',
+    { nodes: [active, disabled], servers: [], modelValue: [], inheritedIds: [1], allowDisabled: true },
+    {},
+    ['toggle', 'isInherited', 'groupSelectedCount'],
+  )
+  assert.equal(ui.isInherited(active), true)
+  assert.equal(ui.groupSelectedCount([active, disabled]), 1)
+  ui.toggle(active, true)
+  assert.equal(ui.emitted.length, 0)
+  ui.toggle(disabled, true)
+  assert.deepEqual(ui.emitted, [['update:modelValue', [2]]])
+})
+
 test('clearing Hysteria2 hopping explicitly removes the saved value', t => {
   const ui = component(t, 'NodeFormDialog', { open: true, node: { id: 1 } }, {
-    SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'], protocolLabel: value => value,
+    SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],
+    SNELL_MODES: ['default', 'unshaped', 'unsafe-raw'],
+    protocolLabel: value => value,
   }, ['isEdit', 'detailLoaded', 'protocol', 'applyNodeSettings', 'hy2HopInterval', 'settingsPayload'])
   ui.isEdit.value = true
   ui.detailLoaded.value = true
@@ -158,6 +178,307 @@ test('clearing Hysteria2 hopping explicitly removes the saved value', t => {
   ui.applyNodeSettings({ tls: { server_name: 'example.com' }, hop_interval: '30000-40000' })
   ui.hy2HopInterval.value = ''
   assert.equal(ui.settingsPayload.value.hop_interval, '')
+})
+
+function loadUtil(name) {
+  const source = readFileSync(new URL(`../src/utils/${name}.ts`, import.meta.url), 'utf8')
+  const js = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText
+  const exports = {}
+  new Function('exports', js)(exports)
+  return exports
+}
+
+function tick() {
+  return new Promise(resolve => setTimeout(resolve, 0))
+}
+
+test('editing a subscription without touching its UA never re-submits it', async t => {
+  const updates = []
+  const ui = component(
+    t,
+    'CustomNodeFormDialog',
+    {
+      open: false,
+      node: {
+        id: 9,
+        name: '机场',
+        source_type: 'subscription',
+        // Stored empty UA: the form echoes the default preset, but a plain
+        // rename must not submit it (the backend clears the fetch cache
+        // whenever a differing user_agent arrives).
+        user_agent: '',
+        insecure_skip_verify: false,
+        auto_refresh_enabled: false,
+        auto_refresh_interval_minutes: 360,
+        status: 'active',
+      },
+    },
+    {
+      ...loadUtil('customNodeUserAgents'),
+      ...loadUtil('customNodeAutoRefresh'),
+      getCustomNodeContent: async () => ({ content: 'https://upstream.example/sub' }),
+      updateCustomNode: async (id, payload) => {
+        updates.push(payload)
+        return { warnings: [] }
+      },
+      createCustomNode: async () => {
+        throw new Error('create must not run in an edit test')
+      },
+    },
+    ['name', 'userAgentChoice', 'insecureSkipVerify', 'submit'],
+  )
+  ui.props.open = true
+  await tick()
+  await tick()
+  ui.name.value = '机场（改名）'
+  await ui.submit()
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0].name, '机场（改名）')
+  assert.equal('user_agent' in updates[0], false)
+  assert.equal('insecure_skip_verify' in updates[0], false)
+  // Actually picking another preset and toggling the TLS skip must submit.
+  ui.userAgentChoice.value = 'Mihomo/1.18.0'
+  ui.insecureSkipVerify.value = true
+  await ui.submit()
+  assert.equal(updates.length, 2)
+  assert.equal(updates[1].user_agent, 'Mihomo/1.18.0')
+  assert.equal(updates[1].insecure_skip_verify, true)
+})
+
+let toasts = []
+
+const detectionMocks = {
+  onMounted: () => {},
+  reactive: value => reactive(value),
+  useToastStore: () => ({ show: msg => toasts.push(msg) }),
+  runServerDetection: async () => {
+    throw new Error('startDetection must not be reached in this test')
+  },
+  ApiError: class ApiError extends Error {},
+  formatDateTime: () => '',
+  formatRelative: () => '',
+  backRouteLineInfo: () => ({ label: '', tone: 'muted' }),
+  cityLabel: value => value,
+  detectionRunStateInfo: () => ({}),
+  detectionTypeLabel: value => value,
+  ipDetectionTypeLabel: value => value,
+  ipNativeInfo: () => ({ label: '', tone: 'muted' }),
+  unlockPlatformLabel: value => value,
+  unlockStatusInfo: () => ({}),
+}
+
+test('an overview response landing after unmount is dropped', async t => {
+  toasts = []
+  const pending = deferred()
+  let unmount = () => {}
+  const ui = component(t, 'ServerDetectionsPanel', { serverId: 1 }, {
+    ...detectionMocks,
+    onUnmounted: cb => {
+      unmount = cb
+    },
+    getServerDetections: () => pending.promise,
+  }, ['load', 'overview', 'pollOnce', 'pollStates'])
+  const inflight = ui.load()
+  unmount()
+  pending.resolve({ ip: [], unlock: [], back_route: [], runs: [{ id: 1, type: 'ip' }] })
+  await inflight
+  assert.equal(ui.overview.value, null)
+  assert.deepEqual(toasts, [])
+})
+
+test('a poll finishing after unmount neither toasts nor reschedules', async t => {
+  toasts = []
+  const pending = deferred()
+  let unmount = () => {}
+  const ui = component(t, 'ServerDetectionsPanel', { serverId: 1 }, {
+    ...detectionMocks,
+    onUnmounted: cb => {
+      unmount = cb
+    },
+    getServerDetections: () => pending.promise,
+  }, ['pollOnce', 'pollStates'])
+  const inflight = ui.pollOnce('unlock')
+  unmount()
+  pending.resolve({ ip: [], unlock: [], back_route: [], runs: [] })
+  await inflight
+  assert.deepEqual(toasts, [])
+  assert.equal(ui.pollStates.unlock.timer, null)
+  assert.equal(ui.pollStates.unlock.detecting, false)
+})
+
+test('a detection resolved after unmount never begins polling', async t => {
+  toasts = []
+  const runPending = deferred()
+  let unmount = () => {}
+  const ui = component(t, 'ServerDetectionsPanel', { serverId: 1 }, {
+    ...detectionMocks,
+    onUnmounted: cb => {
+      unmount = cb
+    },
+    getServerDetections: async () => ({ ip: [], unlock: [], back_route: [], runs: [] }),
+    runServerDetection: () => runPending.promise,
+  }, ['startDetection', 'pollStates'])
+  const inflight = ui.startDetection('unlock')
+  unmount()
+  runPending.resolve({ id: 99 })
+  await inflight
+  assert.equal(ui.pollStates.unlock.watchedRunId, null)
+  assert.equal(ui.pollStates.unlock.timer, null)
+})
+
+test('switching servers drops the previous overview response', async t => {
+  toasts = []
+  const responses = [deferred(), deferred()]
+  let calls = 0
+  const ui = component(t, 'ServerDetectionsPanel', { serverId: 1 }, {
+    ...detectionMocks,
+    onUnmounted: () => {},
+    getServerDetections: () => {
+      const pending = responses[Math.min(calls, responses.length - 1)]
+      calls += 1
+      return pending.promise
+    },
+  }, ['load', 'overview'])
+  const inflight = ui.load()
+  ui.props.serverId = 2
+  await tick()
+  responses[0].resolve({ ip: [], unlock: [], back_route: [], runs: [{ id: 1, type: 'ip' }] })
+  await inflight
+  assert.equal(ui.overview.value, null)
+  responses[1].resolve({ ip: [], unlock: [], back_route: [], runs: [{ id: 2, type: 'ip' }] })
+  await tick()
+  assert.equal(ui.overview.value.runs[0].id, 2)
+})
+
+test('a single traffic bucket renders as visible point dots', t => {
+  const chart = series => component(t, 'TrafficChart', {
+    series,
+    bucket: 'day',
+    height: 196,
+    hideLegend: false,
+  }, {
+    useId: () => 'chart-test',
+    formatBytes: () => '',
+    formatDateTimeShort: () => '',
+    window: { innerWidth: 1024, innerHeight: 600 },
+  }, ['singlePoint', 'downloadLine', 'uploadLine', 'tooltipPosition'])
+  const single = chart([{ bucket_start: '2026-01-01T00:00:00Z', upload_bytes: 10, download_bytes: 100 }])
+  assert.equal(single.singlePoint.value, true)
+  // The degenerate path has no visible extent; the template additionally
+  // draws circles at the same coordinates.
+  assert.ok(single.downloadLine.value.startsWith('M400.0,'))
+  assert.ok(single.uploadLine.value.startsWith('M400.0,'))
+  const multi = chart([
+    { bucket_start: '2026-01-01T00:00:00Z', upload_bytes: 1, download_bytes: 2 },
+    { bucket_start: '2026-01-02T00:00:00Z', upload_bytes: 3, download_bytes: 4 },
+  ])
+  assert.equal(multi.singlePoint.value, false)
+})
+
+test('chart tooltip clamps against every viewport edge', t => {
+  const ui = component(t, 'TrafficChart', {
+    series: [],
+    bucket: 'day',
+    height: 196,
+    hideLegend: false,
+  }, {
+    useId: () => 'chart-test',
+    formatBytes: () => '',
+    formatDateTimeShort: () => '',
+    window: { innerWidth: 1024, innerHeight: 600 },
+  }, ['tooltipPosition'])
+  assert.equal(ui.tooltipPosition(500, 590).top, '490px')
+  assert.equal(ui.tooltipPosition(500, 0).top, '12px')
+  assert.equal(ui.tooltipPosition(1020, 100).left, '834px')
+})
+
+test('the status draft follows a header-driven disable and user switches reset state', async t => {
+  const alice = {
+    id: 1, username: 'alice', status: 'active', uuid: 'a', created_at: '2026-01-01T00:00:00Z',
+    started_at: null, expires_at: null,
+  }
+  const bob = {
+    id: 2, username: 'bob', status: 'active', uuid: 'b', created_at: '2026-01-02T00:00:00Z',
+    started_at: null, expires_at: null,
+  }
+  const ui = component(t, 'user/UserDetailBasic', { user: alice }, {
+    toDataURL: async () => 'data:image/png;base64,',
+    getUserSubscription: async () => ({ configured: false, url: null }),
+    createUserSubscription: async () => ({ configured: false, url: null }),
+    resetUserToken: async () => ({ token: 't' }),
+    rotateUserSubscription: async () => ({ configured: false, url: null }),
+    updateUser: async () => {
+      throw new Error('updateUser must not run in this test')
+    },
+    useCopyFeedback: () => ({ copied: ref(false), copy: async () => true }),
+    formatDateTime: () => '',
+    displayUserStatus: () => ({ label: '', tone: 'success' }),
+  }, [
+    'statusDraft', 'error', 'usernameDraft', 'editingUsername', 'cancelUsernameEdit',
+    'showResetTokenConfirm', 'showRotateConfirm', 'showQrDialog',
+  ])
+  assert.equal(ui.statusDraft.value, 'active')
+  await tick()
+  // The page header disabled the user; the parent replaced the user object.
+  ui.props.user = { ...alice, status: 'disabled' }
+  await tick()
+  assert.equal(ui.statusDraft.value, 'disabled')
+  ui.props.user = { ...alice, status: 'active' }
+  await tick()
+  assert.equal(ui.statusDraft.value, 'active')
+
+  // Local mess left behind by user #1 must not leak into user #2.
+  ui.error.value = 'stale failure'
+  ui.showResetTokenConfirm.value = true
+  ui.showRotateConfirm.value = true
+  ui.showQrDialog.value = true
+  ui.props.user = bob
+  await tick()
+  assert.equal(ui.error.value, '')
+  assert.equal(ui.showResetTokenConfirm.value, false)
+  assert.equal(ui.showRotateConfirm.value, false)
+  assert.equal(ui.showQrDialog.value, false)
+  assert.equal(ui.editingUsername.value, false)
+  assert.equal(ui.usernameDraft.value, 'bob')
+
+  // Esc on the username input restores the draft instead of keeping drift.
+  ui.editingUsername.value = true
+  ui.usernameDraft.value = 'drifted-name'
+  ui.cancelUsernameEdit()
+  assert.equal(ui.editingUsername.value, false)
+  assert.equal(ui.usernameDraft.value, 'bob')
+})
+
+test('closing the entries dialog invalidates in-flight loads and resets busy flags', async t => {
+  const pending = deferred()
+  const ui = component(t, 'CustomNodeNodesDialog', {
+    open: true,
+    node: { id: 5, name: '自定义', source_type: 'links' },
+    refreshOnOpen: false,
+  }, {
+    getCustomNodeEntries: () => pending.promise,
+    refreshCustomNode: async () => {
+      throw new Error('refresh must not run in this test')
+    },
+    resetCustomNodeEntry: async () => {
+      throw new Error('reset must not run in this test')
+    },
+    useToastStore: () => ({ show: () => {} }),
+    formatBytes: () => '',
+    formatDate: () => '',
+    formatDateTime: () => '',
+    formatRemaining: () => '',
+  }, ['loadEntries', 'doRefresh', 'result', 'loading', 'refreshing', 'resettingKey'])
+  const inflight = ui.loadEntries()
+  assert.equal(ui.loading.value, true)
+  ui.props.open = false
+  await tick()
+  assert.equal(ui.loading.value, false)
+  pending.resolve({ entries: [{ key: 'k1', name: 'n' }], has_cache: true })
+  await inflight
+  assert.equal(ui.result.value, null)
 })
 
 function installCommands() {

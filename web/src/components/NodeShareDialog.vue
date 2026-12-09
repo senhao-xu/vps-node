@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { toDataURL } from 'qrcode'
 import { getNodeShare } from '@/api/nodes'
+import { fetchAllPages } from '@/api/pagination'
 import { errorMessage } from '@/api/http'
 import { listUsers } from '@/api/users'
 import type { NodeBrief, NodeShare, User } from '@/api/types'
@@ -64,11 +65,13 @@ async function loadUsers() {
   loadingUsers.value = true
   userError.value = ''
   try {
-    const result = await listUsers({
-      query: query.value.trim() || undefined,
-      page: 1,
-      pageSize: 50,
-    })
+    const result = await fetchAllPages((page) =>
+      listUsers({
+        query: query.value.trim() || undefined,
+        page,
+        pageSize: 100,
+      }),
+    )
     if (request !== usersRequest || !props.open) return
     users.value = result.items
   } catch (err) {

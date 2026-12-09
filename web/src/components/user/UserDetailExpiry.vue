@@ -6,6 +6,8 @@ import type { UserDetail } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
+import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { useToastStore } from '@/stores/toast'
 import { formatDate, formatRemaining, isoToLocalInput, localInputToIso } from '@/utils/format'
 
@@ -26,6 +28,17 @@ const saving = ref(false)
 const error = ref('')
 const showExpireConfirm = ref(false)
 const expiring = ref(false)
+
+// Switching users must reset the inline editor, any stale error and the
+// confirm dialog, otherwise the new user inherits the previous one's state.
+watch(
+  () => props.user.id,
+  () => {
+    editing.value = false
+    error.value = ''
+    showExpireConfirm.value = false
+  },
+)
 
 watch(editing, (editingNow) => {
   if (!editingNow) return
@@ -56,6 +69,27 @@ const timelinePercent = computed(() => {
   return Math.min(100, Math.max(0, ratio * 100))
 })
 
+const timelineTone = computed<'primary' | 'warning' | 'danger'>(() => {
+  if (remainingTone.value === 'danger') return 'danger'
+  if (remainingTone.value === 'warning') return 'warning'
+  return 'primary'
+})
+
+const todayDate = computed(() => formatDate(new Date().toISOString()))
+
+const elapsedLabel = computed(() => {
+  if (!props.user.expires_at) return ''
+  if (remainingTone.value === 'danger') return '已到期'
+  const startStr = props.user.started_at || props.user.created_at
+  const start = new Date(startStr).getTime()
+  if (!Number.isNaN(start) && Date.now() < start) return '未开始'
+  return `已过 ${Math.round(timelinePercent.value)}%`
+})
+
+const dotPosition = computed(
+  () => `clamp(7px, ${timelinePercent.value}%, calc(100% - 7px))`,
+)
+
 async function extendByDays(days: number) {
   saving.value = true
   error.value = ''
@@ -77,7 +111,7 @@ async function extendByDays(days: number) {
 async function save() {
   const iso = noExpiry.value ? null : localInputToIso(expiresInput.value)
   if (!noExpiry.value && iso === null) {
-    error.value = '请选择有效的到期时间，或勾选永不过期'
+    error.value = '请选择有效的到期时间，或开启永不过期'
     return
   }
   saving.value = true
@@ -133,19 +167,53 @@ async function expireNow() {
         v-if="props.user.expires_at"
         class="tl-wrap"
       >
-        <div class="tl-track">
-          <i
-            class="tl-fill"
-            :style="{ width: `${timelinePercent}%` }"
-          />
+        <div class="tl-meta">
+          <span class="tl-today">
+            <i
+              class="status-dot"
+              :class="timelineTone"
+              aria-hidden="true"
+            />
+            <span>今天</span>
+            <span class="mono">{{ todayDate }}</span>
+          </span>
           <span
-            class="tl-now"
-            :style="{ left: `${timelinePercent}%` }"
+            class="tl-pct mono"
+            :class="timelineTone"
+          >{{ elapsedLabel }}</span>
+        </div>
+        <div
+          class="tl-track"
+          role="progressbar"
+          :aria-valuenow="Math.round(timelinePercent)"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-label="有效期进度"
+        >
+          <div class="tl-rail">
+            <i
+              v-if="timelinePercent >= 0.5"
+              class="tl-fill"
+              :class="timelineTone"
+              :style="{ width: `${timelinePercent}%` }"
+            />
+          </div>
+          <span
+            class="tl-dot"
+            :class="timelineTone"
+            :style="{ left: dotPosition }"
+            aria-hidden="true"
           />
         </div>
-        <div class="tl-labels mono">
-          <span>{{ formatDate(props.user.started_at || props.user.created_at) }}</span>
-          <span>{{ formatDate(props.user.expires_at) }}</span>
+        <div class="tl-labels">
+          <span class="tl-endpoint">
+            <span class="tl-endpoint-k">开始</span>
+            <span class="mono">{{ formatDate(props.user.started_at || props.user.created_at) }}</span>
+          </span>
+          <span class="tl-endpoint tl-endpoint-end">
+            <span class="tl-endpoint-k">到期</span>
+            <span class="mono">{{ formatDate(props.user.expires_at) }}</span>
+          </span>
         </div>
       </div>
       <p
@@ -201,12 +269,15 @@ async function expireNow() {
       v-else
       class="expiry-editor"
     >
-      <label class="checkbox-label">
-        <input
+      <label class="toggle-row panel">
+        <span class="toggle-row-text">
+          <span class="toggle-row-label">永不过期</span>
+          <span class="toggle-row-desc">关闭后可自定义到期时间</span>
+        </span>
+        <ToggleSwitch
           v-model="noExpiry"
-          type="checkbox"
-        >
-        永不过期
+          label="永不过期"
+        />
       </label>
       <input
         v-if="!noExpiry"
@@ -224,9 +295,14 @@ async function expireNow() {
         <button
           type="button"
           class="btn small"
+          :class="{ 'is-loading': saving }"
           :disabled="saving"
           @click="save"
         >
+          <LoadingSpinner
+            v-if="saving"
+            size="sm"
+          />
           {{ saving ? '保存中…' : '保存' }}
         </button>
       </div>
@@ -247,15 +323,58 @@ async function expireNow() {
 
 <style scoped>
 .tl-wrap {
-  margin-top: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: auto 0;
+  padding: 16px 0 6px;
+}
+
+.tl-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.tl-today {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-ink-2);
+  font-weight: 560;
+}
+
+.tl-pct {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.tl-pct.warning {
+  color: var(--color-warning);
+}
+
+.tl-pct.danger {
+  color: var(--color-danger);
 }
 
 .tl-track {
   position: relative;
-  height: 7px;
+  display: flex;
+  align-items: center;
+  height: 14px;
+}
+
+.tl-rail {
+  position: relative;
+  width: 100%;
+  height: 8px;
   border-radius: var(--radius-full);
   background: var(--color-sunken);
-  margin-bottom: 8px;
+  overflow: hidden;
 }
 
 .tl-fill {
@@ -263,37 +382,67 @@ async function expireNow() {
   inset: 0 auto 0 0;
   border-radius: inherit;
   background: var(--color-primary);
+  transition: width 0.25s ease;
 }
 
-.tl-now {
+.tl-fill.warning {
+  background: var(--color-warning);
+}
+
+.tl-fill.danger {
+  background: var(--color-danger);
+}
+
+.tl-dot {
   position: absolute;
-  top: -6px;
-  width: 2px;
-  height: 19px;
+  top: 50%;
+  z-index: 1;
+  width: 14px;
+  height: 14px;
+  border: 2.5px solid var(--color-surface);
+  border-radius: var(--radius-full);
   background: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-accent-border), var(--shadow-sm);
+  transform: translate(-50%, -50%);
+  transition: left 0.25s ease;
 }
 
-.tl-now::after {
-  content: '今天';
-  position: absolute;
-  top: -17px;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--color-accent);
-  white-space: nowrap;
+.tl-dot.warning {
+  background: var(--color-warning);
+  box-shadow: 0 0 0 1px var(--color-warning-border), var(--shadow-sm);
+}
+
+.tl-dot.danger {
+  background: var(--color-danger);
+  box-shadow: 0 0 0 1px var(--color-danger-border), var(--shadow-sm);
 }
 
 .tl-labels {
   display: flex;
   justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 11.5px;
   color: var(--color-text-secondary);
 }
 
+.tl-endpoint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tl-endpoint-end {
+  margin-left: auto;
+}
+
+.tl-endpoint-k {
+  color: var(--color-text-faint);
+}
+
 .no-exp-text {
-  margin: 14px 0 0;
+  margin: auto 0;
+  padding: 16px 0 6px;
   font-size: 13px;
 }
 
@@ -301,14 +450,14 @@ async function expireNow() {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
-  margin-top: auto;
-  padding-top: 14px;
+  padding-top: 12px;
 }
 
 .expiry-editor {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   margin-top: 14px;
 }
 
@@ -316,5 +465,7 @@ async function expireNow() {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
 }
 </style>

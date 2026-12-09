@@ -22,6 +22,7 @@ const emit = defineEmits<{
 }>()
 
 const fieldPrefix = `server-form-${useId()}`
+const formId = `server-form-panel-${useId()}`
 const isEdit = computed(() => props.server !== null)
 
 const name = ref('')
@@ -150,6 +151,7 @@ async function submit() {
     />
 
     <form
+      :id="formId"
       class="server-form"
       @submit.prevent="submit"
     >
@@ -351,11 +353,11 @@ async function submit() {
         取消
       </button>
       <button
-        type="button"
+        type="submit"
+        :form="formId"
         class="btn"
         :class="{ 'is-loading': submitting }"
         :disabled="submitting"
-        @click="submit"
       >
         <LoadingSpinner
           v-if="submitting"

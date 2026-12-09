@@ -12,8 +12,6 @@ COPY web/ ./
 RUN npm run build
 
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION} AS build
-ARG TARGETOS
-ARG TARGETARCH
 WORKDIR /src
 ENV CGO_ENABLED=0
 COPY go.mod go.sum ./
@@ -22,6 +20,10 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY deploy/assets.go deploy/install-agent.sh ./deploy/
 COPY --from=ui /src/web/dist internal/webui/dist
+# Declared after `go mod download` so the download cache layer stays shared
+# across target architectures instead of being split per TARGETOS/TARGETARCH.
+ARG TARGETOS
+ARG TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH \
@@ -39,5 +41,5 @@ ENV PANEL_DB_PATH=/data/panel.db \
     PANEL_LISTEN=":8080"
 VOLUME /data
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/panel-healthcheck"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --start-interval=2s --retries=3 CMD ["/panel-healthcheck"]
 ENTRYPOINT ["/panel"]

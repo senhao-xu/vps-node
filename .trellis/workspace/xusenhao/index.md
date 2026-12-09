@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 13
+- **Total Sessions**: 14
 - **Last Active**: 2026-12-09
 <!-- @@@/auto:current-status -->
 
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 14 | 2026-12-09 | 部署脚本与仓库卫生审查修复 | (uncommitted) | `main` |
 | 13 | 2026-12-09 | Add linux/arm64 multi-arch Docker support | `7dcbfcd` | `main` |
 | 12 | 2026-12-09 | 自定义节点支持编辑IP与名称及查看流量信息 | `b023544`, `4312d13` | `main` |
 | 11 | 2026-10-14 | Stabilize shared Clash field order | `2095998` | `main` |

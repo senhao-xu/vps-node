@@ -397,3 +397,18 @@ Added linux/amd64,linux/arm64 multi-arch Docker CI builds (QEMU arm64 + BUILDPLA
 ### Status
 
 [OK] **Completed**
+
+
+## Session 14: 部署脚本与仓库卫生审查修复
+
+**Date**: 2026-12-09
+**Task**: 部署脚本、Dockerfile、CI、文档与仓库卫生审查修复
+**Branch**: `main`
+
+### Summary
+
+rebuild-dev.sh 重排（先构建后删容器、panel 探活后再启 agent、--init、PANEL_PORT 解析健壮化、健康等待 45s+状态早退、无 AGENT_KEY 提示修正）；Dockerfile.agent mtr 阶段 set -eux + ldd 断言 + 动态链接器校验 + scratch 显式 PATH；两个 Dockerfile 的 TARGETOS/TARGETARCH 下移保住多架构 go mod download 缓存层；CI panel 传 APP_VERSION（tag 名/短 SHA）+ QEMU 仅 agent；Makefile DOCKER_PLATFORM strip 防空白；.dockerignore 改 **/.env；deploy README 补 install-agent.sh 用法与环境变量表（解除互指循环）、rebuild-dev.sh 移出 Compose 分类；README 中英文订阅导出表述改为 Clash Meta（YAML）+ 通用 Base64；mtr NET_RAW 补齐（panel-agent.service、安装命令与 UI 说明）；删除 prototype/index.html 并清理 base.css 注释；归档 12-09-custom-node-auto-refresh（12-09-user-groups 不受影响）。
+
+### Status
+
+[OK] **Completed**

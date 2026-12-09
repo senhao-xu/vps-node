@@ -35,4 +35,13 @@ export default tseslint.config(
       },
     },
   },
+  {
+    files: ['tests/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
+      },
+    },
+  },
 )

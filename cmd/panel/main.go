@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -111,10 +112,26 @@ func run() error {
 
 	sweeper := janitor.New(store, cfg.Retention.SweepInterval, logger).
 		WithCaps(cfg.Retention.MaxTrafficRecords)
-	go sweeper.Run(ctx)
 
 	refresher := janitor.NewCustomNodeRefresher(store, cfg.AppKey(), time.Minute, logger)
-	go refresher.Run(ctx)
+
+	var workers sync.WaitGroup
+	workers.Add(2)
+	go func() {
+		defer workers.Done()
+		sweeper.Run(ctx)
+	}()
+	go func() {
+		defer workers.Done()
+		refresher.Run(ctx)
+	}()
+
+	// Waits for the background workers to observe cancellation so the database
+	// is never closed underneath an in-flight transaction.
+	waitForWorkers := func() {
+		stop()
+		workers.Wait()
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -127,6 +144,7 @@ func run() error {
 	select {
 	case err := <-errCh:
 		if !errors.Is(err, http.ErrServerClosed) {
+			waitForWorkers()
 			return err
 		}
 	case <-ctx.Done():
@@ -135,8 +153,10 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
+		waitForWorkers()
 		return fmt.Errorf("shutdown: %w", err)
 	}
+	waitForWorkers()
 	logger.Info("panel stopped")
 	return nil
 }

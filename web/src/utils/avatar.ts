@@ -7,7 +7,7 @@ const AVATAR_TONES = [
   'var(--color-badge-purple)',
   'var(--color-warning)',
   'var(--color-danger)',
-  'var(--color-text-ink-2)',
+  'var(--color-avatar-ink)',
 ] as const
 
 export function hashIndex(seed: string | number, modulo: number): number {

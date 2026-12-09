@@ -3,14 +3,16 @@
 ARG GO_VERSION=1.26
 
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION} AS build
-ARG TARGETOS
-ARG TARGETARCH
 WORKDIR /src
 ENV CGO_ENABLED=0
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+# Declared after `go mod download` so the download cache layer stays shared
+# across target architectures instead of being split per TARGETOS/TARGETARCH.
+ARG TARGETOS
+ARG TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH \
@@ -21,17 +23,20 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # when the binary is absent. Keep this stage on $TARGETPLATFORM (not
 # $BUILDPLATFORM) so mtr and its shared libraries match the target image arch.
 FROM debian:bookworm-slim AS mtr
-RUN apt-get update \
+RUN set -eux \
+ && apt-get update \
  && apt-get install -y --no-install-recommends mtr-tiny \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /out/usr/bin \
  && cp /usr/bin/mtr /usr/bin/mtr-packet /out/usr/bin/ \
- && ldd /usr/bin/mtr /usr/bin/mtr-packet \
-      | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^\//) { sub(/:$/, "", $i); print $i } }' \
-      | sort -u \
-      | while read -r lib; do mkdir -p "/out$(dirname "$lib")"; cp "$lib" "/out$lib"; done
+ && ldd /usr/bin/mtr /usr/bin/mtr-packet > /tmp/libs.txt \
+ && libs="$(awk '{for (i = 1; i <= NF; i++) if ($i ~ /^\// && $i !~ /:$/) print $i}' /tmp/libs.txt | sort -u)" \
+ && [ -n "$libs" ] \
+ && for lib in $libs; do mkdir -p "/out$(dirname "$lib")" && cp "$lib" "/out$lib"; done \
+ && find /out -name 'ld-linux*' | grep -q .
 
 FROM scratch
+ENV PATH=/usr/local/bin:/usr/bin
 COPY --from=build /out/panel-agent /usr/local/bin/panel-agent
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=mtr /out/ /

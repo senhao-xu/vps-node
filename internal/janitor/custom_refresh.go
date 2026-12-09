@@ -2,6 +2,7 @@ package janitor
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -125,18 +126,35 @@ func (r *CustomNodeRefresher) clearFailure(id int64) {
 	r.mu.Unlock()
 }
 
-func (r *CustomNodeRefresher) refreshOneIfDue(ctx context.Context, cn repo.CustomNode) {
-	minutes := cn.AutoRefreshIntervalMinutes
+func (r *CustomNodeRefresher) refreshOneIfDue(ctx context.Context, listed repo.CustomNode) {
+	minutes := listed.AutoRefreshIntervalMinutes
 	if minutes < repo.MinCustomNodeAutoRefreshMinutes {
 		minutes = repo.MinCustomNodeAutoRefreshMinutes
 	}
 	interval := time.Duration(minutes) * time.Minute
 	now := r.now()
 
-	if !cn.FetchedAt.IsZero() && now.Sub(cn.FetchedAt) < interval {
+	if !listed.FetchedAt.IsZero() && now.Sub(listed.FetchedAt) < interval {
 		return
 	}
-	if r.shouldBackoff(cn, now, interval) {
+	if r.shouldBackoff(listed, now, interval) {
+		return
+	}
+
+	// Re-read the row right before dialing upstream: the listing snapshot may
+	// be stale — the node may have been edited, disabled, or already refreshed
+	// by a concurrent manual or lazy fetch in the meantime.
+	cn, err := r.repo.GetCustomNode(ctx, listed.ID)
+	if err != nil {
+		r.clearFailure(listed.ID)
+		r.logger.Warn("custom node auto-refresh reload failed", "custom_node_id", listed.ID, "error", err)
+		return
+	}
+	if cn.SourceType != repo.CustomNodeSourceSubscription || cn.Status != repo.CustomNodeStatusActive || !cn.AutoRefreshEnabled {
+		r.clearFailure(cn.ID)
+		return
+	}
+	if !cn.FetchedAt.IsZero() && now.Sub(cn.FetchedAt) < interval {
 		return
 	}
 
@@ -154,11 +172,23 @@ func (r *CustomNodeRefresher) refreshOneIfDue(ctx context.Context, cn repo.Custo
 		return
 	}
 
+	// Take the timestamp only after a successful fetch, so a slow in-flight
+	// request never records a fetched_at older than the work it describes.
+	fetchedAt := r.now()
 	userinfo := ""
 	if fetched.Userinfo != nil {
 		userinfo = fetched.Userinfo.Format()
 	}
-	if err := r.repo.UpdateCustomNodeCache(ctx, cn.ID, fetched.Content, userinfo, now.Unix()); err != nil {
+	// The optimistic transactional write keeps manual refresh, lazy render
+	// fetches, and this worker consistent: the winner lands cache + chained
+	// revision bump in one commit; losers leave the row untouched.
+	err = r.repo.UpdateCustomNodeCacheAndBump(ctx, cn.ID, cn, fetched.Content, userinfo, fetchedAt.Unix())
+	if errors.Is(err, repo.ErrStaleCustomNodeCache) {
+		r.clearFailure(cn.ID)
+		r.logger.Info("custom node auto-refresh skipped stale cache write", "custom_node_id", cn.ID)
+		return
+	}
+	if err != nil {
 		r.recordFailure(cn, now)
 		r.logger.Warn("custom node auto-refresh cache write failed", "custom_node_id", cn.ID, "error", err)
 		return
@@ -166,17 +196,5 @@ func (r *CustomNodeRefresher) refreshOneIfDue(ctx context.Context, cn repo.Custo
 	r.clearFailure(cn.ID)
 
 	changed := fetched.Content != cn.CachedContent
-	if changed {
-		serverIDs, err := r.repo.ListServersChainingCustomNode(ctx, cn.ID)
-		if err != nil {
-			r.logger.Warn("custom node auto-refresh list chaining servers failed", "custom_node_id", cn.ID, "error", err)
-		} else {
-			for _, serverID := range serverIDs {
-				if _, err := r.repo.BumpServerRevision(ctx, serverID); err != nil {
-					r.logger.Warn("custom node auto-refresh bump server revision failed", "custom_node_id", cn.ID, "server_id", serverID, "error", err)
-				}
-			}
-		}
-	}
 	r.logger.Info("custom node auto-refreshed", "custom_node_id", cn.ID, "changed", changed)
 }

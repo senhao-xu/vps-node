@@ -30,6 +30,10 @@ const hasData = computed(() =>
   props.series.some((p) => p.upload_bytes > 0 || p.download_bytes > 0),
 )
 
+// A single data point renders as a degenerate `M x,y` path (invisible); mark
+// it so the template can draw visible dots instead of a blank chart.
+const singlePoint = computed(() => props.series.length === 1)
+
 const totals = computed(() => {
   let upload = 0
   let download = 0
@@ -143,6 +147,19 @@ const cursorX = computed(() =>
   hoverIndex.value !== null ? xAt(hoverIndex.value) : 0,
 )
 
+/** Tooltip footprint estimate used to keep it inside the viewport. */
+const TOOLTIP_WIDTH = 190
+const TOOLTIP_HEIGHT = 110
+
+function tooltipPosition(clientX: number, clientY: number): { left: string; top: string } {
+  const left = Math.max(12, Math.min(clientX + 14, window.innerWidth - TOOLTIP_WIDTH))
+  // Clamp both edges: near the bottom of the viewport the tooltip would
+  // otherwise be cut off by the window edge.
+  const maxTop = Math.max(12, window.innerHeight - TOOLTIP_HEIGHT)
+  const top = Math.min(Math.max(clientY - 12, 12), maxTop)
+  return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` }
+}
+
 function onMouseMove(event: MouseEvent) {
   const el = plotRef.value
   if (!el || props.series.length === 0) return
@@ -151,10 +168,7 @@ function onMouseMove(event: MouseEvent) {
   const ratio = (event.clientX - rect.left) / rect.width
   const rawIdx = Math.round(ratio * Math.max(props.series.length - 1, 1))
   hoverIndex.value = Math.max(0, Math.min(props.series.length - 1, rawIdx))
-  tooltipStyle.value = {
-    left: `${Math.min(event.clientX + 14, window.innerWidth - 190)}px`,
-    top: `${Math.max(event.clientY - 12, 12)}px`,
-  }
+  tooltipStyle.value = tooltipPosition(event.clientX, event.clientY)
 }
 
 function onMouseLeave() {
@@ -290,6 +304,24 @@ function onMouseLeave() {
               vector-effect="non-scaling-stroke"
             />
 
+            <!-- A lone bucket has no line to draw; show its values as dots. -->
+            <template v-if="singlePoint">
+              <circle
+                :cx="xAt(0)"
+                :cy="yAt(props.series[0]?.download_bytes ?? 0)"
+                r="4"
+                class="point-dot"
+                fill="var(--color-chart-down)"
+              />
+              <circle
+                :cx="xAt(0)"
+                :cy="yAt(props.series[0]?.upload_bytes ?? 0)"
+                r="4"
+                class="point-dot"
+                fill="var(--color-chart-up)"
+              />
+            </template>
+
             <line
               v-if="hoverIndex !== null"
               :x1="cursorX"
@@ -416,6 +448,11 @@ function onMouseLeave() {
   stroke: var(--color-text);
   stroke-opacity: 0.35;
   stroke-width: 1;
+}
+
+.point-dot {
+  stroke: var(--color-surface);
+  stroke-width: 1.5;
 }
 
 .x-axis {

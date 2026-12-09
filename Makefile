@@ -52,12 +52,12 @@ release-agent:
 	@echo "release tarballs in dist/ (set DOWNLOAD_BASE/VERSION when installing)"
 
 docker-panel:
-	docker build $(if $(DOCKER_PLATFORM),--platform $(DOCKER_PLATFORM) )-f deploy/Dockerfile.panel \
+	docker build $(if $(strip $(DOCKER_PLATFORM)),--platform $(strip $(DOCKER_PLATFORM)) )-f deploy/Dockerfile.panel \
 		--build-arg APP_VERSION=$$(git rev-parse --short HEAD 2>/dev/null || echo dev) \
 		-t $(PANEL_IMAGE) .
 
 docker-agent:
-	docker build $(if $(DOCKER_PLATFORM),--platform $(DOCKER_PLATFORM) )-f deploy/Dockerfile.agent -t $(AGENT_IMAGE) .
+	docker build $(if $(strip $(DOCKER_PLATFORM)),--platform $(strip $(DOCKER_PLATFORM)) )-f deploy/Dockerfile.agent -t $(AGENT_IMAGE) .
 
 clean:
 	rm -rf dist $(BINARY_PANEL) $(BINARY_AGENT)
