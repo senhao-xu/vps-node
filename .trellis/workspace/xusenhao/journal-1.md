@@ -412,3 +412,9 @@ rebuild-dev.sh 重排（先构建后删容器、panel 探活后再启 agent、--
 ### Status
 
 [OK] **Completed**
+
+## 2026-12-09 · Visit traffic stats (12-09-visit-host-traffic)
+
+- Shipped per-connection + per-site traffic stats: visits are generated at connection CLOSE carrying final up/down bytes; `visit_daily_domains` accumulates them at ingest (same tx as `visit_batches` dedup); `/api/visits/top?metric=hits|traffic`; UI traffic column + 次数/流量 toggle. Migration 0024.
+- Key lesson (now in spec `telemetry-visits-guidelines.md`): sing-box closes inbound tracked conns asynchronously on instance Close — retired-tracker pattern + `hasLive()` BEFORE final drain guarantees exactly-once records across hot-reload/stop.
+- Working tree carried 3 stacked uncommitted tasks; split into 4 commits (groups 0022 / index 0023 / visits 0024 / chore carry-overs), each stash-verified buildable, full gate green.
