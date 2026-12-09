@@ -442,6 +442,8 @@ export type CustomNode = {
   source_type: CustomNodeSourceType
   user_agent: string
   insecure_skip_verify: boolean
+  auto_refresh_enabled: boolean
+  auto_refresh_interval_minutes: number
   status: NodeStatus
   has_cache: boolean
   fetched_at: string | null
@@ -502,6 +504,8 @@ export type CreateCustomNodeInput = {
   content: string
   user_agent?: string
   insecure_skip_verify?: boolean
+  auto_refresh_enabled?: boolean
+  auto_refresh_interval_minutes?: number
 }
 
 export type UpdateCustomNodeInput = {
@@ -510,6 +514,8 @@ export type UpdateCustomNodeInput = {
   status?: NodeStatus
   user_agent?: string
   insecure_skip_verify?: boolean
+  auto_refresh_enabled?: boolean
+  auto_refresh_interval_minutes?: number
 }
 
 export type CustomNodeEntrySelection = {

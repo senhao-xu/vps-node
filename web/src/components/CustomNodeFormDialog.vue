@@ -10,6 +10,16 @@ import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import {
+  AUTO_REFRESH_PRESETS,
+  CUSTOM_AUTO_REFRESH_CHOICE,
+  DEFAULT_AUTO_REFRESH_MINUTES,
+  MAX_AUTO_REFRESH_MINUTES,
+  MIN_AUTO_REFRESH_MINUTES,
+  isAutoRefreshPreset,
+  splitCustomInterval,
+  type AutoRefreshUnit,
+} from '@/utils/customNodeAutoRefresh'
+import {
   CUSTOM_USER_AGENT_CHOICE,
   DEFAULT_CUSTOM_NODE_USER_AGENT,
   USER_AGENT_PRESETS,
@@ -36,6 +46,10 @@ const status = ref<'active' | 'disabled'>('active')
 const userAgentChoice = ref<string>(DEFAULT_CUSTOM_NODE_USER_AGENT)
 const customUserAgent = ref('')
 const insecureSkipVerify = ref(false)
+const autoRefreshEnabled = ref(false)
+const autoRefreshChoice = ref<string>(String(DEFAULT_AUTO_REFRESH_MINUTES))
+const customIntervalValue = ref<number>(6)
+const customIntervalUnit = ref<AutoRefreshUnit>('hours')
 
 const submitting = ref(false)
 const error = ref('')
@@ -58,9 +72,28 @@ const userAgentOptions = computed(() => [
   { value: CUSTOM_USER_AGENT_CHOICE, label: '自定义…' },
 ])
 
+const autoRefreshOptions = computed(() => [
+  ...AUTO_REFRESH_PRESETS.map((preset) => ({ value: preset.value, label: preset.label })),
+  { value: CUSTOM_AUTO_REFRESH_CHOICE, label: '自定义…' },
+])
+
+const intervalUnitOptions: Array<{ value: AutoRefreshUnit; label: string }> = [
+  { value: 'minutes', label: '分钟' },
+  { value: 'hours', label: '小时' },
+]
+
 const effectiveUserAgent = computed(() => {
   if (userAgentChoice.value === CUSTOM_USER_AGENT_CHOICE) return customUserAgent.value.trim()
   return userAgentChoice.value
+})
+
+const effectiveAutoRefreshMinutes = computed(() => {
+  if (autoRefreshChoice.value !== CUSTOM_AUTO_REFRESH_CHOICE) {
+    return Number(autoRefreshChoice.value)
+  }
+  const raw = Number(customIntervalValue.value)
+  if (!Number.isFinite(raw) || !Number.isInteger(raw)) return NaN
+  return customIntervalUnit.value === 'hours' ? raw * 60 : raw
 })
 
 watch(
@@ -86,6 +119,19 @@ watch(
       customUserAgent.value = userAgent
     }
     insecureSkipVerify.value = props.node?.insecure_skip_verify ?? false
+    autoRefreshEnabled.value = props.node?.auto_refresh_enabled ?? false
+    const intervalMinutes = props.node?.auto_refresh_interval_minutes || DEFAULT_AUTO_REFRESH_MINUTES
+    if (isAutoRefreshPreset(intervalMinutes)) {
+      autoRefreshChoice.value = String(intervalMinutes)
+      const split = splitCustomInterval(intervalMinutes)
+      customIntervalValue.value = split.value
+      customIntervalUnit.value = split.unit
+    } else {
+      autoRefreshChoice.value = CUSTOM_AUTO_REFRESH_CHOICE
+      const split = splitCustomInterval(intervalMinutes)
+      customIntervalValue.value = split.value
+      customIntervalUnit.value = split.unit
+    }
     if (props.node) void loadContent(props.node.id)
   },
 )
@@ -121,14 +167,26 @@ const validationMessage = computed(() => {
   const trimmed = name.value.trim()
   if (!trimmed || trimmed.length > 128) return '名称必填，最长 128 个字符'
   if (!isEdit.value && !content.value.trim()) return '请填写内容'
-  if (sourceType.value === 'subscription' && content.value.trim()) {
-    const raw = content.value.trim()
-    if (!/^https?:\/\//i.test(raw)) return '订阅 URL 必须是 http 或 https 地址'
+  if (sourceType.value === 'subscription') {
+    if (content.value.trim()) {
+      const raw = content.value.trim()
+      if (!/^https?:\/\//i.test(raw)) return '订阅 URL 必须是 http 或 https 地址'
+    }
     const userAgent = effectiveUserAgent.value
     if (userAgent.length > 255) return 'User-Agent 最长 255 个字符'
     for (const ch of userAgent) {
       const code = ch.codePointAt(0) ?? 0
       if (code < 0x20 || code === 0x7f) return 'User-Agent 不能包含控制字符'
+    }
+    if (autoRefreshEnabled.value) {
+      const minutes = effectiveAutoRefreshMinutes.value
+      if (
+        !Number.isInteger(minutes) ||
+        minutes < MIN_AUTO_REFRESH_MINUTES ||
+        minutes > MAX_AUTO_REFRESH_MINUTES
+      ) {
+        return '自动更新周期须为 5 分钟至 30 天（720 小时）之间的整数'
+      }
     }
   }
   return ''
@@ -149,23 +207,30 @@ async function submit() {
   try {
     const trimmedContent = content.value.trim()
     const contentChanged = trimmedContent !== '' && trimmedContent !== originalContent.value.trim()
+    const subscriptionFields =
+      sourceType.value === 'subscription'
+        ? {
+            user_agent: effectiveUserAgent.value,
+            insecure_skip_verify: insecureSkipVerify.value,
+            auto_refresh_enabled: autoRefreshEnabled.value,
+            ...(autoRefreshEnabled.value
+              ? { auto_refresh_interval_minutes: effectiveAutoRefreshMinutes.value }
+              : {}),
+          }
+        : {}
     const result =
       isEdit.value && props.node
         ? await updateCustomNode(props.node.id, {
             name: name.value.trim(),
             status: status.value,
             ...(contentChanged ? { content: trimmedContent } : {}),
-            ...(sourceType.value === 'subscription'
-              ? { user_agent: effectiveUserAgent.value, insecure_skip_verify: insecureSkipVerify.value }
-              : {}),
+            ...subscriptionFields,
           })
         : await createCustomNode({
             name: name.value.trim(),
             source_type: sourceType.value,
             content: trimmedContent,
-            ...(sourceType.value === 'subscription'
-              ? { user_agent: effectiveUserAgent.value, insecure_skip_verify: insecureSkipVerify.value }
-              : {}),
+            ...subscriptionFields,
           })
     emit('saved')
     if (result.warnings && result.warnings.length > 0) {
@@ -318,6 +383,54 @@ async function submit() {
       </div>
 
       <div
+        v-if="sourceType === 'subscription'"
+        class="toggle-row"
+      >
+        <div class="toggle-row-text">
+          <span class="toggle-row-label">定时自动更新</span>
+          <span class="toggle-row-desc">开启后按周期在后台自动拉取最新线路与流量，订阅缓存同步对齐该周期；关闭时按 5 分钟按需懒更新</span>
+        </div>
+        <ToggleSwitch
+          :model-value="autoRefreshEnabled"
+          label="启用定时自动更新"
+          @update:model-value="autoRefreshEnabled = $event"
+        />
+      </div>
+
+      <div
+        v-if="sourceType === 'subscription' && autoRefreshEnabled"
+        class="field"
+      >
+        <label id="custom-node-auto-refresh-label">更新周期</label>
+        <AppSelect
+          v-model="autoRefreshChoice"
+          :options="autoRefreshOptions"
+          label="更新周期"
+        />
+        <div
+          v-if="autoRefreshChoice === CUSTOM_AUTO_REFRESH_CHOICE"
+          class="interval-custom"
+        >
+          <input
+            v-model.number="customIntervalValue"
+            type="number"
+            min="1"
+            step="1"
+            :max="customIntervalUnit === 'hours' ? 720 : 43200"
+            aria-label="自定义更新周期数值"
+          >
+          <SegmentedControl
+            v-model="customIntervalUnit"
+            :items="intervalUnitOptions"
+            aria-label="更新周期单位"
+          />
+        </div>
+        <p class="field-hint">
+          允许范围：5 分钟 ～ 30 天（720 小时）。调整自动更新配置不会清空现有缓存。
+        </p>
+      </div>
+
+      <div
         v-if="isEdit"
         class="toggle-row"
       >
@@ -371,6 +484,17 @@ async function submit() {
   color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
   line-height: 1.5;
+}
+
+.interval-custom {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.interval-custom input {
+  flex: 1;
+  min-width: 0;
 }
 
 .content-loading {

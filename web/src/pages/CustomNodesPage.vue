@@ -24,6 +24,7 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { useToastStore } from '@/stores/toast'
+import { formatAutoRefreshInterval } from '@/utils/customNodeAutoRefresh'
 import {
   formatBytes,
   formatDate,
@@ -260,6 +261,12 @@ onMounted(() => {
             class="chip"
           >
             静态配置
+          </span>
+          <span
+            v-if="item.source_type === 'subscription' && item.auto_refresh_enabled"
+            class="chip"
+          >
+            自动更新 · 每 {{ formatAutoRefreshInterval(item.auto_refresh_interval_minutes) }}
           </span>
           <span
             v-if="item.user_agent"
