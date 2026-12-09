@@ -214,15 +214,17 @@ watch(
             class="name"
             :title="user.username"
           >{{ user.username }}</span>
-          <StatusBadge
-            :label="displayUserStatus(user).label"
-            :tone="displayUserStatus(user).tone"
-          />
+          <span class="status-cell">
+            <StatusBadge
+              :label="displayUserStatus(user).label"
+              :tone="displayUserStatus(user).tone"
+            />
+          </span>
           <span
             v-if="user.expires_at"
-            class="meta chip"
-          >{{ formatDateTime(user.expires_at) }} 到期</span>
-          <span class="meta chip">{{ user.node_count }} 节点</span>
+            class="meta chip date"
+          ><span class="mono">{{ formatDateTime(user.expires_at) }}</span> 到期</span>
+          <span class="meta chip nodes"><span class="mono">{{ user.node_count }}</span> 节点</span>
         </label>
       </div>
     </template>
@@ -335,6 +337,22 @@ watch(
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
+}
+
+/* Fixed slots keep 状态 / 到期 / 节点数 in the same x-position on every row. */
+.user-item .status-cell {
+  flex: none;
+  width: 72px;
+}
+
+.user-item .meta.date {
+  flex: none;
+  min-width: 176px;
+}
+
+.user-item .meta.nodes {
+  flex: none;
+  min-width: 60px;
 }
 
 .user-item .meta {

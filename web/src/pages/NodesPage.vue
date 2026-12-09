@@ -101,7 +101,7 @@ const groupColumns: Column[] = [
   { key: 'protocol', label: '协议', width: '100px' },
   { key: 'port', label: '端口', width: '76px' },
   { key: 'rate', label: '倍率', width: '68px' },
-  { key: 'sni', label: 'SNI / 标签' },
+  { key: 'sni', label: 'SNI / 标签', width: '30%' },
   { key: 'enabled', label: '启用', width: '64px' },
   { key: 'actions', label: '', align: 'right', width: '215px' },
 ]
@@ -927,6 +927,11 @@ onMounted(() => {
 .node-group-card {
   padding: 0;
   overflow: hidden;
+}
+
+/* Fixed layout keeps column x-positions identical across every server group card. */
+.node-group-card :deep(.data-table) {
+  table-layout: fixed;
 }
 
 .node-group-head {
