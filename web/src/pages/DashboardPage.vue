@@ -1218,6 +1218,11 @@ onUnmounted(() => {
 .traffic-card {
   padding: 0;
   overflow: hidden;
+  /* Compact centered workspace: keeps 用户/状态 columns close instead of
+     stretching edge to edge on wide screens. */
+  width: 100%;
+  max-width: 1100px;
+  margin-inline: auto;
 }
 
 .traffic-card :deep(.data-table) {
@@ -1316,36 +1321,80 @@ onUnmounted(() => {
 }
 
 .node-subtable-wrap {
-  padding: 8px 16px 12px 44px;
+  padding: 2px 16px 14px 44px;
   overflow-x: auto;
 }
 
+/* Inset panel: keeps columns readable on wide cards instead of stretching edge to edge. */
 .node-subtable {
   width: 100%;
-  border-collapse: collapse;
+  max-width: 760px;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 12.5px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
 }
 
 .node-subtable th {
-  padding: 6px 8px;
+  padding: 7px 12px;
+  background: var(--color-surface-muted);
   color: var(--color-text-secondary);
   font-size: 11px;
-  font-weight: 560;
+  font-weight: 600;
   text-align: left;
+  white-space: nowrap;
   border-bottom: 1px solid var(--color-border);
 }
 
-.node-subtable td {
-  padding: 7px 8px;
-  border-bottom: 1px dashed var(--color-border);
+.node-subtable thead th:first-child {
+  border-top-left-radius: calc(var(--radius-md) - 1px);
 }
 
-.node-subtable tr:last-child td {
+.node-subtable thead th:last-child {
+  border-top-right-radius: calc(var(--radius-md) - 1px);
+}
+
+.node-subtable td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.node-subtable tbody tr:hover td {
+  background: var(--color-surface-muted);
+}
+
+.node-subtable tbody tr:last-child td {
   border-bottom: 0;
+}
+
+.node-subtable tbody tr:last-child td:first-child {
+  border-bottom-left-radius: calc(var(--radius-md) - 1px);
+}
+
+.node-subtable tbody tr:last-child td:last-child {
+  border-bottom-right-radius: calc(var(--radius-md) - 1px);
 }
 
 .node-subtable .r {
   text-align: right;
+  white-space: nowrap;
+}
+
+.node-subtable td.r:last-child {
+  font-weight: 600;
+}
+
+.detail-row .empty-tip {
+  margin: 2px 16px 14px 44px;
+  padding: 18px 0;
+  font-size: 12.5px;
+  color: var(--color-text-faint);
+  background: var(--color-surface);
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
 }
 
 .traffic-foot {
