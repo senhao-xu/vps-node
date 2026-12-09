@@ -2,7 +2,7 @@
 
 ARG GO_VERSION=1.26
 
-FROM golang:${GO_VERSION} AS build
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION} AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
@@ -18,7 +18,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # mtr (mtr-tiny + its mtr-packet helper and shared libraries) enables the
 # back-route detection probe; back-route runs degrade to a per-run failure
-# when the binary is absent.
+# when the binary is absent. Keep this stage on $TARGETPLATFORM (not
+# $BUILDPLATFORM) so mtr and its shared libraries match the target image arch.
 FROM debian:bookworm-slim AS mtr
 RUN apt-get update \
  && apt-get install -y --no-install-recommends mtr-tiny \

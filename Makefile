@@ -5,6 +5,7 @@ VERSION ?= $(shell date -u +%Y%m%d)
 DOWNLOAD_BASE ?= https://github.com/senhao-xu/vps-node/releases/latest/download
 PANEL_IMAGE ?= vps-node-panel:latest
 AGENT_IMAGE ?= vps-node-agent:latest
+DOCKER_PLATFORM ?=
 AGENT_TAGS ?= with_quic,with_utls
 
 .PHONY: all build agent panel ui build-embed test test-race vet test-integration release-agent docker-panel docker-agent clean
@@ -51,12 +52,12 @@ release-agent:
 	@echo "release tarballs in dist/ (set DOWNLOAD_BASE/VERSION when installing)"
 
 docker-panel:
-	docker build -f deploy/Dockerfile.panel \
+	docker build $(if $(DOCKER_PLATFORM),--platform $(DOCKER_PLATFORM) )-f deploy/Dockerfile.panel \
 		--build-arg APP_VERSION=$$(git rev-parse --short HEAD 2>/dev/null || echo dev) \
 		-t $(PANEL_IMAGE) .
 
 docker-agent:
-	docker build -f deploy/Dockerfile.agent -t $(AGENT_IMAGE) .
+	docker build $(if $(DOCKER_PLATFORM),--platform $(DOCKER_PLATFORM) )-f deploy/Dockerfile.agent -t $(AGENT_IMAGE) .
 
 clean:
 	rm -rf dist $(BINARY_PANEL) $(BINARY_AGENT)
