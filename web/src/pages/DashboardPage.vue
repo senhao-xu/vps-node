@@ -110,13 +110,13 @@ const headerSubtitle = computed(() => {
 })
 
 const trafficColumns = computed<Column[]>(() => [
-  { key: 'username', label: '用户' },
-  { key: 'status', label: '状态', width: '90px' },
-  { key: 'upload_bytes', label: '↑ 上传', align: 'right', width: '105px' },
-  { key: 'download_bytes', label: '↓ 下载', align: 'right', width: '105px' },
-  { key: 'total_bytes', label: '合计', align: 'right', width: '105px' },
-  { key: 'quota', label: trafficRange.value === 'today' ? '今日占配额' : '配额使用', width: '175px' },
-  { key: 'expand', label: '', width: '36px' },
+  { key: 'username', label: '用户', width: '22%' },
+  { key: 'status', label: '状态', width: '12%' },
+  { key: 'upload_bytes', label: '↑ 上传', align: 'right', width: '13%' },
+  { key: 'download_bytes', label: '↓ 下载', align: 'right', width: '13%' },
+  { key: 'total_bytes', label: '合计', align: 'right', width: '13%' },
+  { key: 'quota', label: trafficRange.value === 'today' ? '今日占配额' : '配额使用', width: '22%' },
+  { key: 'expand', label: '', width: '5%' },
 ])
 
 function splitBytesParts(bytes: number): { value: string; unit: string } {
@@ -1218,15 +1218,17 @@ onUnmounted(() => {
 .traffic-card {
   padding: 0;
   overflow: hidden;
-  /* Compact centered workspace: keeps 用户/状态 columns close instead of
-     stretching edge to edge on wide screens. */
-  width: 100%;
-  max-width: 1100px;
-  margin-inline: auto;
 }
 
 .traffic-card :deep(.data-table) {
   min-width: 660px;
+  /* Fixed layout + percentage columns spreads content evenly across the
+     wide card instead of packing everything to the right of 用户. */
+  table-layout: fixed;
+}
+
+.traffic-card :deep(.data-table td:last-child) {
+  text-align: center;
 }
 
 .traffic-head {
