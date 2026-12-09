@@ -100,6 +100,7 @@ function onFormSaved() {
 }
 
 function onMembersSaved() {
+  membersTarget.value = null
   toast.show('成员列表已更新', 'success')
   void load()
 }
