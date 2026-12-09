@@ -266,6 +266,8 @@ type agentVisitRecord struct {
 	DestPort   int    `json:"dest_port"`
 	Network    string `json:"network"`
 	ClientIP   string `json:"client_ip"`
+	Upload     int64  `json:"upload"`
+	Download   int64  `json:"download"`
 	RecordedAt string `json:"recorded_at"`
 }
 
@@ -341,6 +343,10 @@ func (h *Handler) handleAgentVisits(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, errValidation(field+" network must be tcp, udp, or empty"))
 			return
 		}
+		if in.Upload < 0 || in.Download < 0 {
+			writeErr(w, errValidation(field+" byte counters must be non-negative"))
+			return
+		}
 		if len(in.ClientIP) > maxIPStrLen {
 			writeErr(w, errValidation(fmt.Sprintf("%s client_ip must be at most %d characters", field, maxIPStrLen)))
 			return
@@ -358,6 +364,8 @@ func (h *Handler) handleAgentVisits(w http.ResponseWriter, r *http.Request) {
 			DestPort:  in.DestPort,
 			Network:   in.Network,
 			ClientIP:  in.ClientIP,
+			Upload:    in.Upload,
+			Download:  in.Download,
 			CreatedAt: ts,
 		})
 	}

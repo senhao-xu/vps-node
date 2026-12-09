@@ -357,6 +357,8 @@ type visitDTO struct {
 	DestPort   int    `json:"dest_port"`
 	Network    string `json:"network"`
 	ClientIP   string `json:"client_ip"`
+	Upload     int64  `json:"upload"`
+	Download   int64  `json:"download"`
 	CreatedAt  string `json:"created_at"`
 }
 
@@ -373,6 +375,8 @@ func toVisitDTO(v repo.VisitRecord) visitDTO {
 		DestPort:   v.DestPort,
 		Network:    v.Network,
 		ClientIP:   v.ClientIP,
+		Upload:     v.Upload,
+		Download:   v.Download,
 		CreatedAt:  rfc3339(v.CreatedAt),
 	}
 }
@@ -380,6 +384,11 @@ func toVisitDTO(v repo.VisitRecord) visitDTO {
 type topHostDTO struct {
 	DestHost string `json:"dest_host"`
 	Hits     int64  `json:"hits"`
+	Upload   int64  `json:"upload"`
+	Download int64  `json:"download"`
+	// Total is upload+download bytes and is always present; the metric query
+	// parameter only changes the ranking.
+	Total int64 `json:"total"`
 }
 
 type settingsDTO struct {

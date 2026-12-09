@@ -174,12 +174,17 @@ export type Visit = {
   dest_port: number
   network: string
   client_ip: string
+  upload: number
+  download: number
   created_at: string
 }
 
 export type TopHost = {
   dest_host: string
   hits: number
+  upload: number
+  download: number
+  total: number
 }
 
 export type TrafficPoint = {

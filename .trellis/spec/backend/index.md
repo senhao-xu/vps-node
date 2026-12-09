@@ -19,6 +19,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Error Handling](./error-handling.md) | Error envelope, validation matrix, auth boundary, secrets | Filled |
 | [Node Protocol Settings](./node-protocol-settings.md) | Reality generation, protocol validation, settings patch semantics | Filled |
 | [Detection Guidelines](./detection-guidelines.md) | Agent-executed detection framework: run lifecycle, epoch protocol, snapshot upserts | Filled |
+| [Telemetry & Visit Guidelines](./telemetry-visits-guidelines.md) | Visit traffic contract, close-time visit generation, kernel tracker retirement lifecycle | Filled |
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns, validation commands | Filled |
 | [Deploy Guidelines](./deploy-guidelines.md) | Docker/systemd deployment, container zombie gotcha, secrets handling | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |

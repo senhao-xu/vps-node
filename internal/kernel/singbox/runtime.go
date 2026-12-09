@@ -17,12 +17,13 @@ import (
 )
 
 type Runtime struct {
-	mu         sync.Mutex
-	inst       *box.Box
-	tracker    *ConnTracker
-	lastConfig []byte
-	lastUsers  []UserRef
-	stopGen    uint64
+	mu              sync.Mutex
+	inst            *box.Box
+	tracker         *ConnTracker
+	pendingTrackers []*ConnTracker
+	lastConfig      []byte
+	lastUsers       []UserRef
+	stopGen         uint64
 }
 
 func NewRuntime() *Runtime {
@@ -53,6 +54,15 @@ func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 	}
 	previousTracker := r.tracker
 	_ = r.stopLocked()
+	// stopLocked() closed the previous instance. Its tracked connections wind
+	// down asynchronously (the relay goroutines close the inbound side after
+	// the batch close of remote conns), so retire the old tracker instead of
+	// dropping it: DrainVisits keeps collecting its buffered close-time
+	// records until every connection has released and drained. The
+	// restore-on-failure path below un-retires previousTracker and reuses it.
+	if previousTracker != nil {
+		r.pendingTrackers = append(r.pendingTrackers, previousTracker)
+	}
 	if err := inst.Start(); err != nil {
 		_ = inst.Close()
 		applyErr := fmt.Errorf("start sing-box: %w", err)
@@ -61,6 +71,8 @@ func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 		}
 		if previousTracker == nil {
 			previousTracker = NewConnTracker(r.lastUsers)
+		} else {
+			r.unretireTracker(previousTracker)
 		}
 		r.tracker = previousTracker
 		restored, restoreErr := buildInstance(r.lastConfig, previousTracker)
@@ -118,11 +130,29 @@ func (r *Runtime) Stop() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stopGen++
+	if tracker := r.tracker; tracker != nil {
+		// Retire the tracker so a post-Stop DrainVisits (shutdown flush)
+		// still returns buffered close-time records, including any that land
+		// while connections wind down asynchronously.
+		r.pendingTrackers = append(r.pendingTrackers, tracker)
+	}
 	err := r.stopLocked()
 	r.tracker = nil
 	r.lastConfig = nil
 	r.lastUsers = nil
 	return err
+}
+
+// unretireTracker removes a tracker from the pending list when it becomes the
+// active tracker again (restore-on-failure path), so its buffered records are
+// drained exactly once via r.tracker.
+func (r *Runtime) unretireTracker(t *ConnTracker) {
+	for i, pt := range r.pendingTrackers {
+		if pt == t {
+			r.pendingTrackers = append(r.pendingTrackers[:i], r.pendingTrackers[i+1:]...)
+			return
+		}
+	}
 }
 
 func (r *Runtime) stopLocked() error {
@@ -145,14 +175,39 @@ func (r *Runtime) Snapshot() Snapshot {
 	return tracker.Snapshot()
 }
 
+// DrainVisits returns every close-time visit recorded since the previous
+// call: records buffered on the active tracker plus records still winding down
+// on trackers retired by a config swap or Stop. Retired trackers are dropped
+// once all their connections have released and their buffers are drained.
 func (r *Runtime) DrainVisits() []Visit {
 	r.mu.Lock()
 	tracker := r.tracker
+	pending := r.pendingTrackers
+	r.pendingTrackers = nil
 	r.mu.Unlock()
-	if tracker == nil {
-		return nil
+
+	var visits []Visit
+	for _, pt := range pending {
+		// hasLive must be observed before the final drain of a retired
+		// tracker: release() buffers the visit before removing the entry
+		// from the live set, so an empty live set here guarantees every
+		// straggler record is already buffered and the drain below returns
+		// it exactly once. Draining first would drop a record released in
+		// between.
+		live := pt.hasLive()
+		visits = append(visits, pt.drainVisits()...)
+		if live {
+			// Connections from a previous generation are still closing;
+			// keep the tracker for their remaining close records.
+			r.mu.Lock()
+			r.pendingTrackers = append(r.pendingTrackers, pt)
+			r.mu.Unlock()
+		}
 	}
-	return tracker.drainVisits()
+	if tracker != nil {
+		visits = append(visits, tracker.drainVisits()...)
+	}
+	return visits
 }
 
 func Validate(configJSON []byte) error {

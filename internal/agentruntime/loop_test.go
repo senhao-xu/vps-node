@@ -26,6 +26,11 @@ type stubKernel struct {
 	failTimes int
 	snapshot  kernelsingbox.Snapshot
 	visits    []kernelsingbox.Visit
+	stopped   bool
+	// stoppedAtDrain records whether the kernel had been stopped when the
+	// most recent DrainVisits ran; shutdownFlush must drain after Stop so
+	// close-time records buffered by Stop are captured.
+	stoppedAtDrain bool
 }
 
 func (k *stubKernel) Start(configJSON []byte, users []kernelsingbox.UserRef) error {
@@ -40,7 +45,12 @@ func (k *stubKernel) Start(configJSON []byte, users []kernelsingbox.UserRef) err
 	return nil
 }
 
-func (k *stubKernel) Stop() error { return nil }
+func (k *stubKernel) Stop() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.stopped = true
+	return nil
+}
 
 func (k *stubKernel) Snapshot() kernelsingbox.Snapshot {
 	k.mu.Lock()
@@ -60,9 +70,16 @@ func (k *stubKernel) setSnapshot(snap kernelsingbox.Snapshot) {
 func (k *stubKernel) DrainVisits() []kernelsingbox.Visit {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.stoppedAtDrain = k.stopped
 	visits := k.visits
 	k.visits = nil
 	return visits
+}
+
+func (k *stubKernel) wasStoppedAtDrain() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.stoppedAtDrain
 }
 
 func (k *stubKernel) setVisits(visits []kernelsingbox.Visit) {
@@ -644,12 +661,12 @@ func TestBuildVisitBatchesSortsAndChunks(t *testing.T) {
 	for i := 0; i < maxBatchRecords; i++ {
 		visits = append(visits, kernelsingbox.Visit{
 			UserID: 2, NodeID: 7, DestHost: "b.example.com", DestPort: 443,
-			Network: "tcp", ClientIP: "1.1.1.1", At: at,
+			Network: "tcp", ClientIP: "1.1.1.1", Upload: 10, Download: 20, At: at,
 		})
 	}
 	visits = append(visits, kernelsingbox.Visit{
 		UserID: 1, NodeID: 3, DestHost: "a.example.com", DestPort: 80,
-		Network: "tcp", ClientIP: "1.1.1.1", At: at,
+		Network: "tcp", ClientIP: "1.1.1.1", Upload: 1, Download: 2, At: at,
 	})
 
 	batches := buildVisitBatches(visits, 5)
@@ -662,11 +679,15 @@ func TestBuildVisitBatchesSortsAndChunks(t *testing.T) {
 	if len(batches[0].Records) != maxBatchRecords || len(batches[1].Records) != 1 {
 		t.Fatalf("unexpected chunk sizes %d %d", len(batches[0].Records), len(batches[1].Records))
 	}
-	if batches[0].Records[0].UserID != 1 || batches[0].Records[0].DestHost != "a.example.com" {
-		t.Fatalf("records must be sorted by user/node/host, got %+v", batches[0].Records[0])
+	first := batches[0].Records[0]
+	if first.UserID != 1 || first.DestHost != "a.example.com" {
+		t.Fatalf("records must be sorted by user/node/host, got %+v", first)
 	}
-	if batches[0].Records[0].RecordedAt != at.Format(time.RFC3339) {
-		t.Fatalf("unexpected recorded_at %q", batches[0].Records[0].RecordedAt)
+	if first.Upload != 1 || first.Download != 2 {
+		t.Fatalf("visit byte counts must be passed through, got %+v", first)
+	}
+	if first.RecordedAt != at.Format(time.RFC3339) {
+		t.Fatalf("unexpected recorded_at %q", first.RecordedAt)
 	}
 	if got := buildVisitBatches(nil, 0); got != nil {
 		t.Fatalf("empty visits must not produce a batch, got %+v", got)
@@ -708,7 +729,7 @@ func TestTelemetryReportsVisits(t *testing.T) {
 
 	kernel.setVisits([]kernelsingbox.Visit{{
 		UserID: 1, NodeID: 7, DestHost: "example.com", DestPort: 443,
-		Network: "tcp", ClientIP: "1.1.1.1", At: time.Now().UTC(),
+		Network: "tcp", ClientIP: "1.1.1.1", Upload: 512, Download: 4096, At: time.Now().UTC(),
 	}})
 	loop.telemetryPass(ctx)
 
@@ -717,11 +738,69 @@ func TestTelemetryReportsVisits(t *testing.T) {
 	if len(accepted) != 1 || accepted[0].DestHost != "example.com" {
 		t.Fatalf("expected 1 visit to be reported, got %+v", accepted)
 	}
+	if accepted[0].Upload != 512 || accepted[0].Download != 4096 {
+		t.Fatalf("visit report must carry byte counts, got %+v", accepted[0])
+	}
 	if state.VisitBatchSeq != 1 {
 		t.Fatalf("expected VisitBatchSeq 1, got %d", state.VisitBatchSeq)
 	}
 	if kernel.DrainVisits() != nil {
 		t.Fatal("drained visits must be cleared")
+	}
+}
+
+func TestShutdownFlushDrainsVisitsAfterStop(t *testing.T) {
+	var mu sync.Mutex
+	var accepted []agentclient.VisitRecord
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/agent/visits" {
+			http.NotFound(w, r)
+			return
+		}
+		var batch agentclient.VisitBatch
+		_ = json.NewDecoder(r.Body).Decode(&batch)
+		mu.Lock()
+		accepted = append(accepted, batch.Records...)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(agentclient.VisitAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	kernel := &stubKernel{}
+	loop := NewLoop(LoopOptions{
+		Config: &config.Agent{Collection: config.Collection{Traffic: false, Visits: true}},
+		Client: client,
+		State:  &agentstate.State{},
+		Kernel: kernel,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	loop.mu.Lock()
+	loop.awaitingHeartbeat = false
+	loop.mu.Unlock()
+
+	// kernel.Stop() batch-closes connections and buffers their close-time
+	// records in its tail, so the flush must drain AFTER Stop to capture them.
+	kernel.setVisits([]kernelsingbox.Visit{{
+		UserID: 1, NodeID: 7, DestHost: "shutdown.example.com", DestPort: 443,
+		Network: "tcp", Upload: 100, Download: 200, At: time.Now().UTC(),
+	}})
+	loop.shutdownFlush()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(accepted) != 1 || accepted[0].DestHost != "shutdown.example.com" {
+		t.Fatalf("shutdown flush must report buffered visits, got %+v", accepted)
+	}
+	if accepted[0].Upload != 100 || accepted[0].Download != 200 {
+		t.Fatalf("shutdown flush must carry byte counts, got %+v", accepted[0])
+	}
+	if !kernel.wasStoppedAtDrain() {
+		t.Fatal("shutdown flush must call DrainVisits after kernel.Stop")
 	}
 }
 

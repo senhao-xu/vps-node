@@ -41,6 +41,9 @@ type connEntry struct {
 	userID      int64
 	nodeID      int64
 	ip          string
+	destHost    string
+	destPort    int
+	network     string
 	connectedAt time.Time
 	upload      atomic.Int64
 	download    atomic.Int64
@@ -164,27 +167,34 @@ func (t *ConnTracker) entry(metadata adapter.InboundContext) (*connEntry, admiss
 		userID:      userID,
 		nodeID:      nodeID,
 		ip:          ip,
+		destHost:    destinationHost(metadata.Destination),
+		destPort:    int(metadata.Destination.Port),
+		network:     metadata.Network,
 		connectedAt: time.Now(),
 		pairUp:      &counters.upload,
 		pairDown:    &counters.download,
 	}
 	t.live[e.id] = e
-	t.recordVisit(metadata, userID, nodeID, ip)
 	return e, admissionTracked
 }
 
-func (t *ConnTracker) recordVisit(metadata adapter.InboundContext, userID, nodeID int64, ip string) {
-	host := destinationHost(metadata.Destination)
-	if host == "" {
+// recordVisit buffers one close-time visit. Connections only produce a record
+// when they are released, so the entry carries the connection's final byte
+// counters; entries without a destination (host == "") are skipped. The host
+// was already lowercased and truncated at entry time.
+func (t *ConnTracker) recordVisit(e *connEntry) {
+	if e.destHost == "" {
 		return
 	}
 	visit := Visit{
-		UserID:   userID,
-		NodeID:   nodeID,
-		DestHost: host,
-		DestPort: int(metadata.Destination.Port),
-		Network:  metadata.Network,
-		ClientIP: ip,
+		UserID:   e.userID,
+		NodeID:   e.nodeID,
+		DestHost: e.destHost,
+		DestPort: e.destPort,
+		Network:  e.network,
+		ClientIP: e.ip,
+		Upload:   e.upload.Load(),
+		Download: e.download.Load(),
 		At:       time.Now(),
 	}
 
@@ -224,9 +234,21 @@ func destinationHost(destination M.Socksaddr) string {
 }
 
 func (t *ConnTracker) release(e *connEntry) {
+	// Buffer the close-time visit before the entry leaves the live set: an
+	// empty live set then guarantees every release has finished recordVisit,
+	// which is what lets Runtime prune retired trackers without losing
+	// straggler records.
+	t.recordVisit(e)
 	t.mu.Lock()
 	delete(t.live, e.id)
 	t.mu.Unlock()
+}
+
+// hasLive reports whether any tracked connection has not been released yet.
+func (t *ConnTracker) hasLive() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.live) > 0
 }
 
 func (t *ConnTracker) RoutedConnection(_ context.Context, conn net.Conn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {

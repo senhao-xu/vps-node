@@ -21,6 +21,7 @@ export interface TopHostParams {
   to?: string | null
   days?: number
   limit?: number
+  metric?: 'hits' | 'traffic'
 }
 
 function listQuery(params: VisitListParams) {
@@ -62,6 +63,7 @@ export function getTopHosts(params: TopHostParams = {}): Promise<Paged<TopHost>>
       to: params.to,
       days: params.days,
       limit: params.limit,
+      metric: params.metric,
     },
   })
 }

@@ -205,8 +205,11 @@ func (l *Loop) shutdownFlush() {
 		return
 	}
 	snapshot := l.kernel.Snapshot()
-	visits := l.kernel.DrainVisits()
+	// Stop() first: closing the instance batch-closes tracked connections and
+	// their close-time records end up in the kernel's tail buffer, which only
+	// a post-Stop DrainVisits can return.
 	_ = l.kernel.Stop()
+	visits := l.kernel.DrainVisits()
 
 	l.collectDeltas(snapshot.Traffic)
 	if l.cfg.Collection.Visits {
@@ -677,6 +680,8 @@ func buildVisitBatches(visits []kernelsingbox.Visit, base int64) []agentclient.V
 			DestPort:   v.DestPort,
 			Network:    v.Network,
 			ClientIP:   v.ClientIP,
+			Upload:     v.Upload,
+			Download:   v.Download,
 			RecordedAt: v.At.UTC().Format(time.RFC3339),
 		})
 	}

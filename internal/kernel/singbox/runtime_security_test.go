@@ -89,6 +89,26 @@ func waitForRuntimeTraffic(t *testing.T, runtime *Runtime, pair Pair, want Traff
 	}
 }
 
+// waitForRuntimeVisits accumulates drains until want close-time visits have
+// been recorded; relays close their tracked connections asynchronously after
+// the client disconnects, so the records may lag the traffic snapshot.
+// Draining is destructive, so partial results are carried across polls.
+func waitForRuntimeVisits(t *testing.T, runtime *Runtime, want int) []Visit {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	var visits []Visit
+	for {
+		visits = append(visits, runtime.DrainVisits()...)
+		if len(visits) >= want {
+			return visits
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("buffered visits = %d, want %d", len(visits), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func proxyEchoWithAuth(t *testing.T, protocol string, proxyPort, echoPort int, username, password string, payload []byte) {
 	t.Helper()
 	if protocol == renderer.ProtocolHTTP {
@@ -205,7 +225,7 @@ func TestRuntimeRestoresLastSuccessfulServiceAfterBindFailure(t *testing.T) {
 	}
 	waitForRuntimeTraffic(t, runtime, Pair{UserID: 1, NodeID: 7}, Traffic{Upload: 3 * int64(len(payload)), Download: 3 * int64(len(payload))})
 	waitForRuntimeTraffic(t, runtime, Pair{UserID: 1, NodeID: 8}, Traffic{Upload: 2 * int64(len(payload)), Download: 2 * int64(len(payload))})
-	if visits := runtime.DrainVisits(); len(visits) != 5 {
+	if visits := waitForRuntimeVisits(t, runtime, 5); len(visits) != 5 {
 		t.Fatalf("rollback must preserve buffered visits, got %d", len(visits))
 	}
 	if err := runtime.Reload(renderRuntimeConfig(t, nodes), []UserRef{{ID: 1, Nodes: []NodeRef{{ID: 7, Protocol: "http"}, {ID: 8, Protocol: "socks"}}}}); err != nil {

@@ -28,8 +28,8 @@ func TestVisitQueriesAndSettings(t *testing.T) {
 
 	at := time.Now().UTC().Truncate(time.Second)
 	records := []repo.NewVisitRecord{
-		{UserID: userID, NodeID: nodeID, ServerID: serverID, DestHost: "a.example.com", DestPort: 443, Network: "tcp", ClientIP: "1.1.1.1", CreatedAt: at},
-		{UserID: userID, NodeID: nodeID, ServerID: serverID, DestHost: "b.example.com", DestPort: 80, Network: "tcp", ClientIP: "2.2.2.2", CreatedAt: at},
+		{UserID: userID, NodeID: nodeID, ServerID: serverID, DestHost: "a.example.com", DestPort: 443, Network: "tcp", ClientIP: "1.1.1.1", Upload: 100, Download: 200, CreatedAt: at},
+		{UserID: userID, NodeID: nodeID, ServerID: serverID, DestHost: "b.example.com", DestPort: 80, Network: "tcp", ClientIP: "2.2.2.2", Upload: 5000, Download: 6000, CreatedAt: at},
 	}
 	if _, _, err := e.repo.IngestVisitBatch(ctx, agentID, 1, serverID, records); err != nil {
 		t.Fatalf("ingest: %v", err)
@@ -42,6 +42,10 @@ func TestVisitQueriesAndSettings(t *testing.T) {
 	m := jsonMap(t, body)
 	if m["total"].(float64) != 1 {
 		t.Fatalf("host filter must narrow results, got %s", body)
+	}
+	item := m["items"].([]any)[0].(map[string]any)
+	if item["upload"].(float64) != 100 || item["download"].(float64) != 200 {
+		t.Fatalf("visit DTO must carry per-connection bytes, got %v", item)
 	}
 
 	resp, body = e.do(t, "GET", "/api/visits?page_size=1", nil, cookie)
@@ -64,6 +68,39 @@ func TestVisitQueriesAndSettings(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid limit must be 400, got %d %s", resp.StatusCode, body)
 	}
+	resp, body = e.do(t, "GET", "/api/visits/top?days=7&metric=bogus", nil, cookie)
+	if resp.StatusCode != http.StatusBadRequest || errorCode(t, body) != "invalid_request" {
+		t.Fatalf("invalid metric must be 400, got %d %s", resp.StatusCode, body)
+	}
+
+	// Default metric ranks by hits (tie → host ascending) and always returns
+	// the byte sums.
+	resp, body = e.do(t, "GET", "/api/visits/top?days=7", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("visit top default metric: %d %s", resp.StatusCode, body)
+	}
+	items := jsonMap(t, body)["items"].([]any)
+	if len(items) != 2 || items[0].(map[string]any)["dest_host"] != "a.example.com" {
+		t.Fatalf("default metric must rank by hits then host, got %s", body)
+	}
+	first := items[0].(map[string]any)
+	if first["hits"].(float64) != 1 || first["upload"].(float64) != 100 || first["download"].(float64) != 200 || first["total"].(float64) != 300 {
+		t.Fatalf("top response must include hits and byte fields, got %v", first)
+	}
+
+	// Traffic metric ranks by upload+download (b: 11000 > a: 300).
+	resp, body = e.do(t, "GET", "/api/visits/top?days=7&metric=traffic", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("visit top traffic metric: %d %s", resp.StatusCode, body)
+	}
+	items = jsonMap(t, body)["items"].([]any)
+	if len(items) != 2 || items[0].(map[string]any)["dest_host"] != "b.example.com" {
+		t.Fatalf("traffic metric must rank b.example.com first, got %s", body)
+	}
+	if items[0].(map[string]any)["total"].(float64) != 11000 {
+		t.Fatalf("traffic metric response must carry totals, got %v", items[0])
+	}
+
 	resp, body = e.do(t, "GET", "/api/users/999999/visits", nil, cookie)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing user must be 404, got %d %s", resp.StatusCode, body)

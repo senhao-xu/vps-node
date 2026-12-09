@@ -6,7 +6,7 @@ import { errorMessage } from '@/api/http'
 import type { Visit } from '@/api/types'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
-import { formatDateTime, formatRelative } from '@/utils/format'
+import { formatBytes, formatDateTime, formatRelative } from '@/utils/format'
 
 const props = defineProps<{
   userId: number
@@ -22,6 +22,7 @@ const columns: Column[] = [
   { key: 'node_name', label: '节点' },
   { key: 'target', label: '目标' },
   { key: 'network', label: '网络', width: '76px' },
+  { key: 'traffic', label: '流量', width: '100px' },
   { key: 'client_ip', label: '来源 IP', width: '150px' },
 ]
 
@@ -32,17 +33,27 @@ function formatTarget(row: Visit): string {
     : `${row.dest_host}:${row.dest_port}`
 }
 
+function visitTraffic(row: Visit): string {
+  const total = row.upload + row.download
+  return total > 0 ? formatBytes(total) : '—'
+}
+
+let loadSeq = 0
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
     const result = await getUserVisits(props.userId, { page: 1, pageSize: 20 })
+    if (seq !== loadSeq) return
     items.value = result.items
     total.value = result.total
   } catch (err) {
+    if (seq !== loadSeq) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -109,6 +120,9 @@ onMounted(() => {
           class="net-pill"
           :class="row.network?.toLowerCase()"
         >{{ row.network || '—' }}</span>
+      </template>
+      <template #cell-traffic="{ row }">
+        <span class="mono text-secondary">{{ visitTraffic(row) }}</span>
       </template>
       <template #cell-client_ip="{ row }">
         <span

@@ -16,6 +16,8 @@ type NewVisitRecord struct {
 	DestPort  int
 	Network   string
 	ClientIP  string
+	Upload    int64
+	Download  int64
 	CreatedAt time.Time
 }
 
@@ -31,6 +33,8 @@ type VisitRecord struct {
 	DestPort   int
 	Network    string
 	ClientIP   string
+	Upload     int64
+	Download   int64
 	CreatedAt  time.Time
 }
 
@@ -46,9 +50,21 @@ type VisitFilter struct {
 	PageSize int
 }
 
+// VisitTopMetric selects the ranking metric for TopVisitHosts.
+type VisitTopMetric string
+
+const (
+	// TopMetricHits ranks hosts by connection count (default).
+	TopMetricHits VisitTopMetric = "hits"
+	// TopMetricTraffic ranks hosts by upload+download bytes.
+	TopMetricTraffic VisitTopMetric = "traffic"
+)
+
 type TopHost struct {
 	DestHost string
 	Hits     int64
+	Upload   int64
+	Download int64
 }
 
 func visitDay(t time.Time) int64 {
@@ -72,16 +88,19 @@ func (r *Repo) IngestVisitBatch(ctx context.Context, agentID, seq, serverID int6
 		}
 		for _, rec := range records {
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO visit_records (user_id, node_id, server_id, dest_host, dest_port, network, client_ip, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				rec.UserID, rec.NodeID, serverID, rec.DestHost, rec.DestPort, rec.Network, rec.ClientIP, rec.CreatedAt.Unix()); err != nil {
+				`INSERT INTO visit_records (user_id, node_id, server_id, dest_host, dest_port, network, client_ip, upload, download, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				rec.UserID, rec.NodeID, serverID, rec.DestHost, rec.DestPort, rec.Network, rec.ClientIP, rec.Upload, rec.Download, rec.CreatedAt.Unix()); err != nil {
 				return mapErr(err)
 			}
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO visit_daily_domains (day, user_id, node_id, server_id, dest_host, hits)
-				 VALUES (?, ?, ?, ?, ?, 1)
-				 ON CONFLICT (day, user_id, node_id, dest_host) DO UPDATE SET hits = hits + 1`,
-				visitDay(rec.CreatedAt), rec.UserID, rec.NodeID, serverID, rec.DestHost); err != nil {
+				`INSERT INTO visit_daily_domains (day, user_id, node_id, server_id, dest_host, hits, upload, download)
+				 VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+				 ON CONFLICT (day, user_id, node_id, dest_host) DO UPDATE SET
+				   hits = hits + 1,
+				   upload = upload + excluded.upload,
+				   download = download + excluded.download`,
+				visitDay(rec.CreatedAt), rec.UserID, rec.NodeID, serverID, rec.DestHost, rec.Upload, rec.Download); err != nil {
 				return mapErr(err)
 			}
 		}
@@ -159,7 +178,7 @@ func (r *Repo) ListVisits(ctx context.Context, f VisitFilter) ([]VisitRecord, in
 
 	rows, err := r.DB.QueryContext(ctx,
 		`SELECT vr.id, vr.user_id, COALESCE(u.username, ''), vr.node_id, COALESCE(n.name, ''), vr.server_id, COALESCE(s.name, ''),
-		        vr.dest_host, vr.dest_port, vr.network, vr.client_ip, vr.created_at
+		        vr.dest_host, vr.dest_port, vr.network, vr.client_ip, vr.upload, vr.download, vr.created_at
 		 FROM visit_records vr
 		 LEFT JOIN users u ON u.id = vr.user_id
 		 LEFT JOIN nodes n ON n.id = vr.node_id
@@ -176,7 +195,7 @@ func (r *Repo) ListVisits(ctx context.Context, f VisitFilter) ([]VisitRecord, in
 		var v VisitRecord
 		var createdAt int64
 		if err := rows.Scan(&v.ID, &v.UserID, &v.Username, &v.NodeID, &v.NodeName, &v.ServerID, &v.ServerName,
-			&v.DestHost, &v.DestPort, &v.Network, &v.ClientIP, &createdAt); err != nil {
+			&v.DestHost, &v.DestPort, &v.Network, &v.ClientIP, &v.Upload, &v.Download, &createdAt); err != nil {
 			return nil, 0, mapErr(err)
 		}
 		v.CreatedAt = toTime(createdAt)
@@ -185,7 +204,10 @@ func (r *Repo) ListVisits(ctx context.Context, f VisitFilter) ([]VisitRecord, in
 	return visits, total, rows.Err()
 }
 
-func (r *Repo) TopVisitHosts(ctx context.Context, f VisitFilter, sinceDay int64, limit int) ([]TopHost, error) {
+// TopVisitHosts aggregates per-host hits and bytes over the daily table.
+// metric selects the ranking column (hits by default, upload+download for
+// traffic); both sums are always returned so callers can display either.
+func (r *Repo) TopVisitHosts(ctx context.Context, f VisitFilter, sinceDay int64, limit int, metric VisitTopMetric) ([]TopHost, error) {
 	if limit < 1 {
 		limit = 20
 	}
@@ -211,10 +233,16 @@ func (r *Repo) TopVisitHosts(ctx context.Context, f VisitFilter, sinceDay int64,
 		args = append(args, "%"+strings.ToLower(f.Host)+"%")
 	}
 
+	orderBy := "SUM(hits)"
+	if metric == TopMetricTraffic {
+		orderBy = "SUM(upload + download)"
+	}
+
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT dest_host, COALESCE(SUM(hits), 0) FROM visit_daily_domains
+		`SELECT dest_host, COALESCE(SUM(hits), 0), COALESCE(SUM(upload), 0), COALESCE(SUM(download), 0)
+		 FROM visit_daily_domains
 		 WHERE `+strings.Join(where, " AND ")+`
-		 GROUP BY dest_host ORDER BY SUM(hits) DESC, dest_host ASC LIMIT ?`,
+		 GROUP BY dest_host ORDER BY `+orderBy+` DESC, dest_host ASC LIMIT ?`,
 		append(args, limit)...)
 	if err != nil {
 		return nil, mapErr(err)
@@ -224,7 +252,7 @@ func (r *Repo) TopVisitHosts(ctx context.Context, f VisitFilter, sinceDay int64,
 	hosts := []TopHost{}
 	for rows.Next() {
 		var h TopHost
-		if err := rows.Scan(&h.DestHost, &h.Hits); err != nil {
+		if err := rows.Scan(&h.DestHost, &h.Hits, &h.Upload, &h.Download); err != nil {
 			return nil, mapErr(err)
 		}
 		hosts = append(hosts, h)

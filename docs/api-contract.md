@@ -296,9 +296,16 @@ Visit DTO:
   "server_id": 1, "server_name": "HK",
   "dest_host": "example.com", "dest_port": 443,
   "network": "tcp", "client_ip": "1.2.3.4",
+  "upload": 1024, "download": 4096,
   "created_at": "2026-09-22T10:00:00Z"
 }
 ```
+
+`upload`/`download` are the connection's final byte counters: each visit is
+generated when the connection closes, so the record carries the bytes
+transferred over that connection's lifetime. Connections recorded before this
+field existed (or pre-upgrade agents) report `0`, which UIs display as no
+traffic.
 
 ### GET /api/visits
 
@@ -306,7 +313,7 @@ Global visited-sites list. Query: `user_id`, `server_id`, `node_id`, `host` (cas
 
 ### GET /api/visits/top
 
-Most-visited hosts aggregated per UTC day over the last `days` (default `7`, clamped to `1..365`), for `user_id`/`server_id`/`node_id`/`host` filters. `limit` (default `20`, clamped to `1..200`) caps the rows. Response `200`: pagination envelope whose `items` are `{ "dest_host": "example.com", "hits": 12 }` ordered by `hits` descending then host ascending.
+Most-visited hosts aggregated per UTC day over the last `days` (default `7`, clamped to `1..365`), for `user_id`/`server_id`/`node_id`/`host` filters. `limit` (default `20`, clamped to `1..200`) caps the rows. `metric` selects the ranking: `hits` (default) orders by connection count, `traffic` orders by `upload + download` bytes; any other value → `400 invalid_request`. Response `200`: pagination envelope whose `items` are `{ "dest_host": "example.com", "hits": 12, "upload": 1024, "download": 4096, "total": 5120 }` ordered by the selected metric descending then host ascending; `total` (`upload + download`) is always present regardless of the metric.
 
 ## Servers
 
@@ -963,12 +970,12 @@ Idempotent visited-sites batch for the agent's server. Body:
 {
   "batch_seq": 9,
   "records": [
-    { "user_id": 1001, "node_id": 1, "dest_host": "example.com", "dest_port": 443, "network": "tcp", "client_ip": "1.2.3.4", "recorded_at": "2026-09-22T10:00:00Z" }
+    { "user_id": 1001, "node_id": 1, "dest_host": "example.com", "dest_port": 443, "network": "tcp", "client_ip": "1.2.3.4", "upload": 1024, "download": 4096, "recorded_at": "2026-09-22T10:00:00Z" }
   ]
 }
 ```
 
-Each record is one accepted connection's destination, collected in-process from the embedded sing-box tracker's `metadata.Destination` (the client-requested host; no sniffing is enabled). `dest_host` is the requested domain or IP (1-253 characters, lowercased); `dest_port` is `0-65535`; `network` is `tcp`, `udp`, or empty; `client_ip` is at most 64 characters. Records whose destination is empty are dropped on the agent and never reported.
+Each record is one accepted connection's destination, collected in-process from the embedded sing-box tracker's `metadata.Destination` (the client-requested host; no sniffing is enabled). `dest_host` is the requested domain or IP (1-253 characters, lowercased); `dest_port` is `0-65535`; `network` is `tcp`, `udp`, or empty; `client_ip` is at most 64 characters. `upload`/`download` are the connection's accumulated byte counters and must be `>= 0`; records are generated when the connection closes, so each carries the bytes transferred over its lifetime. Records whose destination is empty are dropped on the agent and never reported.
 
 Rules:
 
@@ -985,7 +992,7 @@ Response `200`:
 { "accepted": true, "batch_seq": 9, "records": 1 }
 ```
 
-A duplicate `batch_seq` returns the previously accepted count without re-storing; `visit_records`, the `visit_daily_domains` daily aggregate, and the `visit_batches` marker are written in one transaction.
+A duplicate `batch_seq` returns the previously accepted count without re-storing; `visit_records`, the `visit_daily_domains` daily aggregate (hits, upload, and download byte accumulation), and the `visit_batches` marker are written in one transaction.
 
 ## GET /api/agent/detections/pending
 

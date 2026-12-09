@@ -168,6 +168,8 @@ type VisitRecord struct {
 	DestPort   int    `json:"dest_port"`
 	Network    string `json:"network"`
 	ClientIP   string `json:"client_ip,omitempty"`
+	Upload     int64  `json:"upload"`
+	Download   int64  `json:"download"`
 	RecordedAt string `json:"recorded_at"`
 }
 

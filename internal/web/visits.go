@@ -89,6 +89,16 @@ func (h *Handler) handleVisitTop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	metric := repo.TopMetricHits
+	switch raw := r.URL.Query().Get("metric"); raw {
+	case "", "hits":
+	case "traffic":
+		metric = repo.TopMetricTraffic
+	default:
+		writeErr(w, errInvalid("invalid metric"))
+		return
+	}
+
 	days := 7
 	if raw := r.URL.Query().Get("days"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -116,14 +126,20 @@ func (h *Handler) handleVisitTop(w http.ResponseWriter, r *http.Request) {
 	}
 
 	since := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -(days - 1))
-	hosts, err := h.repo.TopVisitHosts(r.Context(), filter, since.Unix(), limit)
+	hosts, err := h.repo.TopVisitHosts(r.Context(), filter, since.Unix(), limit, metric)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	items := make([]topHostDTO, 0, len(hosts))
 	for _, host := range hosts {
-		items = append(items, topHostDTO{DestHost: host.DestHost, Hits: host.Hits})
+		items = append(items, topHostDTO{
+			DestHost: host.DestHost,
+			Hits:     host.Hits,
+			Upload:   host.Upload,
+			Download: host.Download,
+			Total:    host.Upload + host.Download,
+		})
 	}
 	writePage(w, items, int64(len(items)), pageQuery{Page: 1, PageSize: limit})
 }

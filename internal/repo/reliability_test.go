@@ -394,7 +394,7 @@ func TestRecreatedIdentitiesCannotReadRetainedHistory(t *testing.T) {
 		if err != nil || total != 0 || len(visits) != 0 {
 			t.Fatalf("new identity inherited visits %+v=%v: %v", f, visits, err)
 		}
-		hosts, err := r.TopVisitHosts(ctx, f, 0, 10)
+		hosts, err := r.TopVisitHosts(ctx, f, 0, 10, repo.TopMetricHits)
 		if err != nil || len(hosts) != 0 {
 			t.Fatalf("new identity inherited host aggregates %+v=%v: %v", f, hosts, err)
 		}

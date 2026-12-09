@@ -238,8 +238,17 @@ func TestTrackerRecordsVisitDestination(t *testing.T) {
 	meta.Destination = M.Socksaddr{Fqdn: "  Example.COM  ", Port: 8443}
 	meta.Network = "tcp"
 	wrapped := tracker.RoutedConnection(context.Background(), client, meta, nil, nil)
-	if _, ok := wrapped.(*trackedConn); !ok {
+	tracked, ok := wrapped.(*trackedConn)
+	if !ok {
 		t.Fatal("known connection must be tracked")
+	}
+
+	// Visits are recorded at connection close, never at establishment.
+	if visits := tracker.drainVisits(); len(visits) != 0 {
+		t.Fatalf("open connection must not produce a visit yet, got %+v", visits)
+	}
+	if err := tracked.Close(); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 
 	visits := tracker.drainVisits()
@@ -253,7 +262,10 @@ func TestTrackerRecordsVisitDestination(t *testing.T) {
 	if v.DestHost != "example.com" || v.DestPort != 8443 || v.Network != "tcp" || v.ClientIP != "203.0.113.9" {
 		t.Fatalf("unexpected visit %+v", v)
 	}
-	if tracker.drainVisits() != nil {
+	if v.Upload != 0 || v.Download != 0 {
+		t.Fatalf("connection without traffic must record zero bytes, got %+v", v)
+	}
+	if second := tracker.drainVisits(); second != nil {
 		t.Fatal("drain must clear the queue")
 	}
 }
@@ -266,7 +278,10 @@ func TestTrackerVisitFallsBackToDestinationAddr(t *testing.T) {
 	meta := testMetadata("u-1", "vless-7", "203.0.113.9")
 	meta.Destination = M.Socksaddr{Addr: netip.MustParseAddr("::ffff:1.2.3.4"), Port: 53}
 	meta.Network = "udp"
-	tracker.RoutedConnection(context.Background(), client, meta, nil, nil)
+	wrapped := tracker.RoutedConnection(context.Background(), client, meta, nil, nil)
+	if err := wrapped.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
 
 	visits := tracker.drainVisits()
 	if len(visits) != 1 || visits[0].DestHost != "1.2.3.4" || visits[0].Network != "udp" {
@@ -278,7 +293,10 @@ func TestTrackerSkipsEmptyDestination(t *testing.T) {
 	tracker := testTracker()
 	client, server := net.Pipe()
 	defer server.Close()
-	tracker.RoutedConnection(context.Background(), client, testMetadata("u-1", "vless-7", "203.0.113.9"), nil, nil)
+	wrapped := tracker.RoutedConnection(context.Background(), client, testMetadata("u-1", "vless-7", "203.0.113.9"), nil, nil)
+	if err := wrapped.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
 	if visits := tracker.drainVisits(); len(visits) != 0 {
 		t.Fatalf("empty destination must be skipped, got %+v", visits)
 	}
@@ -291,11 +309,75 @@ func TestTrackerVisitHostTruncated(t *testing.T) {
 
 	meta := testMetadata("u-1", "vless-7", "203.0.113.9")
 	meta.Destination = M.Socksaddr{Fqdn: strings.Repeat("a", 300) + ".example.com", Port: 443}
-	tracker.RoutedConnection(context.Background(), client, meta, nil, nil)
+	wrapped := tracker.RoutedConnection(context.Background(), client, meta, nil, nil)
+	if err := wrapped.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
 
 	visits := tracker.drainVisits()
 	if len(visits) != 1 || len(visits[0].DestHost) != maxVisitHost {
 		t.Fatalf("host must be truncated to %d, got %+v", maxVisitHost, visits)
+	}
+}
+
+func TestTrackerVisitCarriesConnectionBytes(t *testing.T) {
+	tracker := testTracker()
+	client, server := net.Pipe()
+
+	meta := testMetadata("u-1", "vless-7", "203.0.113.9")
+	meta.Destination = M.Socksaddr{Fqdn: "bytes.example.com", Port: 443}
+	meta.Network = "tcp"
+	wrapped := tracker.RoutedConnection(context.Background(), client, meta, nil, nil)
+	tracked, ok := wrapped.(*trackedConn)
+	if !ok {
+		t.Fatal("known connection must be tracked")
+	}
+
+	up := []byte("outbound-request")        // written by the tracked conn → download
+	down := []byte("inbound-response-data") // read by the tracked conn → upload
+
+	serverWrite := make(chan error, 1)
+	go func() {
+		_, err := server.Write(down)
+		serverWrite <- err
+	}()
+	got := make([]byte, len(down))
+	if _, err := io.ReadFull(tracked, got); err != nil {
+		t.Fatalf("tracked read: %v", err)
+	}
+	if err := <-serverWrite; err != nil {
+		t.Fatalf("server write: %v", err)
+	}
+
+	serverRead := make(chan error, 1)
+	go func() {
+		_, err := io.ReadFull(server, make([]byte, len(up)))
+		serverRead <- err
+	}()
+	if _, err := tracked.Write(up); err != nil {
+		t.Fatalf("tracked write: %v", err)
+	}
+	if err := <-serverRead; err != nil {
+		t.Fatalf("server read: %v", err)
+	}
+
+	if err := tracked.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	_ = server.Close()
+
+	visits := tracker.drainVisits()
+	if len(visits) != 1 {
+		t.Fatalf("expected 1 close-time visit, got %d", len(visits))
+	}
+	v := visits[0]
+	// Tracker semantics: bytes read from the inbound side count as upload,
+	// bytes written to it count as download.
+	if v.Upload != int64(len(down)) || v.Download != int64(len(up)) {
+		t.Fatalf("visit must carry the connection's final byte counts, got upload=%d download=%d", v.Upload, v.Download)
+	}
+	if again := tracker.drainVisits(); again != nil {
+		t.Fatalf("second drain must be empty, got %+v", again)
 	}
 }
 
@@ -305,8 +387,10 @@ func TestTrackerVisitQueueDropsOldest(t *testing.T) {
 		client, server := net.Pipe()
 		meta := testMetadata("u-1", "vless-7", "203.0.113.9")
 		meta.Destination = M.Socksaddr{Fqdn: fmt.Sprintf("host-%d.example.com", i), Port: 443}
-		tracker.RoutedConnection(context.Background(), client, meta, nil, nil)
+		tracked := tracker.RoutedConnection(context.Background(), client, meta, nil, nil)
 		_ = server.Close()
+		// Records are only produced when the tracked connection closes.
+		_ = tracked.Close()
 	}
 
 	visits := tracker.drainVisits()

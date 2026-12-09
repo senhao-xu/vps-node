@@ -17,7 +17,7 @@ Browser ──▶ Panel（Web 控制台 + REST API + SQLite）
 - **控制面与数据面分离** — Panel 作为唯一业务数据源；每台 VPS 仅运行一个无状态 Agent，进程内嵌 `sing-box` 执行配置热重建，无需额外安装或手工维护 sing-box 配置文件。
 - **多协议与链式出口** — 支持 Shadowsocks 2022、VLESS Reality、Hysteria2、AnyTLS、Snell v6（多用户）、SOCKS5、HTTP(S)，并支持自定义节点/订阅源及链式代理转发。
 - **用户与订阅分发** — 支持流量配额、有效期、限速、设备数限制、细粒度节点授权，以及 Clash Meta、Sing-box、Shadowrocket、v2rayN 一键订阅导出。
-- **监控统计与账单** — 实时 CPU/内存/磁盘心跳、全局/单服务器/用户流量趋势图、在线设备与访问记录，以及服务器费用周期与月流量统计。
+- **监控统计与账单** — 实时 CPU/内存/磁盘心跳、全局/单服务器/用户流量趋势图、在线设备、携带逐连接字节数的访问记录与按站点聚合的流量统计（热门站点可按次数或流量排序），以及服务器费用周期与月流量统计。
 - **线路质量检测** — 由面板按需触发 Agent 侧探测：IP 质量（4 数据源归属地与 ASN）、流媒体与 AI 服务解锁（Netflix / Disney+ / YouTube Premium / ChatGPT / Claude / Gemini）、三网回程路由识别（`mtr`：CN2 / 9929 / 4837 / CMIN2）。
 
 ## 快速开始

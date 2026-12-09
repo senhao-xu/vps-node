@@ -43,5 +43,7 @@ type Visit struct {
 	DestPort int
 	Network  string
 	ClientIP string
+	Upload   int64
+	Download int64
 	At       time.Time
 }

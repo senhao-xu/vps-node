@@ -206,17 +206,17 @@ func TestAgentVisitIngestion(t *testing.T) {
 	}
 
 	now := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
-	visit := func(seq int64, user, node int64, host string, port int, network, at string) map[string]any {
+	visit := func(seq int64, user, node int64, host string, port int, network, at string, up, down int64) map[string]any {
 		return map[string]any{
 			"batch_seq": seq,
 			"records": []map[string]any{
 				{"user_id": user, "node_id": node, "dest_host": host, "dest_port": port,
-					"network": network, "client_ip": "1.2.3.4", "recorded_at": at},
+					"network": network, "client_ip": "1.2.3.4", "upload": up, "download": down, "recorded_at": at},
 			},
 		}
 	}
 
-	resp, body := e.doAgent(t, "POST", "/api/agent/visits", visit(1, u1, nodeA, "Example.COM", 443, "tcp", now), tokenA)
+	resp, body := e.doAgent(t, "POST", "/api/agent/visits", visit(1, u1, nodeA, "Example.COM", 443, "tcp", now, 120, 800), tokenA)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("visit ingest: %d %s", resp.StatusCode, body)
 	}
@@ -231,8 +231,11 @@ func TestAgentVisitIngestion(t *testing.T) {
 	if visits[0].DestHost != "example.com" || visits[0].ServerID != serverA {
 		t.Fatalf("visit must be lowercased and attributed to credential server, got %+v", visits[0])
 	}
+	if visits[0].Upload != 120 || visits[0].Download != 800 {
+		t.Fatalf("visit must store per-connection bytes, got %+v", visits[0])
+	}
 
-	resp, body = e.doAgent(t, "POST", "/api/agent/visits", visit(1, u1, nodeA, "Example.COM", 443, "tcp", now), tokenA)
+	resp, body = e.doAgent(t, "POST", "/api/agent/visits", visit(1, u1, nodeA, "Example.COM", 443, "tcp", now, 120, 800), tokenA)
 	if resp.StatusCode != http.StatusOK || jsonMap(t, body)["accepted"] != true {
 		t.Fatalf("duplicate batch must return accepted: %d %s", resp.StatusCode, body)
 	}
@@ -240,7 +243,7 @@ func TestAgentVisitIngestion(t *testing.T) {
 		t.Fatalf("duplicate batch must not double store, total=%d", total)
 	}
 
-	resp, body = e.doAgent(t, "POST", "/api/agent/visits", visit(1, u2, nodeB, "b.example.com", 80, "tcp", now), tokenB)
+	resp, body = e.doAgent(t, "POST", "/api/agent/visits", visit(1, u2, nodeB, "b.example.com", 80, "tcp", now, 0, 0), tokenB)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("same seq from another agent must be accepted: %d %s", resp.StatusCode, body)
 	}
@@ -253,23 +256,25 @@ func TestAgentVisitIngestion(t *testing.T) {
 		}
 	}
 
-	reject("foreign node", visit(2, u2, nodeB, "b.example.com", 80, "tcp", now), http.StatusUnprocessableEntity, "validation")
-	reject("unauthorized user", visit(2, u3, nodeA, "a.example.com", 80, "tcp", now), http.StatusUnprocessableEntity, "validation")
-	reject("missing user", visit(2, 0, nodeA, "a.example.com", 80, "tcp", now), http.StatusUnprocessableEntity, "validation")
-	reject("empty host", visit(2, u1, nodeA, "   ", 80, "tcp", now), http.StatusUnprocessableEntity, "validation")
-	reject("negative port", visit(2, u1, nodeA, "a.example.com", -1, "tcp", now), http.StatusUnprocessableEntity, "validation")
-	reject("port too large", visit(2, u1, nodeA, "a.example.com", 70000, "tcp", now), http.StatusUnprocessableEntity, "validation")
-	reject("illegal network", visit(2, u1, nodeA, "a.example.com", 80, "icmp", now), http.StatusUnprocessableEntity, "validation")
+	reject("foreign node", visit(2, u2, nodeB, "b.example.com", 80, "tcp", now, 0, 0), http.StatusUnprocessableEntity, "validation")
+	reject("unauthorized user", visit(2, u3, nodeA, "a.example.com", 80, "tcp", now, 0, 0), http.StatusUnprocessableEntity, "validation")
+	reject("missing user", visit(2, 0, nodeA, "a.example.com", 80, "tcp", now, 0, 0), http.StatusUnprocessableEntity, "validation")
+	reject("empty host", visit(2, u1, nodeA, "   ", 80, "tcp", now, 0, 0), http.StatusUnprocessableEntity, "validation")
+	reject("negative port", visit(2, u1, nodeA, "a.example.com", -1, "tcp", now, 0, 0), http.StatusUnprocessableEntity, "validation")
+	reject("port too large", visit(2, u1, nodeA, "a.example.com", 70000, "tcp", now, 0, 0), http.StatusUnprocessableEntity, "validation")
+	reject("illegal network", visit(2, u1, nodeA, "a.example.com", 80, "icmp", now, 0, 0), http.StatusUnprocessableEntity, "validation")
+	reject("negative upload", visit(2, u1, nodeA, "a.example.com", 80, "tcp", now, -1, 0), http.StatusUnprocessableEntity, "validation")
+	reject("negative download", visit(2, u1, nodeA, "a.example.com", 80, "tcp", now, 0, -1), http.StatusUnprocessableEntity, "validation")
 	reject("stale timestamp", visit(2, u1, nodeA, "a.example.com", 80, "tcp",
-		time.Now().Add(-25*time.Hour).UTC().Format(time.RFC3339)), http.StatusUnprocessableEntity, "validation")
-	reject("bad timestamp", visit(2, u1, nodeA, "a.example.com", 80, "tcp", "not-a-time"), http.StatusUnprocessableEntity, "validation")
-	reject("bad batch_seq", visit(0, u1, nodeA, "a.example.com", 80, "tcp", now), http.StatusUnprocessableEntity, "validation")
+		time.Now().Add(-25*time.Hour).UTC().Format(time.RFC3339), 0, 0), http.StatusUnprocessableEntity, "validation")
+	reject("bad timestamp", visit(2, u1, nodeA, "a.example.com", 80, "tcp", "not-a-time", 0, 0), http.StatusUnprocessableEntity, "validation")
+	reject("bad batch_seq", visit(0, u1, nodeA, "a.example.com", 80, "tcp", now, 0, 0), http.StatusUnprocessableEntity, "validation")
 
 	longHost := make([]byte, 254)
 	for i := range longHost {
 		longHost[i] = 'a'
 	}
-	reject("host too long", visit(2, u1, nodeA, string(longHost), 80, "tcp", now), http.StatusUnprocessableEntity, "validation")
+	reject("host too long", visit(2, u1, nodeA, string(longHost), 80, "tcp", now, 0, 0), http.StatusUnprocessableEntity, "validation")
 
 	oversized := map[string]any{"batch_seq": 2, "records": []map[string]any{}}
 	for i := 0; i < 1001; i++ {
@@ -283,10 +288,50 @@ func TestAgentVisitIngestion(t *testing.T) {
 		t.Fatalf("oversized batch must be 413, got %d %s", resp.StatusCode, body)
 	}
 
+	// Byte accumulation: two batches on the same (user, node, host) key add
+	// their bytes in the daily aggregate; replaying the same batch_seq must
+	// not double-count them.
+	resp, body = e.doAgent(t, "POST", "/api/agent/visits", visit(4, u1, nodeA, "acc.example.com", 443, "tcp", now, 120, 800), tokenA)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("visit ingest with bytes: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.doAgent(t, "POST", "/api/agent/visits", visit(5, u1, nodeA, "acc.example.com", 443, "tcp", now, 30, 200), tokenA)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("second visit ingest with bytes: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.doAgent(t, "POST", "/api/agent/visits", visit(5, u1, nodeA, "acc.example.com", 443, "tcp", now, 30, 200), tokenA)
+	if resp.StatusCode != http.StatusOK || jsonMap(t, body)["accepted"] != true {
+		t.Fatalf("byte batch replay must be accepted: %d %s", resp.StatusCode, body)
+	}
+	tops, err := e.repo.TopVisitHosts(ctx, repo.VisitFilter{}, 0, 10, repo.TopMetricHits)
+	if err != nil || len(tops) != 3 {
+		t.Fatalf("expected 3 daily hosts, got %+v err=%v", tops, err)
+	}
+	for _, top := range tops {
+		if top.DestHost != "acc.example.com" {
+			continue
+		}
+		if top.Hits != 2 || top.Upload != 150 || top.Download != 1000 {
+			t.Fatalf("daily bytes must accumulate exactly once per record: %+v", top)
+		}
+	}
+	stored, _, err := e.repo.ListVisits(ctx, repo.VisitFilter{Host: "acc."})
+	if err != nil || len(stored) != 2 {
+		t.Fatalf("expected 2 stored byte records, got %+v err=%v", stored, err)
+	}
+	var storedUp, storedDown int64
+	for _, v := range stored {
+		storedUp += v.Upload
+		storedDown += v.Download
+	}
+	if storedUp != 150 || storedDown != 1000 {
+		t.Fatalf("visit_records must store per-connection bytes, got up=%d down=%d", storedUp, storedDown)
+	}
+
 	if err := e.repo.SetSetting(ctx, "collection.visits", "false"); err != nil {
 		t.Fatalf("set setting: %v", err)
 	}
-	resp, body = e.doAgent(t, "POST", "/api/agent/visits", visit(3, u1, nodeA, "disabled.example.com", 443, "tcp", now), tokenA)
+	resp, body = e.doAgent(t, "POST", "/api/agent/visits", visit(3, u1, nodeA, "disabled.example.com", 443, "tcp", now, 0, 0), tokenA)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("disabled collection must still ack: %d %s", resp.StatusCode, body)
 	}
@@ -294,7 +339,7 @@ func TestAgentVisitIngestion(t *testing.T) {
 	if m["accepted"] != false || m["records"].(float64) != 0 {
 		t.Fatalf("disabled collection must not store: %s", body)
 	}
-	if _, total, _ := e.repo.ListVisits(ctx, repo.VisitFilter{}); total != 2 {
+	if _, total, _ := e.repo.ListVisits(ctx, repo.VisitFilter{}); total != 4 {
 		t.Fatalf("disabled collection must not add storage, total=%d", total)
 	}
 
@@ -306,7 +351,7 @@ func TestAgentVisitIngestion(t *testing.T) {
 		t.Fatalf("user visits: %d %s", resp.StatusCode, body)
 	}
 	page := jsonMap(t, body)
-	if page["total"].(float64) != 1 {
+	if page["total"].(float64) != 3 {
 		t.Fatalf("user visits must be scoped, got %s", body)
 	}
 	if items := page["items"].([]any); items[0].(map[string]any)["username"] != "user-u1" {
@@ -320,8 +365,8 @@ func TestAgentVisitIngestion(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("visit top: %d %s", resp.StatusCode, body)
 	}
-	if items := jsonMap(t, body)["items"].([]any); len(items) != 2 {
-		t.Fatalf("expected 2 top hosts, got %s", body)
+	if items := jsonMap(t, body)["items"].([]any); len(items) != 3 {
+		t.Fatalf("expected 3 top hosts, got %s", body)
 	}
 }
 

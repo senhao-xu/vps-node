@@ -109,7 +109,7 @@ let visitsLoaded = false
 const panelOrigin = window.location.origin
 const installNotes: Record<InstallTab, string> = {
   binary: 'install 脚本随 release tarball 分发，脚本地址可按实际发布渠道替换。',
-  docker: '使用 host 网络模式，节点端口直接生效无需映射；镜像从 ghcr.io 拉取。',
+  docker: '使用 host 网络模式，节点端口直接生效无需映射；--cap-add NET_RAW 供镜像内置的 mtr 回程探测使用；镜像从 ghcr.io 拉取。',
 }
 
 const serverId = computed(() => {
@@ -147,6 +147,7 @@ const visitColumns: Column[] = [
   { key: 'username', label: '用户', width: '130px' },
   { key: 'target', label: '目标' },
   { key: 'network', label: '网络', width: '70px' },
+  { key: 'traffic', label: '流量', width: '100px' },
   { key: 'node_name', label: '节点', width: '140px' },
   { key: 'client_ip', label: '来源 IP', width: '145px' },
 ]
@@ -190,6 +191,11 @@ function formatTarget(row: Visit): string {
     : `${row.dest_host}:${row.dest_port}`
 }
 
+function visitTraffic(row: Visit): string {
+  const total = row.upload + row.download
+  return total > 0 ? formatBytes(total) : '—'
+}
+
 function chainLabel(row: NodeBrief): string {
   if (row.chain_node) return `${row.chain_node.server_name} · ${row.chain_node.name}`
   if (row.chain_custom_node_name) return `自定义 · ${row.chain_custom_node_name}`
@@ -213,57 +219,72 @@ function syncTabFromQuery() {
   }
 }
 
+let loadSeq = 0
+
 async function load() {
   const id = serverId.value
   if (id === null) {
     error.value = '无效的服务器 ID'
     return
   }
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
-    server.value = await getServer(id)
+    const detail = await getServer(id)
+    if (seq !== loadSeq || id !== serverId.value) return
+    server.value = detail
   } catch (err) {
+    if (seq !== loadSeq || id !== serverId.value) return
     error.value = errorMessage(err)
     if ((err as { status?: number }).status === 404) {
       void router.replace('/servers')
     }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 async function loadAgentKey() {
   const id = serverId.value
   if (id === null) return
+  const seq = ++loadSeq
   agentKeyLoading.value = true
   agentKeyError.value = ''
   try {
-    agentKey.value = (await getAgentKey(id)).agent_key
+    const key = (await getAgentKey(id)).agent_key
+    if (seq !== loadSeq || id !== serverId.value) return
+    agentKey.value = key
   } catch (err) {
+    if (seq !== loadSeq || id !== serverId.value) return
     agentKey.value = ''
     if ((err as { status?: number }).status !== 409) {
       agentKeyError.value = errorMessage(err)
     }
   } finally {
-    agentKeyLoading.value = false
+    if (seq === loadSeq) agentKeyLoading.value = false
   }
 }
+
+let visitsSeq = 0
 
 async function loadVisits() {
   const id = serverId.value
   if (id === null) return
+  const seq = ++visitsSeq
   visitsLoading.value = true
   visitsError.value = ''
   try {
     const result = await getServerVisits(id, { page: visitPage.value, pageSize: visitPageSize.value })
+    if (seq !== visitsSeq || id !== serverId.value) return
     visits.value = result.items
     visitTotal.value = result.total
     visitsLoaded = true
   } catch (err) {
+    if (seq !== visitsSeq || id !== serverId.value) return
     visitsError.value = errorMessage(err)
   } finally {
-    visitsLoading.value = false
+    if (seq === visitsSeq) visitsLoading.value = false
   }
 }
 
@@ -395,6 +416,20 @@ watch(serverId, () => {
   })
   if (activeTab.value === 'activity') void loadVisits()
 })
+
+// In-page ⌘K jumps and browser back/forward change only the query; keep the
+// active tab in sync instead of showing a stale tab after the URL moved.
+watch(
+  () => route.query,
+  () => {
+    if (serverId.value === null) return
+    const before = activeTab.value
+    syncTabFromQuery()
+    if (activeTab.value !== before && activeTab.value === 'activity' && !visitsLoaded) {
+      void loadVisits()
+    }
+  },
+)
 
 onMounted(() => {
   syncTabFromQuery()
@@ -825,6 +860,7 @@ onMounted(() => {
                 type="button"
                 class="icon-btn"
                 title="编辑"
+                aria-label="编辑节点"
                 @click="editNode = row"
               >
                 <Pencil :size="14" />
@@ -833,6 +869,7 @@ onMounted(() => {
                 type="button"
                 class="icon-btn danger"
                 title="删除"
+                aria-label="删除节点"
                 @click="deleteNodeTarget = row"
               >
                 <Trash2 :size="14" />
@@ -1014,6 +1051,9 @@ onMounted(() => {
               class="net-pill"
               :class="row.network?.toLowerCase()"
             >{{ row.network || '—' }}</span>
+          </template>
+          <template #cell-traffic="{ row }">
+            <span class="mono text-secondary">{{ visitTraffic(row) }}</span>
           </template>
           <template #cell-node_name="{ row }">
             <span class="text-secondary">{{ row.node_name || '—' }}</span>

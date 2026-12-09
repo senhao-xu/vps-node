@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { X } from 'lucide-vue-next'
 import { getTopHosts, listVisits } from '@/api/visits'
 import { listUsers } from '@/api/users'
+import { fetchAllPages } from '@/api/pagination'
 import { listServers } from '@/api/servers'
 import { listNodes } from '@/api/nodes'
 import { errorMessage } from '@/api/http'
@@ -16,7 +17,7 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { avatarColor, nameInitials } from '@/utils/avatar'
-import { formatDateTime, localInputToIso } from '@/utils/format'
+import { formatBytes, formatDateTime, localInputToIso } from '@/utils/format'
 
 const items = ref<Visit[]>([])
 const total = ref(0)
@@ -41,6 +42,7 @@ const topLoading = ref(false)
 const topError = ref('')
 
 type TopRange = '7' | '30' | '90'
+type TopMetric = 'hits' | 'traffic'
 
 const topRange = ref<TopRange>('7')
 const topRangeItems: Array<{ value: TopRange; label: string }> = [
@@ -49,11 +51,18 @@ const topRangeItems: Array<{ value: TopRange; label: string }> = [
   { value: '90', label: '90天' },
 ]
 
+const topMetric = ref<TopMetric>('hits')
+const topMetricItems: Array<{ value: TopMetric; label: string }> = [
+  { value: 'hits', label: '次数' },
+  { value: 'traffic', label: '流量' },
+]
+
 const columns: Column[] = [
   { key: 'created_at', label: '时间', width: '160px' },
   { key: 'username', label: '用户', width: '140px' },
   { key: 'target', label: '目标' },
   { key: 'network', label: '协议', width: '70px' },
+  { key: 'traffic', label: '流量', width: '100px' },
   { key: 'node_name', label: '节点', width: '165px' },
   { key: 'client_ip', label: '来源 IP', width: '140px' },
 ]
@@ -76,7 +85,29 @@ const nodeOptions = computed(() => [
   })),
 ])
 
-const topMaxHits = computed(() => Math.max(...topHosts.value.map((h) => h.hits), 1))
+const topMaxValue = computed(() =>
+  Math.max(
+    ...topHosts.value.map((h) => (topMetric.value === 'traffic' ? h.total : h.hits)),
+    1,
+  ),
+)
+
+function topValue(host: TopHost): number {
+  return topMetric.value === 'traffic' ? host.total : host.hits
+}
+
+function topValueLabel(host: TopHost): string {
+  return topMetric.value === 'traffic' ? formatBytes(host.total) : host.hits.toLocaleString()
+}
+
+function visitTraffic(row: Visit): string {
+  const total = row.upload + row.download
+  return total > 0 ? formatBytes(total) : '—'
+}
+
+function visitTrafficTitle(row: Visit): string {
+  return `↑ ${formatBytes(row.upload)} · ↓ ${formatBytes(row.download)}`
+}
 
 const hasFilters = computed(() =>
   Boolean(
@@ -112,11 +143,16 @@ function filterParams() {
   }
 }
 
+let listSeq = 0
+let topSeq = 0
+
 async function load() {
+  const seq = ++listSeq
   loading.value = true
   error.value = ''
   try {
     const result = await listVisits({ ...filterParams(), page: page.value, pageSize: pageSize.value })
+    if (seq !== listSeq) return
     items.value = result.items
     total.value = result.total
     if (result.items.length === 0 && result.total > 0 && page.value > 1) {
@@ -124,22 +160,31 @@ async function load() {
       void load()
     }
   } catch (err) {
+    if (seq !== listSeq) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (seq === listSeq) loading.value = false
   }
 }
 
 async function loadTop() {
+  const seq = ++topSeq
   topLoading.value = true
   topError.value = ''
   try {
-    const result = await getTopHosts({ ...filterParams(), days: Number(topRange.value), limit: 15 })
+    const result = await getTopHosts({
+      ...filterParams(),
+      days: Number(topRange.value),
+      limit: 15,
+      metric: topMetric.value,
+    })
+    if (seq !== topSeq) return
     topHosts.value = result.items
   } catch (err) {
+    if (seq !== topSeq) return
     topError.value = errorMessage(err)
   } finally {
-    topLoading.value = false
+    if (seq === topSeq) topLoading.value = false
   }
 }
 
@@ -182,6 +227,11 @@ function onTopRangeChange(value: TopRange) {
   void loadTop()
 }
 
+function onTopMetricChange(value: TopMetric) {
+  topMetric.value = value
+  void loadTop()
+}
+
 function resetFilters() {
   userFilter.value = ''
   serverFilter.value = ''
@@ -193,36 +243,53 @@ function resetFilters() {
   applyFilters()
 }
 
+let usersSeq = 0
+let serversSeq = 0
+let nodesSeq = 0
+
 async function loadUsers() {
+  const seq = ++usersSeq
   try {
-    const result = await listUsers({ page: 1, pageSize: 100 })
+    const result = await fetchAllPages((page) => listUsers({ page, pageSize: 100 }))
+    if (seq !== usersSeq) return
     users.value = result.items
   } catch (err) {
+    if (seq !== usersSeq) return
     error.value = errorMessage(err)
   }
 }
 
 async function loadServers() {
+  const seq = ++serversSeq
   try {
-    const result = await listServers({ page: 1, pageSize: 100 })
+    const result = await fetchAllPages((page) => listServers({ page, pageSize: 100 }))
+    if (seq !== serversSeq) return
     servers.value = result.items
   } catch (err) {
+    if (seq !== serversSeq) return
     error.value = errorMessage(err)
   }
 }
 
 async function loadNodes() {
+  const seq = ++nodesSeq
   try {
-    const result = await listNodes({
-      serverId: numeric(serverFilter.value),
-      page: 1,
-      pageSize: 100,
-    })
+    // Page through the full list: the node filter dropdown must offer every
+    // node, and a node selected earlier must stay matched after reload.
+    const result = await fetchAllPages((page) =>
+      listNodes({
+        serverId: numeric(serverFilter.value),
+        page,
+        pageSize: 100,
+      }),
+    )
+    if (seq !== nodesSeq) return
     nodes.value = result.items
     if (nodeFilter.value && !result.items.some((node) => String(node.id) === nodeFilter.value)) {
       nodeFilter.value = ''
     }
   } catch (err) {
+    if (seq !== nodesSeq) return
     error.value = errorMessage(err)
   }
 }
@@ -261,12 +328,20 @@ onMounted(() => {
           >
             热门站点
           </h2>
-          <SegmentedControl
-            :items="topRangeItems"
-            :model-value="topRange"
-            aria-label="热门站点时间范围"
-            @update:model-value="onTopRangeChange"
-          />
+          <div class="top-controls">
+            <SegmentedControl
+              :items="topRangeItems"
+              :model-value="topRange"
+              aria-label="热门站点时间范围"
+              @update:model-value="onTopRangeChange"
+            />
+            <SegmentedControl
+              :items="topMetricItems"
+              :model-value="topMetric"
+              aria-label="热门站点排序指标"
+              @update:model-value="onTopMetricChange"
+            />
+          </div>
         </div>
 
         <ErrorBanner
@@ -308,10 +383,10 @@ onMounted(() => {
                 class="mono hbar-host"
                 :title="host.dest_host"
               >{{ host.dest_host }}</span>
-              <span class="num hbar-hits">{{ host.hits.toLocaleString() }}</span>
+              <span class="num hbar-hits">{{ topValueLabel(host) }}</span>
             </div>
             <ProgressBar
-              :percent="(host.hits / topMaxHits) * 100"
+              :percent="(topValue(host) / topMaxValue) * 100"
               tone="accent"
               compact
             />
@@ -409,6 +484,12 @@ onMounted(() => {
               :class="row.network?.toLowerCase()"
             >{{ row.network || '—' }}</span>
           </template>
+          <template #cell-traffic="{ row }">
+            <span
+              class="mono text-secondary"
+              :title="visitTrafficTitle(row)"
+            >{{ visitTraffic(row) }}</span>
+          </template>
           <template #cell-node_name="{ row }">
             <div class="node-col">
               <span>{{ row.node_name || '—' }}</span>
@@ -454,6 +535,13 @@ onMounted(() => {
 
 .top-head {
   margin-bottom: 12px;
+}
+
+.top-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
 }
 
 .top-loading {
