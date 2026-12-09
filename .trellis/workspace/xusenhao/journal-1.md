@@ -418,3 +418,34 @@ rebuild-dev.sh 重排（先构建后删容器、panel 探活后再启 agent、--
 - Shipped per-connection + per-site traffic stats: visits are generated at connection CLOSE carrying final up/down bytes; `visit_daily_domains` accumulates them at ingest (same tx as `visit_batches` dedup); `/api/visits/top?metric=hits|traffic`; UI traffic column + 次数/流量 toggle. Migration 0024.
 - Key lesson (now in spec `telemetry-visits-guidelines.md`): sing-box closes inbound tracked conns asynchronously on instance Close — retired-tracker pattern + `hasLive()` BEFORE final drain guarantees exactly-once records across hot-reload/stop.
 - Working tree carried 3 stacked uncommitted tasks; split into 4 commits (groups 0022 / index 0023 / visits 0024 / chore carry-overs), each stash-verified buildable, full gate green.
+
+
+## Session 15: 权限组线路白名单 + 用户详情站点流量排行
+
+**Date**: 2026-12-09
+**Task**: 权限组线路白名单 + 用户详情站点流量排行
+**Branch**: `main`
+
+### Summary
+
+Session summary was not supplied.
+
+### Main Changes
+
+- 权限组支持按来源勾选指定线路（0025_group_custom_node_entries，镜像 user_custom_node_entries）：组表单复用线路选择弹窗；有效语义=限制组并集、任一无限制组优先、组授予来源的直接白名单仍被忽略、仅直接授权行为不变；API 组 CRUD 收发 custom_node_entries、用户 custom-nodes 接口新增只读 group_custom_node_entries；条目变更不动服务器 revision。用户详情访问站点卡片新增站点流量排行（次数/流量 × 7/30/90 天，复用 /api/visits/top?user_id，纯前端）。
+- trellis-check 修复两点：语义矩阵测试补强（直接白名单含组外 key 以区分覆盖 vs 并集）+ database-guidelines.md 漂移语句更新为新语义；实现代理修正 design.md 伪代码顺序错误（先覆盖限制组 keys 再删除无限制来源）。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3e45c05` | (see git log) |
+| `92c9e76` | (see git log) |
+
+### Testing
+
+- [OK] go test ./...（16 包）+ go vet + gofmt 干净；web typecheck/lint/build 通过。
+
+### Status
+
+[OK] **Completed**
