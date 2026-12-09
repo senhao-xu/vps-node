@@ -354,3 +354,25 @@ Ordered custom-node Clash share fields deterministically, preserved unknown fiel
 ### Status
 
 [OK] **Completed**
+
+
+## Session 12: 自定义节点支持编辑IP与名称及查看流量信息
+
+**Date**: 2026-12-09
+**Task**: 自定义节点支持编辑IP与名称及查看流量信息
+**Branch**: `main`
+
+### Summary
+
+新增迁移 0020（custom_nodes.cached_userinfo 与 custom_node_entry_overrides）；支持解析并持久化上游 Subscription-Userinfo 流量与到期信息；新增 PUT/DELETE /api/custom-nodes/{id}/nodes/{key} 按原始 entry_key 覆盖单条线路名称与 IP（支持 subscription 与 links，刷新保留，同步生效于节点列表、分享导出、Clash/General 用户订阅及链式代理 sing-box 出站并递增服务器 revision）；前端卡片与线路弹窗展示流量进度/到期并支持线路编辑与恢复默认；同步 api-contract 与 backend code-spec，通过全量 Go/race 与前端检查。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b023544` | (see git log) |
+| `4312d13` | (see git log) |
+
+### Status
+
+[OK] **Completed**
