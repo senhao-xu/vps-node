@@ -9,7 +9,8 @@ import { errorMessage } from '@/api/http'
 import type { Group, NodeBrief, Server, TrafficResetMode, UserCreated } from '@/api/types'
 import type { QuotaUnit } from '@/utils/format'
 import { localInputToIso, quotaFromInput } from '@/utils/format'
-import { TRAFFIC_RESET_MODE_OPTIONS } from '@/utils/labels'
+import { QUOTA_UNIT_OPTIONS, TRAFFIC_RESET_MODE_OPTIONS } from '@/utils/labels'
+import AppSelect from '@/components/ui/AppSelect.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import NodeChecklist from '@/components/NodeChecklist.vue'
@@ -46,6 +47,9 @@ const error = ref('')
 const created = ref<UserCreated | null>(null)
 
 const usernamePattern = /^[A-Za-z0-9_.-]{1,64}$/
+
+const UNIT_OPTIONS = [...QUOTA_UNIT_OPTIONS]
+const RESET_MODE_OPTIONS = [...TRAFFIC_RESET_MODE_OPTIONS]
 
 watch(
   () => props.open,
@@ -222,17 +226,12 @@ async function submit() {
               step="any"
               placeholder="额度"
             >
-            <select v-model="quotaUnit">
-              <option value="MB">
-                MB
-              </option>
-              <option value="GB">
-                GB
-              </option>
-              <option value="TB">
-                TB
-              </option>
-            </select>
+            <AppSelect
+              v-model="quotaUnit"
+              class="unit-select"
+              :options="UNIT_OPTIONS"
+              label="额度单位"
+            />
           </div>
         </div>
         <div class="form-row">
@@ -273,15 +272,11 @@ async function submit() {
         </div>
         <div class="field">
           <label>流量重置</label>
-          <select v-model="trafficResetMode">
-            <option
-              v-for="option in TRAFFIC_RESET_MODE_OPTIONS"
-              :key="option.value"
-              :value="option.value"
-            >
-              {{ option.label }}
-            </option>
-          </select>
+          <AppSelect
+            v-model="trafficResetMode"
+            :options="RESET_MODE_OPTIONS"
+            label="流量重置周期"
+          />
         </div>
         <div
           v-if="groups.length > 0"
@@ -369,6 +364,10 @@ async function submit() {
 
 .quota-row input[type='number'] {
   width: 120px;
+}
+
+.quota-row .unit-select {
+  width: 86px;
 }
 
 .group-chips {

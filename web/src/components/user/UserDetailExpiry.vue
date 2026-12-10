@@ -5,6 +5,7 @@ import { errorMessage } from '@/api/http'
 import type { UserDetail } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
+import ProgressBar from '@/components/ProgressBar.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
@@ -75,20 +76,20 @@ const timelineTone = computed<'primary' | 'warning' | 'danger'>(() => {
   return 'primary'
 })
 
-const todayDate = computed(() => formatDate(new Date().toISOString()))
-
-const elapsedLabel = computed(() => {
-  if (!props.user.expires_at) return ''
-  if (remainingTone.value === 'danger') return '已到期'
-  const startStr = props.user.started_at || props.user.created_at
-  const start = new Date(startStr).getTime()
-  if (!Number.isNaN(start) && Date.now() < start) return '未开始'
-  return `已过 ${Math.round(timelinePercent.value)}%`
+const remainingDays = computed(() => {
+  const iso = props.user.expires_at
+  if (!iso) return 0
+  const time = new Date(iso).getTime()
+  if (Number.isNaN(time)) return 0
+  return Math.max(0, Math.ceil((time - Date.now()) / 86_400_000))
 })
 
-const dotPosition = computed(
-  () => `clamp(7px, ${timelinePercent.value}%, calc(100% - 7px))`,
-)
+const heroValue = computed(() => (props.user.expires_at ? `${remainingDays.value} 天` : '∞'))
+
+const heroLabel = computed(() => {
+  if (!props.user.expires_at) return '长期有效'
+  return remainingTone.value === 'danger' ? '已到期' : '剩余时间'
+})
 
 async function extendByDays(days: number) {
   saving.value = true
@@ -163,65 +164,37 @@ async function expireNow() {
     />
 
     <template v-if="!editing">
+      <div class="expiry-hero">
+        <strong
+          class="hero-num"
+          :class="timelineTone"
+        >{{ heroValue }}</strong>
+        <span class="hero-label">{{ heroLabel }}</span>
+      </div>
+
       <div
         v-if="props.user.expires_at"
-        class="tl-wrap"
+        class="expiry-progress"
       >
-        <div class="tl-meta">
-          <span class="tl-today">
-            <i
-              class="status-dot"
-              :class="timelineTone"
-              aria-hidden="true"
-            />
-            <span>今天</span>
-            <span class="mono">{{ todayDate }}</span>
-          </span>
-          <span
-            class="tl-pct mono"
-            :class="timelineTone"
-          >{{ elapsedLabel }}</span>
-        </div>
-        <div
-          class="tl-track"
-          role="progressbar"
-          :aria-valuenow="Math.round(timelinePercent)"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-label="有效期进度"
-        >
-          <div class="tl-rail">
-            <i
-              v-if="timelinePercent >= 0.5"
-              class="tl-fill"
-              :class="timelineTone"
-              :style="{ width: `${timelinePercent}%` }"
-            />
-          </div>
-          <span
-            class="tl-dot"
-            :class="timelineTone"
-            :style="{ left: dotPosition }"
-            aria-hidden="true"
-          />
-        </div>
-        <div class="tl-labels">
-          <span class="tl-endpoint">
-            <span class="tl-endpoint-k">开始</span>
-            <span class="mono">{{ formatDate(props.user.started_at || props.user.created_at) }}</span>
-          </span>
-          <span class="tl-endpoint tl-endpoint-end">
-            <span class="tl-endpoint-k">到期</span>
-            <span class="mono">{{ formatDate(props.user.expires_at) }}</span>
-          </span>
-        </div>
+        <ProgressBar
+          :percent="timelinePercent"
+          :tone="timelineTone"
+        />
       </div>
-      <p
-        v-else
-        class="no-exp-text text-secondary"
-      >
-        未设置到期时间（长期有效）
-      </p>
+
+      <dl class="kv-compact expiry-kv">
+        <dt>开始</dt>
+        <dd class="mono">
+          {{ formatDate(props.user.started_at || props.user.created_at) }}
+        </dd>
+        <dt>到期</dt>
+        <dd
+          class="mono"
+          :class="{ 'text-secondary': !props.user.expires_at }"
+        >
+          {{ props.user.expires_at ? formatDate(props.user.expires_at) : '—' }}
+        </dd>
+      </dl>
 
       <div class="quick-acts">
         <button
@@ -257,7 +230,7 @@ async function expireNow() {
         </button>
         <button
           type="button"
-          class="btn danger secondary small"
+          class="btn danger ghost small act-danger"
           @click="showExpireConfirm = true"
         >
           立即过期
@@ -322,135 +295,52 @@ async function expireNow() {
 </template>
 
 <style scoped>
-.tl-wrap {
+.expiry-hero {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   margin: auto 0;
-  padding: 16px 0 6px;
+  padding: 14px 0 12px;
 }
 
-.tl-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-}
-
-.tl-today {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--color-text-ink-2);
-  font-weight: 560;
-}
-
-.tl-pct {
-  font-size: 11.5px;
+.hero-num {
+  font-size: 26px;
   font-weight: 600;
-  color: var(--color-text-secondary);
+  letter-spacing: -0.04em;
+  line-height: 1;
+  color: var(--color-primary);
+  font-variant-numeric: tabular-nums;
 }
 
-.tl-pct.warning {
+.hero-num.warning {
   color: var(--color-warning);
 }
 
-.tl-pct.danger {
+.hero-num.danger {
   color: var(--color-danger);
 }
 
-.tl-track {
-  position: relative;
-  display: flex;
-  align-items: center;
-  height: 14px;
-}
-
-.tl-rail {
-  position: relative;
-  width: 100%;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: var(--color-sunken);
-  overflow: hidden;
-}
-
-.tl-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: inherit;
-  background: var(--color-primary);
-  transition: width 0.25s ease;
-}
-
-.tl-fill.warning {
-  background: var(--color-warning);
-}
-
-.tl-fill.danger {
-  background: var(--color-danger);
-}
-
-.tl-dot {
-  position: absolute;
-  top: 50%;
-  z-index: 1;
-  width: 14px;
-  height: 14px;
-  border: 2.5px solid var(--color-surface);
-  border-radius: var(--radius-full);
-  background: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--color-accent-border), var(--shadow-sm);
-  transform: translate(-50%, -50%);
-  transition: left 0.25s ease;
-}
-
-.tl-dot.warning {
-  background: var(--color-warning);
-  box-shadow: 0 0 0 1px var(--color-warning-border), var(--shadow-sm);
-}
-
-.tl-dot.danger {
-  background: var(--color-danger);
-  box-shadow: 0 0 0 1px var(--color-danger-border), var(--shadow-sm);
-}
-
-.tl-labels {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
+.hero-label {
+  font-size: 11px;
   color: var(--color-text-secondary);
 }
 
-.tl-endpoint {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.tl-endpoint-end {
-  margin-left: auto;
-}
-
-.tl-endpoint-k {
-  color: var(--color-text-faint);
-}
-
-.no-exp-text {
-  margin: auto 0;
-  padding: 16px 0 6px;
-  font-size: 13px;
+.expiry-progress {
+  padding-bottom: 12px;
 }
 
 .quick-acts {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+  margin-top: auto;
   padding-top: 12px;
+}
+
+.quick-acts .act-danger {
+  margin-left: auto;
 }
 
 .expiry-editor {

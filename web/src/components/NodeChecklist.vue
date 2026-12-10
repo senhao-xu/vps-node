@@ -228,12 +228,14 @@ function groupSelectedCount(nodes: NodeBrief[]): number {
   transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
-.nchip.on .nchip-box {
+.nchip.on .nchip-box,
+.nchip.inherited .nchip-box {
   background: var(--color-primary);
   border-color: var(--color-primary);
 }
 
-.nchip.on .nchip-box::after {
+.nchip.on .nchip-box::after,
+.nchip.inherited .nchip-box::after {
   content: '';
   width: 7px;
   height: 4px;
@@ -247,21 +249,6 @@ function groupSelectedCount(nodes: NodeBrief[]): number {
   border-style: dashed;
   border-color: var(--color-primary);
   cursor: default;
-}
-
-.nchip.inherited .nchip-box {
-  background: var(--color-text-faint);
-  border-color: var(--color-text-faint);
-}
-
-.nchip.inherited .nchip-box::after {
-  content: '';
-  width: 7px;
-  height: 4px;
-  border: 2px solid var(--color-on-primary);
-  border-top: 0;
-  border-right: 0;
-  transform: rotate(-45deg) translate(1px, -1px);
 }
 
 .inherit-note {

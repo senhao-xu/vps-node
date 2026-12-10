@@ -10,6 +10,7 @@ import type {
   UserStatus,
   UnlockStatus,
 } from '@/api/types'
+import type { QuotaUnit } from '@/utils/format'
 
 export type Tone = 'success' | 'warning' | 'danger' | 'muted' | 'primary' | 'purple'
 
@@ -230,6 +231,12 @@ export const TRAFFIC_RESET_MODE_OPTIONS: ReadonlyArray<{
   { value: 'monthly_calendar', label: '每月 1 日（UTC）' },
   { value: 'monthly_anniversary', label: '每月订购日（UTC）' },
   { value: 'yearly', label: '每年 1 月 1 日（UTC）' },
+]
+
+export const QUOTA_UNIT_OPTIONS: ReadonlyArray<{ value: QuotaUnit; label: string }> = [
+  { value: 'MB', label: 'MB' },
+  { value: 'GB', label: 'GB' },
+  { value: 'TB', label: 'TB' },
 ]
 
 export function trafficResetModeLabel(mode: TrafficResetMode): string {

@@ -4,6 +4,7 @@ import { Pencil, RotateCcw } from 'lucide-vue-next'
 import { resetUserTraffic, updateUser } from '@/api/users'
 import { errorMessage } from '@/api/http'
 import type { TrafficResetMode, UpdateUserInput, UserDetail } from '@/api/types'
+import AppSelect from '@/components/ui/AppSelect.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
@@ -11,7 +12,7 @@ import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { useToastStore } from '@/stores/toast'
 import type { QuotaUnit } from '@/utils/format'
 import { formatBytes, formatDateTime, quotaFromInput, splitQuota } from '@/utils/format'
-import { TRAFFIC_RESET_MODE_OPTIONS, trafficResetModeLabel } from '@/utils/labels'
+import { QUOTA_UNIT_OPTIONS, TRAFFIC_RESET_MODE_OPTIONS, trafficResetModeLabel } from '@/utils/labels'
 
 const props = defineProps<{
   user: UserDetail
@@ -33,6 +34,9 @@ const saving = ref(false)
 const error = ref('')
 const showResetConfirm = ref(false)
 const resetting = ref(false)
+
+const UNIT_OPTIONS = [...QUOTA_UNIT_OPTIONS]
+const RESET_MODE_OPTIONS = [...TRAFFIC_RESET_MODE_OPTIONS]
 
 const RADIUS = 50
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS
@@ -261,17 +265,12 @@ async function resetTraffic() {
           min="0"
           step="any"
         >
-        <select v-model="editUnit">
-          <option value="MB">
-            MB
-          </option>
-          <option value="GB">
-            GB
-          </option>
-          <option value="TB">
-            TB
-          </option>
-        </select>
+        <AppSelect
+          v-model="editUnit"
+          class="unit-select"
+          :options="UNIT_OPTIONS"
+          label="额度单位"
+        />
         <div class="presets">
           <button
             type="button"
@@ -309,18 +308,12 @@ async function resetTraffic() {
           <span class="toggle-row-label">流量重置</span>
           <span class="toggle-row-desc">到期自动清零已用流量，总额度不变</span>
         </span>
-        <select
+        <AppSelect
           v-model="editResetMode"
-          aria-label="流量重置周期"
-        >
-          <option
-            v-for="option in TRAFFIC_RESET_MODE_OPTIONS"
-            :key="option.value"
-            :value="option.value"
-          >
-            {{ option.label }}
-          </option>
-        </select>
+          class="reset-select"
+          :options="RESET_MODE_OPTIONS"
+          label="流量重置周期"
+        />
       </div>
 
       <div class="editor-acts">
@@ -443,6 +436,25 @@ async function resetTraffic() {
   gap: 6px;
   flex-wrap: wrap;
   width: 100%;
+}
+
+.quota-inputs .unit-select {
+  width: 86px;
+}
+
+.toggle-row .reset-select {
+  flex: none;
+  width: 210px;
+}
+
+@media (max-width: 480px) {
+  .toggle-row.panel {
+    flex-wrap: wrap;
+  }
+
+  .toggle-row .reset-select {
+    width: 100%;
+  }
 }
 
 .editor-acts {
