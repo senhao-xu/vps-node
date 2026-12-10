@@ -580,3 +580,33 @@ panel_session 此前无 Max-Age，属浏览器会话 cookie，关浏览器即丢
 ### Status
 
 [OK] **Completed**
+
+
+## Session 20: 自动流量重置：审查设计点落地
+
+**Date**: 2026-12-10
+**Task**: 自动流量重置：审查设计点落地
+**Branch**: `main`
+
+### Summary
+
+需求方同意三个审查设计点并落地：A 自动/手动重置仅在配额耗尽用户恢复时才 bump（agent 不读 u/d，每次 bump 都会重载 sing-box）；B 手动重置顺带推进已过期的 next_reset_at，避免一分钟内被自动扫描再清一次；C reset_count 保持混合计数不拆列，合同写明含自动与手动。
+
+### Main Changes
+
+- repo 新增 resetBumpsAgents（transfer_enable > 0 && u+d >= transfer_enable，与 telemetry depleted 判定一致）；resetOneUser 事务内先读行再决定是否 bump（用户在扫描与事务之间被删除时静默跳过）；ResetUserTrafficAndBump 改为事务内读行、过期调度推进、条件 bump，未知用户仍返回 ErrNotFound
+- TestRevisionBumpsOnMutations 按新语义改写为两个分支（未耗尽不 bump / 耗尽恢复才 bump，后续 revision 编号不变）；新增三条 repo 测试并在旧代码上确认失败
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2eda370` | (see git log) |
+
+### Testing
+
+- [OK] go build/vet/gofmt、go test ./...、-race（repo/janitor）、integration 标签套件、embed_ui 构建全部通过；agent_revocation_test 依赖重置 bump 的流程均为配额耗尽场景，无需改动
+
+### Status
+
+[OK] **Completed**
