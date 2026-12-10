@@ -16,6 +16,9 @@ Research date: 2026-12-10. All paths relative to repo root.
     (`internal/repo/telemetry.go:101-115`).
   - Consequence: after a reset zeroes `u`/`d`, **server revisions must be bumped again**
     or agents keep excluding the user until some other config change.
+  - Correction (review, 2026-12-10): the agent runtime ignores `u`/`d` (`toUserRefs` keeps
+    only ID/DeviceLimit/node refs), so the bump is needed only when the reset brings a
+    quota-exhausted user back; every bump reloads sing-box on the agent.
 - Lifetime detail history lives in `traffic_records` (agent batches, purged by retention);
   resetting `u`/`d` must NOT touch `traffic_records` (charts keep history) — same as Xboard.
 - Dashboard totals are computed from u+d with the note "受保留策略与流量重置影响，合计以 u+d 为准"

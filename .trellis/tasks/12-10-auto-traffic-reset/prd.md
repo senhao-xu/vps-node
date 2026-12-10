@@ -59,11 +59,11 @@
 9. 测试缺口：过期调度只清一次、重新激活补重置、1/31→2/28 与闰年钳制、并发幂等、失败隔离、旧库回填、未变化不重算、janitor 固定时钟；修正永真断言。
 10. 文案单一来源（`TRAFFIC_RESET_MODE_OPTIONS`）、守卫加 mode、时钟统一、合同补充 `started_at` 副作用与边界归属说明。
 
-待确认的设计点：
+设计点决议（2026-12-10，需求方全部同意）：
 
-- **A. bump 条件**：agent 只消费用户的 ID/设备数/节点引用（`toUserRefs`），不读 u/d；且每次 revision 变化都会 `kernel.Start` 重载 sing-box。当前实现无条件 bump，等于每个重置事件让相关服务器各重载一次。建议改为仅当用户从“已耗尽”恢复可用时才 bump。
-- **B. 手动重置在“到期未扫”窗口内会让 `reset_count` 一分钟内 +2**：可让手动重置顺带推进已过期的调度。
-- **C. `reset_count` 混合了手动与自动重置**：界面未展示次数，暂无影响。
+- **A. bump 条件 → 已实现**：自动与手动重置都只在用户因配额耗尽被剔除、重置后恢复时才 bump（见决议 6）。`TestRevisionBumpsOnMutations` 按“未耗尽不 bump / 耗尽恢复才 bump”两个分支改写。
+- **B. 手动重置推进已过期调度 → 已实现**：`ResetUserTrafficAndBump` 在 `next_reset_at <= now` 时推进到下一个边界，自动扫描不会再清一次；未来调度保持不动。
+- **C. `reset_count` 混合计数 → 不拆分**：保持单列，合同写明“含自动与手动重置”；界面不展示次数，暂无影响。
 - [ ] 迁移测试（全新安装默认值 + 旧库回填）通过；合同与 types.ts 同步。
 
 ## Decisions（2026-12-10 已确认）
@@ -73,4 +73,4 @@
 3. 手动重置：`POST /api/users/:id/reset-traffic` + 详情页按钮（ConfirmDialog）。
 4. 非 active 用户跳过自动重置；重新激活后若 `next_reset_at` 已过期，由 worker 在下个周期内补一次重置（配额随激活重启）。推进语义：`next_reset_at` 从**扫描时刻**（而非过期边界）取下一个周期边界——停用数月的用户只清零一次并直接调度到未来，不逐周期追赶。
 5. 时区：全部 UTC（与 `server_traffic_daily`、RFC3339 桶对齐）。
-6. revision bump：重置必然改变 agent payload（`agentUserDTO` 含 u/d，`internal/web/agent_config.go`），因此每次重置对该用户全部授权服务器无条件 `bumpRevisionExec`（同 `UpdateUserAndBump` 先例，同一事务内）。
+6. revision bump 条件（2026-12-10 审查后修订，替代最初的无条件 bump）：agent 只消费用户的 ID/设备数/节点引用（`toUserRefs`），不读 u/d，且每次 revision 变化都会 `kernel.Start` 重载 sing-box。因此自动与手动重置都**只在用户因配额耗尽被剔除、重置后恢复时**才 bump（`transfer_enable > 0 && u + d >= transfer_enable`，与 telemetry 的 depleted 判定一致），避免每个重置事件让相关服务器无谓重载。

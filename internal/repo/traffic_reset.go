@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -77,14 +78,21 @@ func sameInstant(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
+// resetBumpsAgents reports whether clearing u/d changes what agents receive:
+// the agent user list only changes when a user kept out by an exhausted quota
+// comes back, matching the telemetry depletion check.
+func resetBumpsAgents(u User) bool {
+	return u.TransferEnable > 0 && u.UsedBytes() >= u.TransferEnable
+}
+
 // ResetDueUsers clears u/d for every active user whose scheduled reset is due.
 // Each user is reset in its own transaction guarded by the exact due value and
 // mode, advancing next_reset_at to the first boundary after the sweep instant
 // (a stale schedule is cleared once, not replayed period by period) and
-// bumping the revisions of every server the user is authorized on so agents
-// re-sync. A failing user is skipped without aborting the batch; the first
-// error is returned after the rest have been processed. Returns the number of
-// users reset.
+// bumping the user's server revisions only when the reset brings a
+// quota-exhausted user back. A failing user is skipped without aborting the
+// batch; the first error is returned after the rest have been processed.
+// Returns the number of users reset.
 func (r *Repo) ResetDueUsers(ctx context.Context, now time.Time, limit int64) (int64, error) {
 	if limit <= 0 {
 		limit = 500
@@ -139,6 +147,13 @@ func (r *Repo) ResetDueUsers(ctx context.Context, now time.Time, limit int64) (i
 func (r *Repo) resetOneUser(ctx context.Context, d dueReset, next time.Time, now time.Time) (bool, error) {
 	applied := false
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		existing, err := getUserExec(ctx, tx, d.id)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`UPDATE users SET u = 0, d = 0, last_reset_at = ?, reset_count = reset_count + 1,
 			 next_reset_at = ?, updated_at = ?
@@ -150,13 +165,15 @@ func (r *Repo) resetOneUser(ctx context.Context, d dueReset, next time.Time, now
 		if rowsAffected(res) == 0 {
 			return nil
 		}
-		serverIDs, err := listServerIDsByUserExec(ctx, tx, d.id)
-		if err != nil {
-			return err
-		}
-		for _, serverID := range serverIDs {
-			if err := bumpRevisionExec(ctx, tx, serverID); err != nil {
+		if resetBumpsAgents(existing) {
+			serverIDs, err := listServerIDsByUserExec(ctx, tx, d.id)
+			if err != nil {
 				return err
+			}
+			for _, serverID := range serverIDs {
+				if err := bumpRevisionExec(ctx, tx, serverID); err != nil {
+					return err
+				}
 			}
 		}
 		applied = true

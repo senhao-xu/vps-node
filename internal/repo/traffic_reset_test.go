@@ -2,6 +2,7 @@ package repo_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -377,6 +378,129 @@ func TestResetDueUsersConcurrentWorkersResetEachUserOnce(t *testing.T) {
 	}
 	if once != int64(len(ids)) || sum != int64(len(ids)) {
 		t.Fatalf("every user must be reset once: once=%d sum=%d", once, sum)
+	}
+}
+
+func TestResetDueUsersSkipsBumpWhenQuotaRemains(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	serverID := mustCreateServer(t, r, "srv")
+	nodeID := mustCreateNode(t, r, serverID, "n1", 443)
+	userID := mustCreateUser(t, r, "uuid-quota")
+	if _, err := r.SetUserNodesAndBump(ctx, userID, []int64{nodeID}); err != nil {
+		t.Fatalf("grant node: %v", err)
+	}
+	revBefore, err := r.GetServerRevision(ctx, serverID)
+	if err != nil {
+		t.Fatalf("read revision: %v", err)
+	}
+
+	due := resetTestTime(2026, 7, 1, 0, 0)
+	if _, err := r.DB.Exec(`UPDATE users SET u = 10, d = 20, traffic_reset_mode = ?, next_reset_at = ? WHERE id = ?`,
+		repo.TrafficResetMonthlyCalendar, due.Unix(), userID); err != nil {
+		t.Fatalf("seed schedule: %v", err)
+	}
+
+	reset, err := r.ResetDueUsers(ctx, due.Add(time.Minute), 0)
+	if err != nil || reset != 1 {
+		t.Fatalf("reset due: reset=%d err=%v", reset, err)
+	}
+	if rev, _ := r.GetServerRevision(ctx, serverID); rev != revBefore {
+		t.Fatalf("a user that still has quota must not bump the server, %d -> %d", revBefore, rev)
+	}
+}
+
+func TestResetUserTrafficBumpsOnlyWhenDepleted(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	serverID := mustCreateServer(t, r, "srv")
+	nodeID := mustCreateNode(t, r, serverID, "n1", 443)
+	userID := mustCreateUser(t, r, "uuid-manual")
+	if _, err := r.SetUserNodesAndBump(ctx, userID, []int64{nodeID}); err != nil {
+		t.Fatalf("grant node: %v", err)
+	}
+	revBefore, err := r.GetServerRevision(ctx, serverID)
+	if err != nil {
+		t.Fatalf("read revision: %v", err)
+	}
+
+	if _, err := r.DB.Exec(`UPDATE users SET u = 30, d = 40 WHERE id = ?`, userID); err != nil {
+		t.Fatalf("seed usage: %v", err)
+	}
+	if _, err := r.ResetUserTrafficAndBump(ctx, userID); err != nil {
+		t.Fatalf("manual reset: %v", err)
+	}
+	if rev, _ := r.GetServerRevision(ctx, serverID); rev != revBefore {
+		t.Fatalf("a manual reset below the quota must not bump the server, %d -> %d", revBefore, rev)
+	}
+
+	if _, err := r.DB.Exec(`UPDATE users SET u = 60, d = 60 WHERE id = ?`, userID); err != nil {
+		t.Fatalf("seed usage: %v", err)
+	}
+	if _, err := r.ResetUserTrafficAndBump(ctx, userID); err != nil {
+		t.Fatalf("manual reset: %v", err)
+	}
+	if rev, _ := r.GetServerRevision(ctx, serverID); rev != revBefore+1 {
+		t.Fatalf("bringing an exhausted user back must bump the server, %d -> %d", revBefore, rev)
+	}
+	u, err := r.GetUser(ctx, userID)
+	if err != nil || u.ResetCount != 2 {
+		t.Fatalf("every manual reset must be counted: %+v %v", u, err)
+	}
+}
+
+func TestResetUserTrafficAdvancesOnlyOverdueSchedule(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	id, err := r.CreateUser(ctx, repo.NewUser{
+		UUID: "uuid-sched", Username: "sched-user", TokenHash: "hash-sched", Status: repo.UserStatusActive,
+		TransferEnable: 100, TrafficResetMode: repo.TrafficResetMonthlyCalendar,
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	future := time.Now().UTC().Add(7 * 24 * time.Hour).Truncate(time.Second)
+	if _, err := r.DB.Exec(`UPDATE users SET next_reset_at = ? WHERE id = ?`, future.Unix(), id); err != nil {
+		t.Fatalf("seed schedule: %v", err)
+	}
+	if _, err := r.ResetUserTrafficAndBump(ctx, id); err != nil {
+		t.Fatalf("manual reset: %v", err)
+	}
+	u, err := r.GetUser(ctx, id)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if u.NextResetAt == nil || !u.NextResetAt.Equal(future) {
+		t.Fatalf("a future schedule must be kept, got %v want %v", u.NextResetAt, future)
+	}
+
+	overdue := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	if _, err := r.DB.Exec(`UPDATE users SET next_reset_at = ? WHERE id = ?`, overdue.Unix(), id); err != nil {
+		t.Fatalf("seed schedule: %v", err)
+	}
+	if _, err := r.ResetUserTrafficAndBump(ctx, id); err != nil {
+		t.Fatalf("manual reset: %v", err)
+	}
+	u, err = r.GetUser(ctx, id)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if u.NextResetAt == nil || !u.NextResetAt.After(time.Now()) {
+		t.Fatalf("an overdue schedule must advance to a future boundary, got %v", u.NextResetAt)
+	}
+	if reset, err := r.ResetDueUsers(ctx, time.Now().UTC().Add(time.Minute), 0); err != nil || reset != 0 {
+		t.Fatalf("the sweep must not clear again after the overdue period was consumed: reset=%d err=%v", reset, err)
+	}
+	if u.ResetCount != 2 {
+		t.Fatalf("manual resets must be counted once each: %+v", u)
+	}
+
+	if _, err := r.ResetUserTrafficAndBump(ctx, 99999); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("unknown user must be not found, got %v", err)
 	}
 }
 

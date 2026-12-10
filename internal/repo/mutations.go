@@ -235,23 +235,29 @@ func (r *Repo) DeleteUserAndBump(ctx context.Context, userID int64) error {
 func (r *Repo) ResetUserTrafficAndBump(ctx context.Context, userID int64) (User, error) {
 	var u User
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		now := nowUnix()
-		res, err := tx.ExecContext(ctx,
-			`UPDATE users SET u = 0, d = 0, last_reset_at = ?, reset_count = reset_count + 1, updated_at = ? WHERE id = ?`,
-			now, now, userID)
-		if err != nil {
-			return mapErr(err)
-		}
-		if rowsAffected(res) == 0 {
-			return ErrNotFound
-		}
-		serverIDs, err := listServerIDsByUserExec(ctx, tx, userID)
+		existing, err := getUserExec(ctx, tx, userID)
 		if err != nil {
 			return err
 		}
-		for _, serverID := range serverIDs {
-			if err := bumpRevisionExec(ctx, tx, serverID); err != nil {
+		now := nowUnix()
+		nextReset := existing.NextResetAt
+		if nextReset != nil && nextReset.Unix() <= now {
+			nextReset = ComputeNextTrafficReset(existing.TrafficResetMode, resetAnchor(existing.StartedAt, existing.CreatedAt), time.Unix(now, 0))
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE users SET u = 0, d = 0, last_reset_at = ?, reset_count = reset_count + 1, next_reset_at = ?, updated_at = ? WHERE id = ?`,
+			now, timeArg(nextReset), now, userID); err != nil {
+			return mapErr(err)
+		}
+		if resetBumpsAgents(existing) {
+			serverIDs, err := listServerIDsByUserExec(ctx, tx, userID)
+			if err != nil {
 				return err
+			}
+			for _, serverID := range serverIDs {
+				if err := bumpRevisionExec(ctx, tx, serverID); err != nil {
+					return err
+				}
 			}
 		}
 		u, err = getUserExec(ctx, tx, userID)

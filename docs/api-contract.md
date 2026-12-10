@@ -126,7 +126,7 @@ Response `200`: paginated list of:
 
 `username` is required, globally unique, 1–64 chars from `[A-Za-z0-9_.-]`. `token` is never listed. `transfer_enable = 0` means unlimited. `used_bytes` is a derived convenience equal to `u + d`. `speed_limit` is in Mbps (`0` = unlimited). `device_limit` bounds distinct concurrent source IPs per user (`0` = unlimited). `online_count` reflects the current distinct source IPs reported by agents; `last_online_at` is the most recent report time. `node_count` is the count of effective authorized nodes (`direct ∪ group`). `group_ids` lists the permission group IDs the user belongs to.
 
-`traffic_reset_mode` schedules automatic traffic resets: `none` (default), `monthly_calendar` (1st of the month 00:00 UTC), `monthly_anniversary` (the `started_at` day-of-month, clamped to shorter months; falls back to the creation day when `started_at` is empty), or `yearly` (January 1st 00:00 UTC). When `next_reset_at` falls due, the panel clears `u`/`d` within about a minute and pushes `next_reset_at` forward (from the sweep instant, so missed periods are not replayed), bumps the revisions of every server the user is authorized on so agents re-sync, and increments `reset_count`/`last_reset_at`. Only `active` users are reset; a user reactivated with an overdue schedule is reset on the next sweep. Traffic history (`traffic_records`) is never touched. Agents report traffic in batches, so traffic generated just before a boundary but applied after the reset is counted against the new window (about a minute at most).
+`traffic_reset_mode` schedules automatic traffic resets: `none` (default), `monthly_calendar` (1st of the month 00:00 UTC), `monthly_anniversary` (the `started_at` day-of-month, clamped to shorter months; falls back to the creation day when `started_at` is empty), or `yearly` (January 1st 00:00 UTC). When `next_reset_at` falls due, the panel clears `u`/`d` within about a minute and pushes `next_reset_at` forward (from the sweep instant, so missed periods are not replayed), and increments `reset_count`/`last_reset_at`. The reset bumps the revisions of the user's servers only when it brings a quota-exhausted user back (`transfer_enable > 0` and `u + d >= transfer_enable` before the reset), because that is the only case where the agent user list changes. `reset_count` and `last_reset_at` cover automatic and manual resets alike. Only `active` users are reset automatically; a user reactivated with an overdue schedule is reset on the next sweep. Traffic history (`traffic_records`) is never touched. Agents report traffic in batches, so traffic generated just before a boundary but applied after the reset is counted against the new window (about a minute at most).
 
 ### POST /api/users
 
@@ -170,7 +170,7 @@ Response `200`: `{ "token": "new-plaintext-token" }`. Old token invalid immediat
 
 ### POST /api/users/:id/reset-traffic
 
-Response `200`: user DTO with `u = 0`, `d = 0`, `reset_count` incremented and `last_reset_at = now`. The scheduled `next_reset_at` is left untouched — a manual reset is a mid-cycle top-up, not a schedule change.
+Response `200`: user DTO with `u = 0`, `d = 0`, `reset_count` incremented and `last_reset_at = now`. A `next_reset_at` that is already overdue advances to the next boundary, so the automatic sweep does not clear the counters again; a future schedule is left untouched (a manual reset is a mid-cycle top-up, not a schedule change). Server revisions are bumped only when the user was quota-exhausted, same as an automatic reset.
 
 ### POST /api/users/:id/expire-now
 

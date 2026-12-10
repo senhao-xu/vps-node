@@ -721,8 +721,19 @@ func TestRevisionBumpsOnMutations(t *testing.T) {
 	}
 
 	_, _ = e.do(t, "POST", fmt.Sprintf("/api/users/%d/reset-traffic", userID), nil, cookie)
+	if rev := e.revision(t, server1); rev != 2 {
+		t.Fatalf("resetting a user that still has quota must not bump revision, got %d", rev)
+	}
+
+	if err := e.repo.SetUserTransferEnable(context.Background(), userID, 100); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.AddUserUsedBytes(context.Background(), userID, 60, 60); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = e.do(t, "POST", fmt.Sprintf("/api/users/%d/reset-traffic", userID), nil, cookie)
 	if rev := e.revision(t, server1); rev != 3 {
-		t.Fatalf("reset-traffic must bump revision, got %d", rev)
+		t.Fatalf("resetting a quota-exhausted user must bump revision, got %d", rev)
 	}
 
 	_, _ = e.do(t, "POST", fmt.Sprintf("/api/users/%d/expire-now", userID), nil, cookie)
