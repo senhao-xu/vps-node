@@ -18,7 +18,7 @@ Browser ──▶ Panel (Web UI + REST API + SQLite)
 - **Multi-Protocol Nodes** — Shadowsocks 2022, VLESS Reality, Hysteria2, AnyTLS, Snell v6 (multi-user), SOCKS5, and HTTP(S), plus custom upstream nodes/subscriptions and chain-exit forwarding.
 - **Users & Subscriptions** — Traffic quotas, expiry schedules, speed/device limits, per-node authorization, and one-click subscription export (Clash Meta YAML or generic Base64 share links; Sing-box, Shadowrocket, and v2rayN import the same URL).
 - **Telemetry & Billing** — Real-time CPU/memory/disk heartbeats, global/server/user traffic trend charts, online device tracking, per-connection visit logs with per-site traffic stats (top hosts by count or bytes), and server billing with monthly bandwidth accounting.
-- **Line Detections** — On-demand Agent probes for IP quality (4 geo/ASN sources), streaming & AI unlock (Netflix, Disney+, YouTube Premium, ChatGPT, Claude, Gemini), and carrier back-route analysis (`mtr`: CN2 / 9929 / 4837 / CMIN2).
+- **Line Detections** — On-demand Agent probes for IP quality (4 geo/ASN sources), streaming & AI unlock (Netflix, Disney+, YouTube Premium, ChatGPT, Claude, Gemini), and carrier back-route analysis (`mtr -z` by origin AS: CN2 / 9929 / 4837 / CMIN2 / CMI).
 
 ## Quick Start
 

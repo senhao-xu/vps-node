@@ -21,20 +21,20 @@ func writeStubMTR(t *testing.T, script string) string {
 }
 
 // The stub prints the same hops for every target: private, ??? and 100%-loss
-// hops must be filtered, the CN2 pair classifies telecom, 210.51 wins over
-// 219.158 for unicom, and 223.118 wins over 221.183 for mobile.
+// hops must be filtered, the CN2 pair classifies telecom via AS4809, AS9929
+// wins over AS4837 for unicom, and AS58807 wins over AS9808 for mobile.
 const backRouteStubJSON = `{"report":{"hubs":[` +
 	`{"host":"192.168.1.1","Loss%":0},` +
 	`{"host":"10.0.0.1","Loss%":0},` +
 	`{"host":"???","Loss%":0},` +
 	`{"host":"203.0.113.9","Loss%":100},` +
 	`{"host":"127.0.0.1","Loss%":0},` +
-	`{"host":"59.43.130.1","Loss%":0},` +
-	`{"host":"59.43.182.5","Loss%":12.5},` +
-	`{"host":"210.51.40.2","Loss%":0},` +
-	`{"host":"219.158.9.9","Loss%":0},` +
-	`{"host":"223.118.3.3","Loss%":0},` +
-	`{"host":"221.183.4.4","Loss%":0}]}}`
+	`{"host":"59.43.130.1","ASN":"AS4809","Loss%":0},` +
+	`{"host":"59.43.182.5","ASN":"AS4809","Loss%":12.5},` +
+	`{"host":"210.51.40.2","ASN":"AS9929","Loss%":0},` +
+	`{"host":"219.158.9.9","ASN":"AS4837","Loss%":0},` +
+	`{"host":"223.118.3.3","ASN":"AS58807","Loss%":0},` +
+	`{"host":"221.183.4.4","ASN":"AS9808","Loss%":0}]}}`
 
 func decodeBackRouteItems(t *testing.T, raw []agentclient.DetectionItem) []agentclient.BackRouteResultItem {
 	t.Helper()
@@ -75,7 +75,7 @@ func TestBackRouteDetectorFallbackAndColumnFailure(t *testing.T) {
 	// and garbage: every probe must fall through until a working IP produces
 	// the shared JSON, and beijing unicom degrades that column only.
 	script := `#!/bin/sh
-case "$8" in
+case "${10}" in
 	202.96.209.5|210.22.97.1|211.136.112.50|219.141.140.10|123.123.123.123|221.130.33.52|119.145.0.1|210.21.4.1|120.196.165.24)
 		exit 1 ;;
 	202.106.50.1)
@@ -119,7 +119,7 @@ func TestBackRouteDetectorSingleCarrierFailure(t *testing.T) {
 	// Every mobile target IP fails: the mobile column degrades to 检测失败
 	// while the run itself stays successful.
 	script := `#!/bin/sh
-case "$8" in
+case "${10}" in
 	211.136.112.50|117.131.0.1|120.196.0.1|221.130.33.52|211.137.130.1|120.197.0.1|120.196.165.24|211.139.0.1|117.135.0.1)
 		exit 1 ;;
 	*)
@@ -174,20 +174,24 @@ func TestBackRouteDetectorMTRMissing(t *testing.T) {
 func TestParseMTRHopsFilters(t *testing.T) {
 	raw := []byte(`{"report":{"hubs":[
 		{"host":"192.168.1.1","Loss%":0},
-		{"host":"172.16.0.1","Loss%":0},
+		{"host":"172.16.0.1","ASN":"AS64496","Loss%":0},
 		{"host":"127.0.0.1","Loss%":0},
 		{"host":"???","Loss%":0},
 		{"host":"203.0.113.9","Loss%":100},
 		{"host":"203.0.113.10","Loss%":100.0},
-		{"host":"198.51.100.7","Loss%":33.3},
+		{"host":"198.51.100.7","ASN":"AS64512","Loss%":33.3},
+		{"host":"198.51.100.8","ASN":"AS???","Loss%":33.3},
 		{"host":"not-an-ip","Loss%":0}
 	]}}`)
 	hops, err := parseMTRHops(raw)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if len(hops) != 1 || hops[0] != "198.51.100.7" {
-		t.Fatalf("only public loss-free hops survive, got %v", hops)
+	if len(hops) != 2 || hops[0].IP != "198.51.100.7" || hops[0].ASN != "AS64512" {
+		t.Fatalf("only public loss-free hops survive with their ASN, got %v", hops)
+	}
+	if hops[1].IP != "198.51.100.8" || hops[1].ASN != "" {
+		t.Fatalf("unresolved AS??? marker must normalize to an empty ASN, got %+v", hops[1])
 	}
 
 	if _, err := parseMTRHops([]byte("garbage")); err == nil {
@@ -259,14 +263,18 @@ func TestIsPublicIP(t *testing.T) {
 
 func TestDetectCarrierLines(t *testing.T) {
 	telecom := []struct {
-		hops []string
+		hops []mtrHop
 		want string
 	}{
-		{[]string{"202.96.209.5"}, "163"},
-		{[]string{"59.43.130.1", "202.96.209.5"}, "CN2 GT"},
-		{[]string{"59.43.130.1", "59.43.182.5", "202.96.209.5"}, "CN2 GIA"},
-		{[]string{"59.43.130.1", "59.43.182.5", "59.43.190.9"}, "CN2 GIA"},
-		{[]string{"202.96.209.5", "58.60.0.1"}, "163"},
+		{[]mtrHop{{IP: "202.96.209.5"}}, "163"},
+		{[]mtrHop{{IP: "59.43.130.1"}, {IP: "202.96.209.5"}}, "CN2 GT"},
+		{[]mtrHop{{IP: "59.43.130.1"}, {IP: "59.43.182.5"}, {IP: "202.96.209.5"}}, "CN2 GIA"},
+		{[]mtrHop{{IP: "59.43.130.1"}, {IP: "59.43.182.5"}, {IP: "59.43.190.9"}}, "CN2 GIA"},
+		{[]mtrHop{{IP: "202.96.209.5"}, {IP: "58.60.0.1"}}, "163"},
+		{[]mtrHop{{IP: "104.16.0.1", ASN: "AS4809"}}, "CN2 GT"},
+		{[]mtrHop{{IP: "104.16.0.1", ASN: "AS4809"}, {IP: "59.43.182.5", ASN: "AS4809"}}, "CN2 GIA"},
+		{[]mtrHop{{IP: "59.43.130.1", ASN: "AS4134"}}, "163"},
+		{[]mtrHop{{IP: "59.43.130.1"}, {IP: "59.43.182.5", ASN: "AS4809"}}, "CN2 GIA"},
 	}
 	for _, c := range telecom {
 		if got := detectTelecomLine(c.hops); got != c.want {
@@ -275,14 +283,18 @@ func TestDetectCarrierLines(t *testing.T) {
 	}
 
 	unicom := []struct {
-		hops []string
+		hops []mtrHop
 		want string
 	}{
-		{[]string{"210.22.97.1"}, "169"},
-		{[]string{"219.158.9.9", "210.22.97.1"}, "4837"},
-		{[]string{"210.51.40.2", "219.158.9.9"}, "9929"},
-		{[]string{"218.105.7.7"}, "9929"},
-		{[]string{"219.158.9.9", "218.105.7.7"}, "9929"},
+		{[]mtrHop{{IP: "210.22.97.1"}}, "169"},
+		{[]mtrHop{{IP: "219.158.9.9"}, {IP: "210.22.97.1"}}, "4837"},
+		{[]mtrHop{{IP: "210.51.40.2"}, {IP: "219.158.9.9"}}, "9929"},
+		{[]mtrHop{{IP: "218.105.7.7"}}, "9929"},
+		{[]mtrHop{{IP: "219.158.9.9"}, {IP: "218.105.7.7"}}, "9929"},
+		{[]mtrHop{{IP: "45.134.52.1", ASN: "AS9929"}}, "9929"},
+		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS4837"}, {IP: "45.134.52.1", ASN: "AS9929"}}, "9929"},
+		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS4837"}}, "4837"},
+		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS2914"}}, "169"},
 	}
 	for _, c := range unicom {
 		if got := detectUnicomLine(c.hops); got != c.want {
@@ -291,16 +303,23 @@ func TestDetectCarrierLines(t *testing.T) {
 	}
 
 	mobile := []struct {
-		hops []string
+		hops []mtrHop
 		want string
 	}{
-		{[]string{"117.131.0.1"}, "CMI"},
-		{[]string{"221.183.4.4", "211.136.112.50"}, "CMI Basic"},
-		{[]string{"211.137.130.1"}, "CMI Basic"},
-		{[]string{"221.183.4.4"}, "CMI Basic"},
-		{[]string{"223.118.3.3", "221.183.4.4"}, "CMIN2"},
-		{[]string{"223.119.3.3"}, "CMIN2"},
-		{[]string{"223.120.3.3"}, "CMIN2"},
+		{[]mtrHop{{IP: "117.131.0.1"}}, "CMI"},
+		{[]mtrHop{{IP: "221.183.4.4"}, {IP: "211.136.112.50"}}, "CMI Basic"},
+		{[]mtrHop{{IP: "211.137.130.1"}}, "CMI Basic"},
+		{[]mtrHop{{IP: "221.183.4.4"}}, "CMI Basic"},
+		{[]mtrHop{{IP: "223.118.3.3"}, {IP: "221.183.4.4"}}, "CMIN2"},
+		{[]mtrHop{{IP: "223.119.3.3"}}, "CMIN2"},
+		{[]mtrHop{{IP: "223.120.3.3"}}, "CMIN2"},
+		{[]mtrHop{{IP: "223.120.6.22", ASN: "AS58453"}}, "CMI"},
+		{[]mtrHop{{IP: "223.118.3.3", ASN: "AS58453"}, {IP: "211.136.112.50"}}, "CMI"},
+		{[]mtrHop{{IP: "223.120.6.22", ASN: "AS58807"}}, "CMIN2"},
+		{[]mtrHop{{IP: "221.183.4.4", ASN: "AS9808"}, {IP: "223.118.3.3", ASN: "AS58807"}}, "CMIN2"},
+		{[]mtrHop{{IP: "211.136.112.50", ASN: "AS24400"}}, "CMI"},
+		{[]mtrHop{{IP: "45.134.52.1", ASN: "AS2914"}, {IP: "211.136.112.50", ASN: "AS24400"}}, "CMI"},
+		{[]mtrHop{{IP: "211.136.112.50"}, {IP: "223.118.3.3"}}, "CMIN2"},
 	}
 	for _, c := range mobile {
 		if got := detectMobileLine(c.hops); got != c.want {

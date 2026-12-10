@@ -530,7 +530,7 @@ onUnmounted(() => {
             <h3 class="card-title">
               三网回程路由
             </h3>
-            <span class="detect-sub">基于 mtr，自动识别 CN2 GIA / 9929 / 4837 / CMIN2</span>
+            <span class="detect-sub">基于 mtr 按 AS 号识别 CN2 GIA / 9929 / 4837 / CMIN2 / CMI</span>
           </div>
           <div class="detect-acts">
             <span

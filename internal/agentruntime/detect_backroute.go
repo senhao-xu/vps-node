@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -32,6 +33,12 @@ const (
 	backRouteMobileCMIN2    = "CMIN2"
 	backRouteMobileCMIBasic = "CMI Basic"
 	backRouteMobileCMI      = "CMI"
+
+	backRouteASNTelecomCN2  = "AS4809"
+	backRouteASNUnicom9929  = "AS9929"
+	backRouteASNUnicom4837  = "AS4837"
+	backRouteASNMobileCMIN2 = "AS58807"
+	backRouteASNMobileCMI   = "AS58453"
 )
 
 var backRouteCities = []string{backRouteCityShanghai, backRouteCityBeijing, backRouteCityGuangzhou}
@@ -64,9 +71,15 @@ type mtrReport struct {
 	Report struct {
 		Hubs []struct {
 			Host string  `json:"host"`
+			ASN  string  `json:"ASN"`
 			Loss float64 `json:"Loss%"`
 		} `json:"hubs"`
 	} `json:"report"`
+}
+
+type mtrHop struct {
+	IP  string
+	ASN string
 }
 
 type BackRouteDetector struct {
@@ -135,7 +148,7 @@ func (d *BackRouteDetector) detectCity(ctx context.Context, city string) agentcl
 }
 
 // probe tries the fallback IPs in order; the first successful mtr report wins.
-func (d *BackRouteDetector) probe(ctx context.Context, ips []string) ([]string, bool) {
+func (d *BackRouteDetector) probe(ctx context.Context, ips []string) ([]mtrHop, bool) {
 	for _, ip := range ips {
 		hops, err := d.runMTR(ctx, ip)
 		if err == nil {
@@ -145,8 +158,8 @@ func (d *BackRouteDetector) probe(ctx context.Context, ips []string) ([]string, 
 	return nil, false
 }
 
-func (d *BackRouteDetector) runMTR(ctx context.Context, ip string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, d.mtrPath, "--tcp", "--port", "80", "--report", "--report-cycles", "5", "--json", ip)
+func (d *BackRouteDetector) runMTR(ctx context.Context, ip string) ([]mtrHop, error) {
+	cmd := exec.CommandContext(ctx, d.mtrPath, "-n", "-z", "--tcp", "--port", "80", "--report", "--report-cycles", "5", "--json", ip)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("mtr %s: %w", ip, err)
@@ -154,20 +167,20 @@ func (d *BackRouteDetector) runMTR(ctx context.Context, ip string) ([]string, er
 	return parseMTRHops(out)
 }
 
-func parseMTRHops(raw []byte) ([]string, error) {
+func parseMTRHops(raw []byte) ([]mtrHop, error) {
 	var report mtrReport
 	if err := json.Unmarshal(raw, &report); err != nil {
 		return nil, fmt.Errorf("parse mtr json: %w", err)
 	}
 	usable := 0
-	hops := make([]string, 0, len(report.Report.Hubs))
+	hops := make([]mtrHop, 0, len(report.Report.Hubs))
 	for _, hub := range report.Report.Hubs {
 		if hub.Host == "???" || hub.Loss >= 100 {
 			continue
 		}
 		usable++
 		if isPublicIP(hub.Host) {
-			hops = append(hops, hub.Host)
+			hops = append(hops, mtrHop{IP: hub.Host, ASN: normalizeASN(hub.ASN)})
 		}
 	}
 	if usable == 0 {
@@ -179,6 +192,17 @@ func parseMTRHops(raw []byte) ([]string, error) {
 func isPublicIP(host string) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && !ip.IsPrivate() && !ip.IsLoopback()
+}
+
+// normalizeASN maps mtr's unresolved lookup marker (AS???) to an empty ASN
+// so classification falls back to the prefix tables for that hop.
+func normalizeASN(asn string) string {
+	if len(asn) > 2 && asn[:2] == "AS" {
+		if _, err := strconv.Atoi(asn[2:]); err == nil {
+			return asn
+		}
+	}
+	return ""
 }
 
 // ipHasPrefix matches an IPv4 address against a dotted prefix pattern where
@@ -201,10 +225,37 @@ func ipHasPrefix(ip, pattern string) bool {
 	return true
 }
 
-func detectTelecomLine(hops []string) string {
+var (
+	backRouteCMIN2FallbackPrefixes = []string{"223.118.*.*", "223.119.*.*", "223.120.*.*"}
+	backRouteMobileBasicPrefixes   = []string{"221.183.*.*", "211.136.*.*", "211.137.*.*"}
+	backRouteUnicom9929Prefixes    = []string{"210.51.*.*", "218.105.*.*"}
+	backRouteUnicom4837Prefixes    = []string{"219.158.*.*"}
+)
+
+func ipHasAnyPrefix(ip string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if ipHasPrefix(ip, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// hopMatchesASN reports whether the hop originates from the carrier ASN.
+// The prefix table is only consulted when `mtr -z` could not resolve the
+// hop's ASN: CMI (AS58453) and CMIN2 (AS58807) share the 223.118-223.120
+// address space, so a bare prefix cannot tell them apart.
+func hopMatchesASN(hop mtrHop, asn string, fallbackPrefixes []string) bool {
+	if hop.ASN == asn {
+		return true
+	}
+	return hop.ASN == "" && ipHasAnyPrefix(hop.IP, fallbackPrefixes)
+}
+
+func detectTelecomLine(hops []mtrHop) string {
 	cn2 := 0
 	for _, hop := range hops {
-		if ipHasPrefix(hop, "59.43.*.*") {
+		if hopMatchesASN(hop, backRouteASNTelecomCN2, []string{"59.43.*.*"}) {
 			cn2++
 		}
 	}
@@ -218,28 +269,31 @@ func detectTelecomLine(hops []string) string {
 	}
 }
 
-func detectUnicomLine(hops []string) string {
+func detectUnicomLine(hops []mtrHop) string {
 	for _, hop := range hops {
-		if ipHasPrefix(hop, "210.51.*.*") || ipHasPrefix(hop, "218.105.*.*") {
+		if hopMatchesASN(hop, backRouteASNUnicom9929, backRouteUnicom9929Prefixes) {
 			return backRouteUnicom9929
 		}
 	}
 	for _, hop := range hops {
-		if ipHasPrefix(hop, "219.158.*.*") {
+		if hopMatchesASN(hop, backRouteASNUnicom4837, backRouteUnicom4837Prefixes) {
 			return backRouteUnicom4837
 		}
 	}
 	return backRouteUnicom169
 }
 
-func detectMobileLine(hops []string) string {
+func detectMobileLine(hops []mtrHop) string {
 	for _, hop := range hops {
-		if ipHasPrefix(hop, "223.118.*.*") || ipHasPrefix(hop, "223.119.*.*") || ipHasPrefix(hop, "223.120.*.*") {
+		if hopMatchesASN(hop, backRouteASNMobileCMIN2, backRouteCMIN2FallbackPrefixes) {
 			return backRouteMobileCMIN2
 		}
 	}
 	for _, hop := range hops {
-		if ipHasPrefix(hop, "221.183.*.*") || ipHasPrefix(hop, "211.136.*.*") || ipHasPrefix(hop, "211.137.*.*") {
+		switch {
+		case hop.ASN == backRouteASNMobileCMI:
+			return backRouteMobileCMI
+		case hop.ASN == "" && ipHasAnyPrefix(hop.IP, backRouteMobileBasicPrefixes):
 			return backRouteMobileCMIBasic
 		}
 	}
