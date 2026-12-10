@@ -607,3 +607,89 @@ test('TopHostsRank handles zero-byte historical hosts without NaN', t => {
   assert.equal(ui.barPercent(zeroHost), 100)
   assert.equal(ui.hostShare(zeroHost), '100%')
 })
+
+function nodeFormDialog(t, node, server, mocks = {}) {
+  return component(
+    t,
+    'NodeFormDialog',
+    { open: false, node },
+    {
+      createNode: async () => ({}),
+      updateNode: async () => ({}),
+      generateRealityKeypair: async () => ({}),
+      getNode: async () => ({ settings: { cipher: 'aes-128-gcm' }, server }),
+      fetchAllPages: async () => ({ items: [server] }),
+      listServers: async () => ({ items: [server] }),
+      listNodes: async () => ({ items: [] }),
+      listCustomNodes: async () => ({ items: [] }),
+      getCustomNodeEntries: async () => ({ entries: [] }),
+      SHADOWSOCKS_METHODS: ['aes-128-gcm'],
+      SNELL_MODES: ['default'],
+      protocolLabel: label => label,
+      ...mocks,
+    },
+    ['address', 'ipv6Enabled', 'ipv6Address', 'serverChoice', 'isEdit'],
+  )
+}
+
+const v6Server = { id: 1, name: 'HK-1', ip: '', observed_ip: '203.0.113.8', ipv6: '', observed_ipv6: '2001:db8::1' }
+
+function nodeWithoutV6Entry(overrides = {}) {
+  return {
+    id: 17,
+    server_id: 1,
+    name: 'HK-SS',
+    address: 'hk01.example.com',
+    protocol: 'shadowsocks',
+    tags: [],
+    ipv6_enabled: false,
+    ipv6_address: '',
+    server: v6Server,
+    ...overrides,
+  }
+}
+
+test('enabling the IPv6 entry prefills the server v6 when editing, as it does when creating', async t => {
+  const create = nodeFormDialog(t, null, v6Server)
+  create.props.open = true
+  await tick()
+  create.serverChoice.value = 1
+  await tick()
+  create.ipv6Enabled.value = true
+  await tick()
+  assert.equal(create.ipv6Address.value, '2001:db8::1')
+
+  const edit = nodeFormDialog(t, nodeWithoutV6Entry(), v6Server)
+  edit.props.open = true
+  await tick()
+  assert.equal(edit.isEdit.value, true)
+  assert.equal(edit.ipv6Address.value, '')
+  edit.ipv6Enabled.value = true
+  await tick()
+  assert.equal(edit.ipv6Address.value, '2001:db8::1')
+
+  // A server without any v6 on record leaves the field for the admin to fill.
+  const noV6 = { ...v6Server, observed_ipv6: '' }
+  const manual = nodeFormDialog(t, nodeWithoutV6Entry({ server: noV6 }), noV6)
+  manual.props.open = true
+  await tick()
+  manual.ipv6Enabled.value = true
+  await tick()
+  assert.equal(manual.ipv6Address.value, '')
+})
+
+test('a stored node IPv6 address is never replaced and the prefill follows the fresher detail', async t => {
+  const stored = nodeFormDialog(t, nodeWithoutV6Entry({ ipv6_enabled: true, ipv6_address: '2606:db8::dead' }), v6Server)
+  stored.props.open = true
+  await tick()
+  assert.equal(stored.ipv6Address.value, '2606:db8::dead')
+
+  // Stale list row without v6: the detail response supplies it.
+  const noV6 = { ...v6Server, observed_ipv6: '' }
+  const stale = nodeFormDialog(t, nodeWithoutV6Entry({ server: noV6 }), v6Server)
+  stale.props.open = true
+  await tick()
+  stale.ipv6Enabled.value = true
+  await tick()
+  assert.equal(stale.ipv6Address.value, '2001:db8::1')
+})

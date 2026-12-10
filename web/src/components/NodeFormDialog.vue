@@ -18,6 +18,7 @@ import type {
   Protocol,
   RealitySettingsInput,
   Server,
+  ServerRef,
   SnellMode,
   TLSSettingsInput,
 } from '@/api/types'
@@ -101,13 +102,27 @@ const selectedServer = computed<Server | null>(() => {
   return servers.value.find((server) => server.id === id) ?? null
 })
 const serverV4 = computed(() => (selectedServer.value ? selectedServer.value.ip || selectedServer.value.observed_ip : ''))
-const serverV6 = computed(() => (selectedServer.value ? selectedServer.value.ipv6 || selectedServer.value.observed_ipv6 : ''))
+
+/**
+ * The server owning the node being edited: seeded from the list row, then
+ * refreshed by the detail response.
+ */
+const nodeServer = ref<ServerRef | null>(null)
+
+// IPv6 prefill source: the picked (or preset) server while creating, the
+// node's own server while editing.
+const serverV6 = computed(() => {
+  const source = isEdit.value ? nodeServer.value : selectedServer.value
+  return source ? source.ipv6 || source.observed_ipv6 : ''
+})
 
 watch(serverV4, (v4) => {
   if (!isEdit.value && address.value.trim() === '') address.value = v4
 })
+// Enabling the IPv6 entry offers the server's v6 in both modes; a stored or
+// typed address is never replaced because the field must still be empty.
 watch([ipv6Enabled, serverV6], ([enabled, v6]) => {
-  if (!isEdit.value && enabled && v6 && ipv6Address.value.trim() === '') ipv6Address.value = v6
+  if (enabled && v6 && ipv6Address.value.trim() === '') ipv6Address.value = v6
 })
 
 const chainNodeId = ref<number | null>(null)
@@ -139,6 +154,7 @@ watch(
     if (!open) return
     error.value = ''
     isEdit.value = props.node !== null
+    nodeServer.value = props.node?.server ?? null
     name.value = props.node?.name ?? ''
     address.value = props.node?.address ?? ''
     ipv6Enabled.value = props.node?.ipv6_enabled ?? false
@@ -370,6 +386,7 @@ async function loadNodeDetail(nodeId: number) {
   try {
     const detail = await getNode(nodeId)
     if (!props.open || props.node?.id !== nodeId) return
+    nodeServer.value = detail.server
     originalSettings.value = detail.settings ?? null
     if (detail.settings && protocol.value === detail.protocol) {
       applyNodeSettings(detail.settings)
