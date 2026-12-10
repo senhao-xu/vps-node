@@ -68,7 +68,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	adminauth.SetSessionCookie(w, token, h.sessions.Secure)
+	adminauth.SetSessionCookie(w, token, h.sessions.Secure, h.sessions.TTL)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"admin": map[string]any{"id": admin.ID, "username": admin.Username},
 	})

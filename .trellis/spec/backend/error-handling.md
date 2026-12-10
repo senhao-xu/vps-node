@@ -25,7 +25,7 @@ Codes: `invalid_request | unauthorized | forbidden | not_found | conflict | payl
 | Field validation failure (ranges, enums, negative counters) | 422 validation |
 | Resource missing / not owned by caller | 404 not_found |
 | Unique conflict (port, name, token) | 409 conflict |
-| No/invalid admin session | 401 unauthorized (cookie: HttpOnly, SameSite=Lax, Secure when TLS) |
+| No/invalid admin session | 401 unauthorized (cookie: HttpOnly, SameSite=Lax, Secure when TLS, Max-Age = session TTL — re-issued by `requireAdmin` on every authenticated response so the browser cookie survives restarts and slides with the DB expiry) |
 | No/invalid/rotated agent bearer | 401 unauthorized |
 | Agent acting outside its bound server | 401/404 (server_id always derived from credential, body `server_id` NEVER trusted) |
 | Login rate-limit lockout | 429 rate_limited |
@@ -104,7 +104,7 @@ id, _ := repo.CreateServerWithAgentKey(ctx, name, active, hash, enc) // one tx
 
 ## Tests Required
 
-- Auth: login success/failure/lockout, cookie flags, logout invalidation, reset agent key 401, cross-boundary 401.
+- Auth: login success/failure/lockout, cookie flags + Max-Age (set at login and re-issued on authenticated responses), logout invalidation, reset agent key 401, cross-boundary 401.
 - Agent key lifecycle: server creation auto-issues a usable key (201 `agent_key` authenticates `/api/agent/heartbeat`; `GET` returns the same value; server revision not bumped) → generate → GET reveals plaintext → reset invalidates the old key (401) → GET with no `key_enc` (migrated agent) returns `409 conflict`. Repo-direct `CreateServer` (test helper `seedServer`) intentionally issues no key, preserving the pre-generation 409 path.
 - Envelope: every 4xx path asserts code + shape; agent payload tests assert unknown JSON fields stay ignored (`decodeJSON`, per the binding `api-contract.md`) and can never influence ownership or telemetry totals.
 

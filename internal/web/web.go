@@ -275,6 +275,7 @@ func (h *Handler) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, err)
 			return
 		}
+		adminauth.SetSessionCookie(w, cookie.Value, h.sessions.Secure, h.sessions.TTL)
 		ctx := context.WithValue(r.Context(), ctxKeyAdminID, adminID)
 		next(w, r.WithContext(ctx))
 	}

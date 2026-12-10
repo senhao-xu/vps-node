@@ -7,6 +7,17 @@ import (
 	"vps-node/internal/adminauth"
 )
 
+func sessionCookie(t *testing.T, resp *http.Response) *http.Cookie {
+	t.Helper()
+	for _, c := range resp.Cookies() {
+		if c.Name == adminauth.CookieName {
+			return c
+		}
+	}
+	t.Fatalf("response missing %s cookie", adminauth.CookieName)
+	return nil
+}
+
 func TestLoginSuccessAndCookieFlags(t *testing.T) {
 	e := newTestEnv(t)
 
@@ -42,10 +53,17 @@ func TestLoginSuccessAndCookieFlags(t *testing.T) {
 	if cookie.Secure {
 		t.Fatal("session cookie must not be Secure when TLS is not configured")
 	}
+	if cookie.MaxAge != 3600 {
+		t.Fatalf("session cookie must persist for the 1h session TTL, got Max-Age %d", cookie.MaxAge)
+	}
 
 	resp, body = e.do(t, "GET", "/api/admin/me", nil, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("me status %d body %s", resp.StatusCode, body)
+	}
+	renewed := sessionCookie(t, resp)
+	if renewed.Value != cookie.Value || renewed.MaxAge != cookie.MaxAge {
+		t.Fatalf("authenticated responses must re-issue the sliding session cookie, got %v", renewed)
 	}
 	me := jsonMap(t, body)
 	if got := me["admin"].(map[string]any)["username"]; got != testAdminUser {

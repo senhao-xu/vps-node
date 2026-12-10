@@ -161,7 +161,7 @@ func SameOriginRequest(r *http.Request) bool {
 	return true
 }
 
-func SetSessionCookie(w http.ResponseWriter, token string, secure bool) {
+func SetSessionCookie(w http.ResponseWriter, token string, secure bool, ttl time.Duration) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     CookieName,
 		Value:    token,
@@ -169,6 +169,7 @@ func SetSessionCookie(w http.ResponseWriter, token string, secure bool) {
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   secure,
+		MaxAge:   int(ttl / time.Second),
 	})
 }
 

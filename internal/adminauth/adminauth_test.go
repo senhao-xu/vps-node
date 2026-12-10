@@ -91,6 +91,25 @@ func TestNewURLToken(t *testing.T) {
 	}
 }
 
+func TestSessionCookieLifetime(t *testing.T) {
+	w := httptest.NewRecorder()
+	SetSessionCookie(w, "token", false, 24*time.Hour)
+
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != CookieName {
+		t.Fatalf("expected one %s cookie, got %v", CookieName, cookies)
+	}
+	if cookies[0].MaxAge != 24*60*60 {
+		t.Fatalf("session cookie must persist for the session TTL, got Max-Age %d", cookies[0].MaxAge)
+	}
+
+	w = httptest.NewRecorder()
+	ClearSessionCookie(w, false)
+	if cookies = w.Result().Cookies(); len(cookies) != 1 || cookies[0].MaxAge >= 0 {
+		t.Fatalf("cleared session cookie must be expired, got %v", cookies)
+	}
+}
+
 func TestSessionsLifecycle(t *testing.T) {
 	d := newTestDB(t)
 	ctx := context.Background()

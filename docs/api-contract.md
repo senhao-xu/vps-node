@@ -20,7 +20,7 @@ Single source of truth for Panel Admin API, Panel Agent API, and the Vue fronten
 
 - Admin and Agent APIs share no middleware and no token space.
 - Unauthenticated requests return `401` with error code `unauthorized`.
-- Admin sessions expire and are refreshed by activity; logout invalidates the session.
+- Admin sessions expire and are refreshed by activity; logout invalidates the session. The `panel_session` cookie is persistent (`Max-Age` = session TTL) and is re-issued on every authenticated response, so it survives browser restarts and slides with the server-side expiry.
 
 ## Error Envelope
 
