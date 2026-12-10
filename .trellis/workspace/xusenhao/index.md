@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 16
+- **Total Sessions**: 17
 - **Last Active**: 2026-12-10
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~485 | Active |
+| `journal-1.md` | ~516 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 17 | 2026-12-10 | 流量趋势默认跨度缩短至 6h（分钟粒度） | `d7559fc` | `main` |
 | 16 | 2026-12-10 | 管理员会话 cookie 持久化修复 | `5b9ac53` | `main` |
 | 15 | 2026-12-09 | 权限组线路白名单 + 用户详情站点流量排行 | `3e45c05`, `92c9e76` | `main` |
 | 14 | 2026-12-09 | 部署脚本与仓库卫生审查修复 | (uncommitted) | `main` |

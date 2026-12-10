@@ -483,3 +483,34 @@ panel_session 此前无 Max-Age，属浏览器会话 cookie，关浏览器即丢
 ### Next Steps
 
 - 考虑前端 hydrate 区分 401 与网络/5xx，避免面板重启瞬间跳登录页
+
+
+## Session 17: 流量趋势默认跨度缩短至 6h（分钟粒度）
+
+**Date**: 2026-12-10
+**Task**: 流量趋势默认跨度缩短至 6h（分钟粒度）
+**Branch**: `main`
+
+### Summary
+
+仪表盘流量趋势原默认 24h 小时粒度，跨度偏大。经确认采用加分钟粒度方案：档位改 6h/24h/7d/30d、默认 6h；6h 用分钟桶（360 点，零填充上限 2928 内），24h 保持小时、7d/30d 保持天。
+
+### Main Changes
+
+- 后端 trafficBucketSeconds 增加 minute=60s 与校验文案；SumTrafficBuckets/fillTrafficBuckets 本就按秒数泛化（epoch 对齐），无需改存储层；新增 TestDashboardTrafficMinuteAggregation（聚合 + 零填充 5 桶）
+- 前端 TrafficBucket 类型加 minute；TrafficTrendCard 档位/默认/bucketByRange 调整（6h→minute）；TrafficChart 分钟桶 x 轴标签渲染 HH:mm（tooltip 走 formatDateTimeShort 兜底）；用户详情 UserTrafficStats 未动
+- 合同 docs/api-contract.md 两处 bucket 枚举同步为 minute|hour|day
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d7559fc` | (see git log) |
+
+### Testing
+
+- [OK] go test -count=1 ./... 全绿；web typecheck/lint/build 通过
+
+### Status
+
+[OK] **Completed**
