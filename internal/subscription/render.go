@@ -377,25 +377,13 @@ func renderCustomProxies(source CustomSource, usedNames map[string]bool, onSkip 
 func RenderProxiesFragment(proxies []map[string]any) ([]byte, error) {
 	seq := &yaml.Node{Kind: yaml.SequenceNode}
 	for _, proxy := range proxies {
-		item, err := orderedYAMLMapping(proxy, []string{
+		item, err := orderedProxyMapping(proxy, []string{
 			"name", "type", "server", "port", "uuid", "alterId", "cipher", "udp",
 			"flow", "encryption", "tls", "skip-cert-verify", "servername",
 			"reality-opts", "client-fingerprint", "network",
 		})
 		if err != nil {
 			return nil, err
-		}
-		if reality, ok := proxy["reality-opts"].(map[string]any); ok {
-			ordered, err := orderedYAMLMapping(reality, []string{"public-key", "short-id"})
-			if err != nil {
-				return nil, err
-			}
-			for i := 0; i < len(item.Content); i += 2 {
-				if item.Content[i].Value == "reality-opts" {
-					item.Content[i+1] = ordered
-					break
-				}
-			}
 		}
 		seq.Content = append(seq.Content, item)
 	}
@@ -404,6 +392,26 @@ func RenderProxiesFragment(proxies []map[string]any) ([]byte, error) {
 		seq,
 	}}
 	return yaml.Marshal(root)
+}
+
+func orderedProxyMapping(proxy map[string]any, preferred []string) (*yaml.Node, error) {
+	item, err := orderedYAMLMapping(proxy, preferred)
+	if err != nil {
+		return nil, err
+	}
+	if reality, ok := proxy["reality-opts"].(map[string]any); ok {
+		ordered, err := orderedYAMLMapping(reality, []string{"public-key", "short-id"})
+		if err != nil {
+			return nil, err
+		}
+		for i := 0; i < len(item.Content); i += 2 {
+			if item.Content[i].Value == "reality-opts" {
+				item.Content[i+1] = ordered
+				break
+			}
+		}
+	}
+	return item, nil
 }
 
 func orderedYAMLMapping(values map[string]any, preferred []string) (*yaml.Node, error) {
@@ -657,8 +665,7 @@ func assembleClash(template string, proxies []map[string]any, names map[string][
 		}
 	}
 	config["proxy-groups"] = groups
-	config["proxies"] = proxies
-	return yaml.Marshal(config)
+	return marshalClash(config, proxies)
 }
 
 func renderProxy(appKey []byte, user User, n Node) (map[string]any, error) {

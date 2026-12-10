@@ -273,6 +273,54 @@ fragment, _ := subscription.RenderProxiesFragment(proxies)
 
 ---
 
+## Scenario: Clash subscription YAML layout (one-line flow `proxies`)
+
+### 1. Scope / Trigger
+- Trigger: any change to `subscription.marshalClash` / `subscription.assembleClash` / `subscription.subscriptionProxyFields`, the public subscription render path, or anything that re-marshals the assembled Clash Meta document.
+
+### 2. Signatures
+- `subscription.marshalClash(config map[string]any, proxies []map[string]any) ([]byte, error)` (`internal/subscription/clashdoc.go`) — the only marshaller of the assembled document; `assembleClash` calls it instead of `yaml.Marshal`.
+- `subscription.proxiesFlowSequence(proxies) (*yaml.Node, error)` — block sequence whose items are `FlowStyle` mappings from `orderedProxyMapping(proxy, subscriptionProxyFields)`.
+- `subscription.orderedProxyMapping(proxy map[string]any, preferred []string) (*yaml.Node, error)` (`internal/subscription/render.go`) — shared by `RenderProxiesFragment` (pinned field list) and the subscription.
+
+### 3. Contracts
+- Document: 2-space indentation (`Encoder.SetIndent(2)`); key order still comes from `yaml.v3`; the parsed document must equal a plain `yaml.Marshal` of the same data (`TestMarshalClashMatchesBlockMarshal`).
+- `proxies`: one proxy per line, `  - { name: …, type: … }`. Brace padding is a text pass (`spaceFlowItems`) over exactly the `len(proxies)` lines after the top-level `proxies:` line; an empty list renders `proxies: []`.
+- Field order (`subscriptionProxyFields`): `name, type, server, port, uuid, cipher, alterId, password, psk, username, udp, network, flow, encryption, tls, sni, servername, skip-cert-verify, client-fingerprint, reality-opts, obfs, obfs-password, ports`; unknown keys follow alphabetically; `reality-opts` orders `public-key`, `short-id` first.
+- Emoji (every rune ≥ U+10000) is emitted literally, including `proxy-groups` name lists. `yaml.v3`'s emitter treats astral runes as non-printable (`is_printable` accepts ≤ 3-byte UTF-8) and escapes them as `\U0001F1ED`, so `marshalClash` masks them with unused private-use placeholders, resets the baked double-quoted `Style` (`Node.Encode` round-trips the escaped text), emits, and substitutes back. Never rewrite `\U000XXXXX` escapes in the marshaled text: values may legitimately contain that literal text.
+- Untagged key nodes are re-encoded (`quoteTypeLikeKeys`) so type-like keys (`"123"`, `"true"`) stay strings in flow style, matching what `yaml.Marshal` quoted in block style.
+- `RenderProxiesFragment` (admin share) keeps its own field order and bare `{name: …}` lines — pinned by `docs/api-contract.md` and `custom_test.go`; do not unify it as a side effect.
+
+### 4. Validation & Error Matrix
+| Condition | Result |
+|---|---|
+| `proxies` key missing after encoding | `marshalClash` errors (internal invariant, not expected) |
+| unencodable value in config/proxies | error from `yaml.v3` (same as before the change) |
+| string with invalid UTF-8 | not masked; encoded as `!!binary` by `yaml.v3` (unchanged) |
+
+### 5. Good/Base/Bad Cases
+- Good: a hysteria2 node with an emoji-flag name renders `  - { name: 🇭🇰 香港01, type: hysteria2, server: …, port: 443, password: …, sni: …, skip-cert-verify: true, ports: … }`.
+- Base: no renderable nodes → `proxies: []`; a value containing the literal text `\U0001F1ED` keeps it verbatim in plain style (`\\U0001F1ED` when quoted).
+- Bad: regex-replacing `\U000XXXXX` in the output (corrupts literal text, cannot see scalar boundaries); adding `FlowStyle` to the sequence node (the whole list collapses onto the `proxies:` line).
+
+### 6. Tests Required
+- `internal/subscription/clashdoc_test.go`: one-line-per-proxy layout with exact ordered lines (`TestRenderClashProxiesAreSingleFlowLines`), literal emoji + literal `\U0001F1ED` text (`TestRenderClashEmitsAstralRunesLiterally`), parse-equality against block-style marshal including type-like keys, private-use collisions and multiline strings (`TestMarshalClashMatchesBlockMarshal`), empty/sparse lists (`TestMarshalClashEmptyAndSparseProxies`).
+- `internal/subscription/custom_test.go` fragment assertions must pass untouched (byte-identical share fragment).
+
+### 7. Wrong vs Correct
+#### Wrong
+```go
+config["proxies"] = proxies
+return yaml.Marshal(config) // block style, alphabetized keys, emoji escaped as "\U0001F1ED"
+```
+#### Correct
+```go
+config["proxy-groups"] = groups
+return marshalClash(config, proxies) // one flow line per proxy, literal emoji, 2-space indent
+```
+
+---
+
 ## Scenario: Custom node upstream traffic (`Subscription-Userinfo`) & per-entry overrides
 
 ### 1. Scope / Trigger
