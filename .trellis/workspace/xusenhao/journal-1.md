@@ -549,3 +549,34 @@ panel_session 此前无 Max-Age，属浏览器会话 cookie，关浏览器即丢
 ### Next Steps
 
 - UI 用户编辑对话框如需改重置模式走 updateUser；订阅导出口径无需变更
+
+
+## Session 19: 自动流量重置代码审查与修复
+
+**Date**: 2026-12-10
+**Task**: 自动流量重置代码审查与修复
+**Branch**: `main`
+
+### Summary
+
+对 3be4a27 做了自审 + 独立代理双审查，合并结论后修复 10 项：编辑入口缺失、anniversary 锚点漂移、未变化字段重算吞掉到期重置、单用户失败中断整批、每 tick 仅 500 无 drain、注释与实现相反、详情卡展示互斥、null 语义不一致、多项测试缺口、文案单一来源。设计疑问（bump 条件等）留待确认，见 PRD Review outcome。
+
+### Main Changes
+
+- 锚点统一 COALESCE(started_at, created_at)（无 started_at 时原实现随扫描日漂移，2 月钳制还会把锚点永久拉到 28）；UpdateUserAndBump 仅在 mode 或 started_at 真正变化时重算 next_reset_at；ResetDueUsers 逐用户隔离错误并返回首个错误，UPDATE 守卫加 traffic_reset_mode；TrafficResetter 单 tick drain + 固定时钟注入；详情页额度编辑器增加重置周期下拉（仅变化时发送）
+- 更正此前结论：agent 只消费用户 ID/设备数/节点引用（toUserRefs），不读 u/d，且每次 revision 变化都会 kernel.Start 重载 sing-box——无条件 bump 等于每个重置事件让相关服务器各重载一次，是否改为仅耗尽恢复时 bump 待定
+- 规范沉淀：database-guidelines.md 新增 Gotcha（scanUser 三个调用点需同步、identity 迁移测试列清单只含 migration<16）
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a328d0d` | (see git log) |
+
+### Testing
+
+- [OK] go build/vet/gofmt、go test ./...、-race（repo/janitor）、integration+with_quic+with_utls 标签套件、embed_ui 构建全部通过；web typecheck/lint/build 通过；新回归测试在修复前的代码上验证为失败（锚点漂移、失败中断、未变化重算）
+
+### Status
+
+[OK] **Completed**
