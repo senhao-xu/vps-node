@@ -429,6 +429,22 @@ func observedIPv6(reported string) string {
 	return candidate
 }
 
+// observedIPv6Update maps a heartbeat onto the value stored as observed_ipv6.
+// nil leaves the stored value alone: a failed probe (an IPv6 route exists but
+// the endpoint could not confirm an address) says nothing about the address,
+// so it must neither adopt nor clear anything. Only an explicit "no IPv6"
+// report — empty and not probe-failed — clears it.
+func observedIPv6Update(reported string, probeFailed bool) *string {
+	if value := observedIPv6(reported); value != "" {
+		return &value
+	}
+	if probeFailed {
+		return nil
+	}
+	empty := ""
+	return &empty
+}
+
 func dedupeIDs(ids []int64) []int64 {
 	seen := make(map[int64]bool, len(ids))
 	out := make([]int64, 0, len(ids))

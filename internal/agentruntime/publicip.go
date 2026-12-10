@@ -20,6 +20,10 @@ const (
 	publicIPResponseLimit = 64
 )
 
+// ipv6RouteProbeAddr is a global unicast address used only for a local route
+// lookup; nothing is ever sent to it.
+const ipv6RouteProbeAddr = "[2606:4700:4700::1111]:53"
+
 var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 type ipFamilyCache struct {
@@ -28,12 +32,25 @@ type ipFamilyCache struct {
 	failedAt  time.Time
 }
 
+// PublicIPResult is the outcome of one address family's public IP lookup.
+type PublicIPResult struct {
+	// Address is the last confirmed public address; empty when none is known.
+	Address string
+	// ProbeFailed is set when the host can route packets of this family but the
+	// probe endpoint could not confirm an address: the report is inconclusive,
+	// not "the host has no address of this family".
+	ProbeFailed bool
+}
+
 type PublicIPProvider struct {
 	staticIP   string
 	staticIPv6 string
 	url        string
 	url6       string
 	client     *http.Client
+	// hasIPv6Route reports whether the host can route to a global IPv6 address.
+	// Replaceable so the IPv6 lookup is testable on IPv4-only machines.
+	hasIPv6Route func() bool
 
 	mu sync.Mutex
 	v4 ipFamilyCache
@@ -48,36 +65,60 @@ func NewPublicIPProvider(staticIP, staticIPv6, url, url6 string) *PublicIPProvid
 		url6 = defaultPublicIPv6URL
 	}
 	return &PublicIPProvider{
-		staticIP:   strings.TrimSpace(staticIP),
-		staticIPv6: strings.TrimSpace(staticIPv6),
-		url:        url,
-		url6:       url6,
-		client:     &http.Client{Timeout: publicIPFetchTimeout},
+		staticIP:     strings.TrimSpace(staticIP),
+		staticIPv6:   strings.TrimSpace(staticIPv6),
+		url:          url,
+		url6:         url6,
+		client:       &http.Client{Timeout: publicIPFetchTimeout},
+		hasIPv6Route: hasIPv6Route,
 	}
 }
 
 func (p *PublicIPProvider) Get(ctx context.Context) string {
-	return p.get(ctx, p.staticIP, p.url, &p.v4, false)
+	return p.lookup(ctx, p.staticIP, p.url, &p.v4, false).Address
 }
 
-func (p *PublicIPProvider) Get6(ctx context.Context) string {
-	return p.get(ctx, p.staticIPv6, p.url6, &p.v6, true)
+// Get6 reports the public IPv6. An empty Address means the host has no IPv6
+// route, unless ProbeFailed is set: then the lookup was inconclusive and the
+// address is merely unknown.
+func (p *PublicIPProvider) Get6(ctx context.Context) PublicIPResult {
+	return p.lookup(ctx, p.staticIPv6, p.url6, &p.v6, true)
 }
 
-func (p *PublicIPProvider) get(ctx context.Context, static, url string, cache *ipFamilyCache, wantV6 bool) string {
+// hasIPv6Route reports whether this host has a route to a global IPv6 address.
+// Connecting a UDP socket only makes the kernel resolve the route: no neighbor
+// discovery runs and no packet is sent, so it returns immediately either way.
+func hasIPv6Route() bool {
+	conn, err := net.Dial("udp6", ipv6RouteProbeAddr)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func (p *PublicIPProvider) lookup(ctx context.Context, static, url string, cache *ipFamilyCache, wantV6 bool) PublicIPResult {
 	if static != "" {
-		return static
+		return PublicIPResult{Address: static}
+	}
+	if wantV6 && !p.hasIPv6Route() {
+		// Without a route "no IPv6" is definitive, so an address cached from
+		// before the route went away must not keep being reported.
+		p.mu.Lock()
+		*cache = ipFamilyCache{}
+		p.mu.Unlock()
+		return PublicIPResult{}
 	}
 	p.mu.Lock()
 	if cache.value != "" && time.Since(cache.fetchedAt) < publicIPCacheTTL {
-		ip := cache.value
+		result := PublicIPResult{Address: cache.value}
 		p.mu.Unlock()
-		return ip
+		return result
 	}
 	if !cache.failedAt.IsZero() && time.Since(cache.failedAt) < publicIPFailTTL {
-		ip := cache.value
+		result := PublicIPResult{Address: cache.value, ProbeFailed: true}
 		p.mu.Unlock()
-		return ip
+		return result
 	}
 	p.mu.Unlock()
 
@@ -90,12 +131,14 @@ func (p *PublicIPProvider) get(ctx context.Context, static, url string, cache *i
 	} else {
 		cache.failedAt = time.Now()
 	}
-	stale := cache.value
-	p.mu.Unlock()
+	// A failed probe keeps serving the last confirmed address, flagged as
+	// unconfirmed.
+	result := PublicIPResult{Address: ip}
 	if ip == "" {
-		return stale
+		result = PublicIPResult{Address: cache.value, ProbeFailed: true}
 	}
-	return ip
+	p.mu.Unlock()
+	return result
 }
 
 func (p *PublicIPProvider) fetch(ctx context.Context, url string, wantV6 bool) string {

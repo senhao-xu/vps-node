@@ -77,6 +77,9 @@ type heartbeatRequest struct {
 	ReportedIP     string   `json:"public_ip"`
 	ReportedIPv6   string   `json:"public_ipv6"`
 	LastApplyError string   `json:"last_apply_error,omitempty"`
+	// ReportedIPv6ProbeFailed marks an inconclusive IPv6 lookup on the agent:
+	// an IPv6 route exists but the probe could not confirm an address.
+	ReportedIPv6ProbeFailed bool `json:"public_ipv6_probe_failed"`
 }
 
 // maxLastApplyErrorBytes bounds the heartbeat-reported apply error stored on
@@ -121,7 +124,7 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.repo.RecordHeartbeat(r.Context(), agentID, serverID, version,
 		*req.CPUPercent, *req.MemoryPercent, *req.DiskPercent, *req.UptimeSeconds, time.Now().UTC(),
-		observedIP(r, req.ReportedIP), observedIPv6(req.ReportedIPv6), truncateUTF8Bytes(req.LastApplyError, maxLastApplyErrorBytes)); err != nil {
+		observedIP(r, req.ReportedIP), observedIPv6Update(req.ReportedIPv6, req.ReportedIPv6ProbeFailed), truncateUTF8Bytes(req.LastApplyError, maxLastApplyErrorBytes)); err != nil {
 		writeErr(w, err)
 		return
 	}

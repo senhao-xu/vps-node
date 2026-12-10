@@ -81,6 +81,10 @@ type HeartbeatRequest struct {
 	LastApplyError string  `json:"last_apply_error,omitempty"`
 	PublicIP       string  `json:"public_ip,omitempty"`
 	PublicIPv6     string  `json:"public_ipv6,omitempty"`
+	// PublicIPv6ProbeFailed marks an inconclusive IPv6 lookup: the host has an
+	// IPv6 route but the probe could not confirm an address. It must not be
+	// read as "no IPv6".
+	PublicIPv6ProbeFailed bool `json:"public_ipv6_probe_failed,omitempty"`
 }
 
 type HeartbeatResponse struct {

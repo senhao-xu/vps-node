@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+// withIPv6Route pins whether the provider sees an IPv6 route, so the IPv6
+// lookup is testable whatever the test machine's own connectivity is.
+func withIPv6Route(p *PublicIPProvider, hasRoute bool) *PublicIPProvider {
+	p.hasIPv6Route = func() bool { return hasRoute }
+	return p
+}
+
 func TestPublicIPProviderFetchesAndCaches(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -75,20 +82,20 @@ func TestPublicIPv6Provider(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	p := NewPublicIPProvider("", "", "", srv.URL)
+	p := withIPv6Route(NewPublicIPProvider("", "", "", srv.URL), true)
 	ctx := context.Background()
-	if got := p.Get6(ctx); got != "2001:db8::7" {
-		t.Fatalf("Get6()=%q", got)
+	if got := p.Get6(ctx); got.Address != "2001:db8::7" || got.ProbeFailed {
+		t.Fatalf("Get6()=%+v want confirmed address", got)
 	}
-	if got := p.Get6(ctx); got != "2001:db8::7" || hits.Load() != 1 {
-		t.Fatalf("Get6()=%q hits=%d want cached", got, hits.Load())
+	if got := p.Get6(ctx); got.Address != "2001:db8::7" || hits.Load() != 1 {
+		t.Fatalf("Get6()=%+v hits=%d want cached", got, hits.Load())
 	}
 
 	p.mu.Lock()
 	p.v6.fetchedAt = time.Now().Add(-2 * publicIPCacheTTL)
 	p.mu.Unlock()
-	if got := p.Get6(ctx); got != "2001:db8::7" || hits.Load() != 2 {
-		t.Fatalf("Get6()=%q hits=%d want refetch after TTL", got, hits.Load())
+	if got := p.Get6(ctx); got.Address != "2001:db8::7" || hits.Load() != 2 {
+		t.Fatalf("Get6()=%+v hits=%d want refetch after TTL", got, hits.Load())
 	}
 }
 
@@ -98,9 +105,71 @@ func TestPublicIPv6StaticSkipsNetwork(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	p := NewPublicIPProvider("", "2001:db8::9", "", srv.URL)
-	if got := p.Get6(context.Background()); got != "2001:db8::9" {
-		t.Fatalf("Get6()=%q", got)
+	// A static override answers even on a host without an IPv6 route.
+	p := withIPv6Route(NewPublicIPProvider("", "2001:db8::9", "", srv.URL), false)
+	if got := p.Get6(context.Background()); got.Address != "2001:db8::9" || got.ProbeFailed {
+		t.Fatalf("Get6()=%+v", got)
+	}
+}
+
+func TestPublicIPv6NoRouteIsDefinitive(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("2001:db8::7"))
+	}))
+	t.Cleanup(srv.Close)
+
+	p := withIPv6Route(NewPublicIPProvider("", "", "", srv.URL), true)
+	ctx := context.Background()
+	if got := p.Get6(ctx); got.Address != "2001:db8::7" || got.ProbeFailed {
+		t.Fatalf("Get6()=%+v want confirmed address", got)
+	}
+
+	// Losing the route is a definitive "no IPv6": the cached address goes away
+	// and no probe is spent on it.
+	withIPv6Route(p, false)
+	if got := p.Get6(ctx); got != (PublicIPResult{}) {
+		t.Fatalf("Get6()=%+v want a plain empty result without a route", got)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("no route must skip the probe, got %d requests", hits.Load())
+	}
+}
+
+func TestPublicIPv6ProbeFailureIsInconclusive(t *testing.T) {
+	var ok atomic.Bool
+	ok.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !ok.Load() {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+		_, _ = w.Write([]byte("2001:db8::7"))
+	}))
+	t.Cleanup(srv.Close)
+
+	p := withIPv6Route(NewPublicIPProvider("", "", "", srv.URL), true)
+	ctx := context.Background()
+	if got := p.Get6(ctx); got.Address != "2001:db8::7" || got.ProbeFailed {
+		t.Fatalf("Get6()=%+v want confirmed address", got)
+	}
+
+	// A failed probe keeps serving the last confirmed address, flagged as
+	// unconfirmed: it is neither a new address nor "no IPv6".
+	p.mu.Lock()
+	p.v6.fetchedAt = time.Now().Add(-2 * publicIPCacheTTL)
+	p.mu.Unlock()
+	ok.Store(false)
+	if got := p.Get6(ctx); got.Address != "2001:db8::7" || !got.ProbeFailed {
+		t.Fatalf("Get6()=%+v want stale address flagged as probe-failed", got)
+	}
+
+	// Right after a restart there is no confirmed address to serve; that is
+	// still inconclusive, never a definitive "no IPv6".
+	fresh := withIPv6Route(NewPublicIPProvider("", "", "", srv.URL), true)
+	if got := fresh.Get6(ctx); got.Address != "" || !got.ProbeFailed {
+		t.Fatalf("Get6()=%+v want an empty address flagged as probe-failed", got)
 	}
 }
 
@@ -110,9 +179,9 @@ func TestPublicIPv6RejectsV4EndpointResponse(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	p := NewPublicIPProvider("", "", "", srv.URL)
-	if got := p.Get6(context.Background()); got != "" {
-		t.Fatalf("Get6()=%q want empty for v4 answer", got)
+	p := withIPv6Route(NewPublicIPProvider("", "", "", srv.URL), true)
+	if got := p.Get6(context.Background()); got.Address != "" || !got.ProbeFailed {
+		t.Fatalf("Get6()=%+v want an unusable answer to count as a failed probe", got)
 	}
 }
 
@@ -153,11 +222,11 @@ func TestPublicIPProviderNegativeCachesFailures(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	p := NewPublicIPProvider("", "", "", srv.URL)
+	p := withIPv6Route(NewPublicIPProvider("", "", "", srv.URL), true)
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
-		if got := p.Get6(ctx); got != "" {
-			t.Fatalf("Get6()=%q want empty", got)
+		if got := p.Get6(ctx); got.Address != "" || !got.ProbeFailed {
+			t.Fatalf("Get6()=%+v want an empty probe-failed result", got)
 		}
 	}
 	if hits.Load() != 1 {

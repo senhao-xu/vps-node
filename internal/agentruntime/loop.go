@@ -289,7 +289,9 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	}
 	if l.publicIP != nil {
 		req.PublicIP = l.publicIP.Get(ctx)
-		req.PublicIPv6 = l.publicIP.Get6(ctx)
+		ipv6 := l.publicIP.Get6(ctx)
+		req.PublicIPv6 = ipv6.Address
+		req.PublicIPv6ProbeFailed = ipv6.ProbeFailed
 	}
 	resp, err := l.client.Heartbeat(ctx, req)
 	if err != nil {

@@ -1084,12 +1084,22 @@ type stubMetrics struct{}
 
 func (stubMetrics) Collect() (Metrics, error) { return Metrics{}, nil }
 
-func newHeartbeatTestLoop(t *testing.T, serverID int64, state *agentstate.State, body map[string]any) *Loop {
+// onRequest, when given, observes each decoded heartbeat request before the
+// stub response is written.
+func newHeartbeatTestLoop(t *testing.T, serverID int64, state *agentstate.State, body map[string]any, onRequest ...func(map[string]any)) *Loop {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/agent/heartbeat" {
 			http.NotFound(w, r)
 			return
+		}
+		if len(onRequest) > 0 {
+			var request map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Errorf("decode heartbeat: %v", err)
+			} else {
+				onRequest[0](request)
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(body)
@@ -1132,6 +1142,42 @@ func TestHeartbeatReconcilesResumeSeqs(t *testing.T) {
 	}
 	if state.VisitBatchSeq != 30 {
 		t.Fatalf("visit seq must adopt the panel resume point, got %d", state.VisitBatchSeq)
+	}
+}
+
+func TestHeartbeatCarriesIPv6ProbeOutcome(t *testing.T) {
+	// The v4 address is static so the heartbeat never leaves the test machine.
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusGatewayTimeout)
+	}))
+	t.Cleanup(probe.Close)
+
+	var sent []map[string]any
+	loop := newHeartbeatTestLoop(t, 4, &agentstate.State{}, map[string]any{
+		"ok": true, "server_id": 4, "server_revision": 1, "heartbeat_interval_seconds": 30,
+	}, func(request map[string]any) { sent = append(sent, request) })
+	loop.publicIP = NewPublicIPProvider("203.0.113.9", "", "", probe.URL)
+
+	// Without an IPv6 route the agent plainly reports no address.
+	withIPv6Route(loop.publicIP, false)
+	if _, err := loop.heartbeatPass(context.Background(), func() {}); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+
+	// With a route but a failing endpoint the heartbeat must say so instead.
+	withIPv6Route(loop.publicIP, true)
+	if _, err := loop.heartbeatPass(context.Background(), func() {}); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+
+	if got := sent[0]["public_ipv6_probe_failed"]; got != nil {
+		t.Fatalf("no route must be a plain empty report, got public_ipv6_probe_failed=%v", got)
+	}
+	if got := sent[1]["public_ipv6_probe_failed"]; got != true {
+		t.Fatalf("failed probe must be flagged, got %v", got)
+	}
+	if got := sent[1]["public_ipv6"]; got != nil {
+		t.Fatalf("an unconfirmed address must be omitted, got %v", got)
 	}
 }
 

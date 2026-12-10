@@ -871,7 +871,7 @@ Production traffic must use HTTPS with certificate verification.
 ## POST /api/agent/heartbeat
 
 ```json
-{ "version": "1.0.0", "cpu_percent": 23, "memory_percent": 52, "disk_percent": 41, "uptime_seconds": 123456, "last_apply_error": "", "public_ip": "", "public_ipv6": "" }
+{ "version": "1.0.0", "cpu_percent": 23, "memory_percent": 52, "disk_percent": 41, "uptime_seconds": 123456, "last_apply_error": "", "public_ip": "", "public_ipv6": "", "public_ipv6_probe_failed": false }
 ```
 
 `last_apply_error` is an optional extension field: when non-empty it carries the most recent config-apply failure message (see Config below). The panel stores it on the server row (truncated to 1024 bytes) and exposes it as `last_apply_error` on the server DTO; a later heartbeat with an empty value clears it.
@@ -879,6 +879,8 @@ Production traffic must use HTTPS with certificate verification.
 `public_ip` is an optional extension field: when non-empty it carries the agent's self-detected outbound public IP (HTTP probe against a configurable endpoint, or a static config override). The panel adopts it for the server's `observed_ip` only when it parses as a public IP; invalid or private values are silently ignored and the panel falls back to its connection-derived resolution (forwarding headers from private peers, then the peer address). Display-only: it never participates in authentication or ownership decisions.
 
 `public_ipv6` is the IPv6 counterpart: when non-empty it carries the agent's self-detected outbound public IPv6 (probe against an IPv6-only endpoint, or static override). The panel adopts it for `servers.observed_ipv6` only when it parses as a public IPv6 (v4 or v4-mapped values are rejected); invalid or private values are silently ignored. It never overwrites the admin-managed `servers.ipv6` inventory field.
+
+An empty `public_ipv6` without `public_ipv6_probe_failed` is a definitive report that the host has no IPv6 route: it clears `servers.observed_ipv6`. `public_ipv6_probe_failed` (optional extension field) marks an inconclusive lookup instead — the host has an IPv6 route but the probe endpoint could not confirm an address (timeout, error, or an unusable answer). While it is set, an empty `public_ipv6` leaves `servers.observed_ipv6` untouched, and a non-empty `public_ipv6` (the agent keeps reporting its last confirmed address alongside the flag) is still adopted. Agents that do not send the field behave as before: an empty `public_ipv6` clears the column.
 
 Response `200`:
 
