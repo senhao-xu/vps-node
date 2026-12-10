@@ -514,3 +514,38 @@ panel_session 此前无 Max-Age，属浏览器会话 cookie，关浏览器即丢
 ### Status
 
 [OK] **Completed**
+
+
+## Session 18: 用户流量自动重置
+
+**Date**: 2026-12-10
+**Task**: 用户流量自动重置
+**Branch**: `main`
+
+### Summary
+
+按用户配置周期性自动重置流量配额（对齐 Xboard reset_traffic_method 心智，落在无套餐的用户模型上）：四种模式 none/monthly_calendar/monthly_anniversary/yearly，分钟级 worker 到期清零 u/d 并 bump 授权服务器 revision，手动 reset-traffic 保留为周期外补充（不动调度）。调研见任务 12-10-auto-traffic-reset。
+
+### Main Changes
+
+- migration 0027：users 加 traffic_reset_mode/next_reset_at/last_reset_at/reset_count + idx_users_next_reset_at（CHECK 约束枚举）；repo.ComputeNextTrafficReset 处理月末钳制（1/31→2/28）与严格-after 语义；ResetDueUsers 每用户一事务、next_reset_at=due 守卫防重、从扫描时刻推进（跳过错过的周期，不逐周期追赶）
+- janitor.TrafficResetter 分钟级 ticker 并入 main.go worker 组；API create/update 接受 traffic_reset_mode（422 校验枚举），userDTO 增加 4 字段；合同与 types.ts/labels.ts/创建对话框（重置模式下拉）/用户详情流量卡（下次重置展示）同步
+- 关键坑：agentUserDTO 含 u/d → 重置必改 payload 必 bump；scanUser 20 列需同步 ListEligibleUsersByServer 与 ResolveSubscription 的硬编码 SELECT（后者漏改导致订阅 404，测试抓出）；identity 迁移测试列清单只含 migration<16，新列不进该清单
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3be4a27` | (see git log) |
+
+### Testing
+
+- [OK] go test -count=1 ./... 全绿 + vet/gofmt/embed_ui 构建通过；web typecheck/lint/build 通过；新增 repo/janitor/db/web 四层测试（含幂等、非 active 跳过、月末钳制、手动重置计数）
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- UI 用户编辑对话框如需改重置模式走 updateUser；订阅导出口径无需变更
