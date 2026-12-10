@@ -141,14 +141,15 @@ func (h *Handler) handleUserList(w http.ResponseWriter, r *http.Request) {
 }
 
 type createUserRequest struct {
-	Username       string  `json:"username"`
-	TransferEnable *int64  `json:"transfer_enable"`
-	SpeedLimit     *int64  `json:"speed_limit"`
-	DeviceLimit    *int64  `json:"device_limit"`
-	StartedAt      *string `json:"started_at"`
-	ExpiresAt      *string `json:"expires_at"`
-	NodeIDs        []int64 `json:"node_ids"`
-	GroupIDs       []int64 `json:"group_ids"`
+	Username         string  `json:"username"`
+	TransferEnable   *int64  `json:"transfer_enable"`
+	SpeedLimit       *int64  `json:"speed_limit"`
+	DeviceLimit      *int64  `json:"device_limit"`
+	TrafficResetMode string  `json:"traffic_reset_mode"`
+	StartedAt        *string `json:"started_at"`
+	ExpiresAt        *string `json:"expires_at"`
+	NodeIDs          []int64 `json:"node_ids"`
+	GroupIDs         []int64 `json:"group_ids"`
 }
 
 type userCreatedDTO struct {
@@ -180,6 +181,10 @@ func (h *Handler) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	deviceLimit, err := nonNegativeLimit(req.DeviceLimit, "device_limit")
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if req.TrafficResetMode != "" && !repo.ValidTrafficResetMode(req.TrafficResetMode) {
+		writeErr(w, errValidation("traffic_reset_mode must be one of none, monthly_calendar, monthly_anniversary, yearly"))
 		return
 	}
 	username, err := validateUsername(req.Username)
@@ -225,15 +230,16 @@ func (h *Handler) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, err := h.repo.CreateUserWithGrantsAndSubscription(r.Context(), repo.NewUser{
-		UUID:           uuid,
-		Username:       username,
-		TokenHash:      adminauth.HashToken(token),
-		Status:         repo.UserStatusActive,
-		TransferEnable: transferEnable,
-		SpeedLimit:     speedLimit,
-		DeviceLimit:    deviceLimit,
-		StartedAt:      startedAt,
-		ExpiresAt:      expiresAt,
+		UUID:             uuid,
+		Username:         username,
+		TokenHash:        adminauth.HashToken(token),
+		Status:           repo.UserStatusActive,
+		TransferEnable:   transferEnable,
+		SpeedLimit:       speedLimit,
+		DeviceLimit:      deviceLimit,
+		TrafficResetMode: req.TrafficResetMode,
+		StartedAt:        startedAt,
+		ExpiresAt:        expiresAt,
 	}, nodeIDs, groupIDs, subHash, subEnc)
 	if err != nil {
 		writeErr(w, err)
@@ -296,13 +302,14 @@ func (h *Handler) handleUserGet(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateUserRequest struct {
-	Status         *string   `json:"status"`
-	Username       optString `json:"username"`
-	TransferEnable optInt64  `json:"transfer_enable"`
-	SpeedLimit     optInt64  `json:"speed_limit"`
-	DeviceLimit    optInt64  `json:"device_limit"`
-	StartedAt      optString `json:"started_at"`
-	ExpiresAt      optString `json:"expires_at"`
+	Status           *string   `json:"status"`
+	Username         optString `json:"username"`
+	TransferEnable   optInt64  `json:"transfer_enable"`
+	SpeedLimit       optInt64  `json:"speed_limit"`
+	DeviceLimit      optInt64  `json:"device_limit"`
+	TrafficResetMode optString `json:"traffic_reset_mode"`
+	StartedAt        optString `json:"started_at"`
+	ExpiresAt        optString `json:"expires_at"`
 }
 
 func (h *Handler) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
@@ -362,6 +369,18 @@ func (h *Handler) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		patch.SetDeviceLimit = true
 		patch.DeviceLimit = req.DeviceLimit.Value
+	}
+	if req.TrafficResetMode.Set {
+		if req.TrafficResetMode.Value == nil {
+			writeErr(w, errValidation("traffic_reset_mode cannot be null"))
+			return
+		}
+		if !repo.ValidTrafficResetMode(*req.TrafficResetMode.Value) {
+			writeErr(w, errValidation("traffic_reset_mode must be one of none, monthly_calendar, monthly_anniversary, yearly"))
+			return
+		}
+		patch.SetTrafficResetMode = true
+		patch.TrafficResetMode = *req.TrafficResetMode.Value
 	}
 	if req.StartedAt.Set {
 		t, err := parseTimeBody(req.StartedAt.Value, "started_at")

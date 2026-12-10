@@ -6,7 +6,7 @@ import { listNodes } from '@/api/nodes'
 import { listServers } from '@/api/servers'
 import { listGroups } from '@/api/groups'
 import { errorMessage } from '@/api/http'
-import type { Group, NodeBrief, Server, UserCreated } from '@/api/types'
+import type { Group, NodeBrief, Server, TrafficResetMode, UserCreated } from '@/api/types'
 import type { QuotaUnit } from '@/utils/format'
 import { localInputToIso, quotaFromInput } from '@/utils/format'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -36,6 +36,7 @@ const speedLimit = ref<number | null>(0)
 const deviceLimit = ref<number | null>(0)
 const startedAt = ref('')
 const expiresAt = ref('')
+const trafficResetMode = ref<TrafficResetMode>('none')
 const selectedNodeIds = ref<number[]>([])
 const groups = ref<Group[]>([])
 const selectedGroupIds = ref<number[]>([])
@@ -59,6 +60,7 @@ watch(
     deviceLimit.value = 0
     startedAt.value = ''
     expiresAt.value = ''
+    trafficResetMode.value = 'none'
     selectedNodeIds.value = []
     selectedGroupIds.value = []
     void loadRefs()
@@ -133,6 +135,7 @@ async function submit() {
       transfer_enable: quotaBytes.value ?? 0,
       speed_limit: speedLimit.value ?? 0,
       device_limit: deviceLimit.value ?? 0,
+      traffic_reset_mode: trafficResetMode.value,
       started_at: localInputToIso(startedAt.value),
       expires_at: localInputToIso(expiresAt.value),
       node_ids: selectedNodeIds.value,
@@ -266,6 +269,23 @@ async function submit() {
               type="datetime-local"
             >
           </div>
+        </div>
+        <div class="field">
+          <label>流量重置</label>
+          <select v-model="trafficResetMode">
+            <option value="none">
+              不重置
+            </option>
+            <option value="monthly_calendar">
+              每月 1 日（UTC）
+            </option>
+            <option value="monthly_anniversary">
+              每月订购日（UTC）
+            </option>
+            <option value="yearly">
+              每年 1 月 1 日（UTC）
+            </option>
+          </select>
         </div>
         <div
           v-if="groups.length > 0"

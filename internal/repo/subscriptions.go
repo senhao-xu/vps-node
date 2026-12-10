@@ -92,7 +92,7 @@ func (r *Repo) RotateUserSubscription(ctx context.Context, userID int64, tokenHa
 }
 
 func (r *Repo) ResolveSubscription(ctx context.Context, tokenHash string) (User, error) {
-	row := r.DB.QueryRowContext(ctx, `SELECT users.id, users.uuid, users.username, users.token_hash, users.status, users.transfer_enable, users.u, users.d, users.speed_limit, users.device_limit, users.online_count, users.last_online_at, users.started_at, users.expires_at, users.created_at, users.updated_at
+	row := r.DB.QueryRowContext(ctx, `SELECT users.id, users.uuid, users.username, users.token_hash, users.status, users.transfer_enable, users.u, users.d, users.speed_limit, users.device_limit, users.online_count, users.last_online_at, users.started_at, users.expires_at, users.traffic_reset_mode, users.next_reset_at, users.last_reset_at, users.reset_count, users.created_at, users.updated_at
 		FROM users JOIN user_subscriptions us ON us.user_id = users.id WHERE us.token_hash = ?`, tokenHash)
 	return scanUser(row.Scan)
 }

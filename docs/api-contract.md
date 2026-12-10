@@ -114,6 +114,10 @@ Response `200`: paginated list of:
   "last_online_at": "2026-01-02T00:00:00Z",
   "started_at": "2026-01-01T00:00:00Z",
   "expires_at": "2026-12-01T00:00:00Z",
+  "traffic_reset_mode": "monthly_calendar",
+  "next_reset_at": "2026-07-01T00:00:00Z",
+  "last_reset_at": "2026-06-01T00:00:00Z",
+  "reset_count": 5,
   "node_count": 3,
   "group_ids": [1],
   "created_at": "2026-01-01T00:00:00Z"
@@ -121,6 +125,8 @@ Response `200`: paginated list of:
 ```
 
 `username` is required, globally unique, 1–64 chars from `[A-Za-z0-9_.-]`. `token` is never listed. `transfer_enable = 0` means unlimited. `used_bytes` is a derived convenience equal to `u + d`. `speed_limit` is in Mbps (`0` = unlimited). `device_limit` bounds distinct concurrent source IPs per user (`0` = unlimited). `online_count` reflects the current distinct source IPs reported by agents; `last_online_at` is the most recent report time. `node_count` is the count of effective authorized nodes (`direct ∪ group`). `group_ids` lists the permission group IDs the user belongs to.
+
+`traffic_reset_mode` schedules automatic traffic resets: `none` (default), `monthly_calendar` (1st of the month 00:00 UTC), `monthly_anniversary` (the `started_at` day-of-month, clamped to shorter months; falls back to the creation day when `started_at` is empty), or `yearly` (January 1st 00:00 UTC). When `next_reset_at` falls due, the panel clears `u`/`d` and pushes `next_reset_at` forward (from the sweep instant, so missed periods are not replayed), bumps the revisions of every server the user is authorized on so agents re-sync, and increments `reset_count`/`last_reset_at`. Only `active` users are reset. Traffic history (`traffic_records`) is never touched.
 
 ### POST /api/users
 
@@ -130,6 +136,7 @@ Response `200`: paginated list of:
   "transfer_enable": 1099511627776,
   "speed_limit": 0,
   "device_limit": 3,
+  "traffic_reset_mode": "monthly_calendar",
   "started_at": "2026-01-01T00:00:00Z",
   "expires_at": "2026-12-01T00:00:00Z",
   "node_ids": [1, 2],
@@ -137,7 +144,7 @@ Response `200`: paginated list of:
 }
 ```
 
-`username` is required: missing/empty or invalid format → `422 validation`; already taken → `409 conflict`. `transfer_enable`, `speed_limit` and `device_limit` default to `0` and must be `>= 0`. Panel generates `uuid` and `token`. Response `201`: full user DTO plus `token` (the only time the plaintext token is returned).
+`username` is required: missing/empty or invalid format → `422 validation`; already taken → `409 conflict`. `transfer_enable`, `speed_limit` and `device_limit` default to `0` and must be `>= 0`. `traffic_reset_mode` defaults to `none`; unknown values → `422 validation`. Panel generates `uuid` and `token`. Response `201`: full user DTO plus `token` (the only time the plaintext token is returned).
 
 ### GET /api/users/:id
 
@@ -148,10 +155,10 @@ Response `200`: user DTO (no token) plus `remaining_bytes` and `used_percent`.
 Partial update; included fields are applied:
 
 ```json
-{ "username": "alice2", "status": "active", "transfer_enable": 214748364800, "speed_limit": 100, "device_limit": 5, "started_at": "...", "expires_at": "..." }
+{ "username": "alice2", "status": "active", "transfer_enable": 214748364800, "speed_limit": 100, "device_limit": 5, "traffic_reset_mode": "none", "started_at": "...", "expires_at": "..." }
 ```
 
-Optional `username` change follows the same validation as create (format → `422 validation`, taken by another user → `409 conflict`; keeping the user's own value is allowed). Changing `username` does not bump server revisions. `expires_at: null` clears expiry. Setting `expires_at` in the past or `status: "expired"` marks the user expired. Response `200`: updated DTO.
+Optional `username` change follows the same validation as create (format → `422 validation`, taken by another user → `409 conflict`; keeping the user's own value is allowed). Changing `username` does not bump server revisions. `expires_at: null` clears expiry. Setting `expires_at` in the past or `status: "expired"` marks the user expired. Setting `traffic_reset_mode` (same enum as create; `null` → `422 validation`) recomputes `next_reset_at` from now — `none` clears it. Response `200`: updated DTO.
 
 ### DELETE /api/users/:id
 
@@ -163,7 +170,7 @@ Response `200`: `{ "token": "new-plaintext-token" }`. Old token invalid immediat
 
 ### POST /api/users/:id/reset-traffic
 
-Response `200`: user DTO with `u = 0`, `d = 0`.
+Response `200`: user DTO with `u = 0`, `d = 0`, `reset_count` incremented and `last_reset_at = now`. The scheduled `next_reset_at` is left untouched — a manual reset is a mid-cycle top-up, not a schedule change.
 
 ### POST /api/users/:id/expire-now
 

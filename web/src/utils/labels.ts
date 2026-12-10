@@ -5,6 +5,7 @@ import type {
   NodeStatus,
   Protocol,
   ServerStatus,
+  TrafficResetMode,
   User,
   UserStatus,
   UnlockStatus,
@@ -220,3 +221,16 @@ export const SHADOWSOCKS_METHODS = [
 ] as const
 
 export const SNELL_MODES = ['default', 'unshaped', 'unsafe-raw'] as const
+
+export function trafficResetModeLabel(mode: TrafficResetMode): string {
+  switch (mode) {
+    case 'monthly_calendar':
+      return '每月 1 日'
+    case 'monthly_anniversary':
+      return '每月订购日'
+    case 'yearly':
+      return '每年 1 月 1 日'
+    default:
+      return '不重置'
+  }
+}

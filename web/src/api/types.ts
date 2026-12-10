@@ -18,6 +18,8 @@ export type Paged<T> = {
   page_size: number
 }
 
+export type TrafficResetMode = 'none' | 'monthly_calendar' | 'monthly_anniversary' | 'yearly'
+
 export type User = {
   id: number
   uuid: string
@@ -33,6 +35,10 @@ export type User = {
   last_online_at: string | null
   started_at: string | null
   expires_at: string | null
+  traffic_reset_mode: TrafficResetMode
+  next_reset_at: string | null
+  last_reset_at: string | null
+  reset_count: number
   node_count: number
   /** Permission groups the user belongs to. */
   group_ids: number[]
@@ -399,6 +405,7 @@ export type CreateUserInput = {
   transfer_enable?: number
   speed_limit?: number
   device_limit?: number
+  traffic_reset_mode?: TrafficResetMode
   started_at?: string | null
   expires_at?: string | null
   node_ids?: number[]
@@ -411,6 +418,7 @@ export type UpdateUserInput = {
   transfer_enable?: number
   speed_limit?: number
   device_limit?: number
+  traffic_reset_mode?: TrafficResetMode
   started_at?: string | null
   expires_at?: string | null
 }

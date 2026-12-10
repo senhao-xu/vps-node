@@ -8,20 +8,22 @@ import (
 )
 
 type UserPatch struct {
-	SetUsername       bool
-	Username          string
-	SetStatus         bool
-	Status            string
-	SetTransferEnable bool
-	TransferEnable    int64
-	SetSpeedLimit     bool
-	SpeedLimit        int64
-	SetDeviceLimit    bool
-	DeviceLimit       int64
-	SetStartedAt      bool
-	StartedAt         *time.Time
-	SetExpiresAt      bool
-	ExpiresAt         *time.Time
+	SetUsername         bool
+	Username            string
+	SetStatus           bool
+	Status              string
+	SetTransferEnable   bool
+	TransferEnable      int64
+	SetSpeedLimit       bool
+	SpeedLimit          int64
+	SetDeviceLimit      bool
+	DeviceLimit         int64
+	SetStartedAt        bool
+	StartedAt           *time.Time
+	SetExpiresAt        bool
+	ExpiresAt           *time.Time
+	SetTrafficResetMode bool
+	TrafficResetMode    string
 }
 
 func bumpRevisionExec(ctx context.Context, q execer, serverID int64) error {
@@ -162,10 +164,20 @@ func (r *Repo) UpdateUserAndBump(ctx context.Context, userID int64, p UserPatch)
 		if p.SetUsername {
 			username = p.Username
 		}
+		resetMode := existing.TrafficResetMode
+		recomputeReset := p.SetStartedAt
+		if p.SetTrafficResetMode {
+			resetMode = p.TrafficResetMode
+			recomputeReset = true
+		}
+		nextReset := existing.NextResetAt
+		if recomputeReset {
+			nextReset = ComputeNextTrafficReset(resetMode, startedAt, now)
+		}
 
 		res, err := tx.ExecContext(ctx,
-			`UPDATE users SET username = ?, status = ?, transfer_enable = ?, speed_limit = ?, device_limit = ?, started_at = ?, expires_at = ?, updated_at = ? WHERE id = ?`,
-			username, status, quota, speedLimit, deviceLimit, timeArg(startedAt), timeArg(expiresAt), nowUnix(), userID)
+			`UPDATE users SET username = ?, status = ?, transfer_enable = ?, speed_limit = ?, device_limit = ?, traffic_reset_mode = ?, next_reset_at = ?, started_at = ?, expires_at = ?, updated_at = ? WHERE id = ?`,
+			username, status, quota, speedLimit, deviceLimit, resetMode, timeArg(nextReset), timeArg(startedAt), timeArg(expiresAt), nowUnix(), userID)
 		if err != nil {
 			return mapErr(err)
 		}
@@ -224,7 +236,8 @@ func (r *Repo) ResetUserTrafficAndBump(ctx context.Context, userID int64) (User,
 	var u User
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
-			`UPDATE users SET u = 0, d = 0, updated_at = ? WHERE id = ?`, nowUnix(), userID)
+			`UPDATE users SET u = 0, d = 0, last_reset_at = ?, reset_count = reset_count + 1, updated_at = ? WHERE id = ?`,
+			nowUnix(), nowUnix(), userID)
 		if err != nil {
 			return mapErr(err)
 		}

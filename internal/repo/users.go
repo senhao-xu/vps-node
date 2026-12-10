@@ -8,22 +8,26 @@ import (
 )
 
 type User struct {
-	ID             int64
-	UUID           string
-	Username       string
-	TokenHash      string
-	Status         string
-	TransferEnable int64
-	U              int64
-	D              int64
-	SpeedLimit     int64
-	DeviceLimit    int64
-	OnlineCount    int64
-	LastOnlineAt   *time.Time
-	StartedAt      *time.Time
-	ExpiresAt      *time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID               int64
+	UUID             string
+	Username         string
+	TokenHash        string
+	Status           string
+	TransferEnable   int64
+	U                int64
+	D                int64
+	SpeedLimit       int64
+	DeviceLimit      int64
+	OnlineCount      int64
+	LastOnlineAt     *time.Time
+	StartedAt        *time.Time
+	ExpiresAt        *time.Time
+	TrafficResetMode string
+	NextResetAt      *time.Time
+	LastResetAt      *time.Time
+	ResetCount       int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 func (u User) UsedBytes() int64 {
@@ -31,15 +35,16 @@ func (u User) UsedBytes() int64 {
 }
 
 type NewUser struct {
-	UUID           string
-	Username       string
-	TokenHash      string
-	Status         string
-	TransferEnable int64
-	SpeedLimit     int64
-	DeviceLimit    int64
-	StartedAt      *time.Time
-	ExpiresAt      *time.Time
+	UUID             string
+	Username         string
+	TokenHash        string
+	Status           string
+	TransferEnable   int64
+	SpeedLimit       int64
+	DeviceLimit      int64
+	TrafficResetMode string
+	StartedAt        *time.Time
+	ExpiresAt        *time.Time
 }
 
 type UserFilter struct {
@@ -57,7 +62,22 @@ const (
 	UserStatusExpired  = "expired"
 )
 
-const userSelect = `SELECT id, uuid, username, token_hash, status, transfer_enable, u, d, speed_limit, device_limit, online_count, last_online_at, started_at, expires_at, created_at, updated_at FROM users`
+const (
+	TrafficResetNone               = "none"
+	TrafficResetMonthlyCalendar    = "monthly_calendar"
+	TrafficResetMonthlyAnniversary = "monthly_anniversary"
+	TrafficResetYearly             = "yearly"
+)
+
+func ValidTrafficResetMode(mode string) bool {
+	switch mode {
+	case TrafficResetNone, TrafficResetMonthlyCalendar, TrafficResetMonthlyAnniversary, TrafficResetYearly:
+		return true
+	}
+	return false
+}
+
+const userSelect = `SELECT id, uuid, username, token_hash, status, transfer_enable, u, d, speed_limit, device_limit, online_count, last_online_at, started_at, expires_at, traffic_reset_mode, next_reset_at, last_reset_at, reset_count, created_at, updated_at FROM users`
 
 type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
@@ -69,12 +89,17 @@ func insertUserExec(ctx context.Context, q execer, n NewUser) (int64, error) {
 	if n.Status == "" {
 		n.Status = UserStatusActive
 	}
+	mode := n.TrafficResetMode
+	if mode == "" {
+		mode = TrafficResetNone
+	}
 	now := nowUnix()
+	nextReset := ComputeNextTrafficReset(mode, n.StartedAt, time.Unix(now, 0))
 	res, err := q.ExecContext(ctx,
-		`INSERT INTO users (uuid, username, token_hash, status, transfer_enable, u, d, speed_limit, device_limit, started_at, expires_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO users (uuid, username, token_hash, status, transfer_enable, u, d, speed_limit, device_limit, traffic_reset_mode, next_reset_at, started_at, expires_at, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		n.UUID, n.Username, n.TokenHash, n.Status, n.TransferEnable, n.SpeedLimit, n.DeviceLimit,
-		timeArg(n.StartedAt), timeArg(n.ExpiresAt), now, now)
+		mode, timeArg(nextReset), timeArg(n.StartedAt), timeArg(n.ExpiresAt), now, now)
 	if err != nil {
 		return 0, mapErr(err)
 	}
@@ -180,7 +205,7 @@ func (r *Repo) CountUsers(ctx context.Context) (int64, error) {
 
 func (r *Repo) ListEligibleUsersByServer(ctx context.Context, serverID int64, now time.Time) ([]User, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT u.id, u.uuid, u.username, u.token_hash, u.status, u.transfer_enable, u.u, u.d, u.speed_limit, u.device_limit, u.online_count, u.last_online_at, u.started_at, u.expires_at, u.created_at, u.updated_at
+		`SELECT u.id, u.uuid, u.username, u.token_hash, u.status, u.transfer_enable, u.u, u.d, u.speed_limit, u.device_limit, u.online_count, u.last_online_at, u.started_at, u.expires_at, u.traffic_reset_mode, u.next_reset_at, u.last_reset_at, u.reset_count, u.created_at, u.updated_at
 		 FROM users u
 		 JOIN `+effectiveUserNodesByServerSQL()+` un ON un.user_id = u.id
 		 WHERE u.status = 'active'
@@ -245,17 +270,20 @@ func (r *Repo) DeleteUser(ctx context.Context, id int64) error {
 
 func scanUser(scan func(dest ...any) error) (User, error) {
 	var u User
-	var lastOnlineAt, startedAt, expiresAt sql.NullInt64
+	var lastOnlineAt, startedAt, expiresAt, nextResetAt, lastResetAt sql.NullInt64
 	var createdAt, updatedAt int64
 	err := scan(&u.ID, &u.UUID, &u.Username, &u.TokenHash, &u.Status, &u.TransferEnable, &u.U, &u.D,
 		&u.SpeedLimit, &u.DeviceLimit, &u.OnlineCount, &lastOnlineAt,
-		&startedAt, &expiresAt, &createdAt, &updatedAt)
+		&startedAt, &expiresAt, &u.TrafficResetMode, &nextResetAt, &lastResetAt, &u.ResetCount,
+		&createdAt, &updatedAt)
 	if err != nil {
 		return User{}, mapErr(err)
 	}
 	u.LastOnlineAt = toTimePtr(lastOnlineAt)
 	u.StartedAt = toTimePtr(startedAt)
 	u.ExpiresAt = toTimePtr(expiresAt)
+	u.NextResetAt = toTimePtr(nextResetAt)
+	u.LastResetAt = toTimePtr(lastResetAt)
 	u.CreatedAt = toTime(createdAt)
 	u.UpdatedAt = toTime(updatedAt)
 	return u, nil

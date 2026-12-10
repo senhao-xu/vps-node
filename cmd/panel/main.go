@@ -115,8 +115,10 @@ func run() error {
 
 	refresher := janitor.NewCustomNodeRefresher(store, cfg.AppKey(), time.Minute, logger)
 
+	resetter := janitor.NewTrafficResetter(store, time.Minute, logger)
+
 	var workers sync.WaitGroup
-	workers.Add(2)
+	workers.Add(3)
 	go func() {
 		defer workers.Done()
 		sweeper.Run(ctx)
@@ -124,6 +126,10 @@ func run() error {
 	go func() {
 		defer workers.Done()
 		refresher.Run(ctx)
+	}()
+	go func() {
+		defer workers.Done()
+		resetter.Run(ctx)
 	}()
 
 	// Waits for the background workers to observe cancellation so the database

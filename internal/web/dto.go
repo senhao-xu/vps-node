@@ -29,23 +29,27 @@ func rfc3339UnixPtr(t time.Time) *string {
 }
 
 type userDTO struct {
-	ID             int64   `json:"id"`
-	UUID           string  `json:"uuid"`
-	Username       string  `json:"username"`
-	Status         string  `json:"status"`
-	TransferEnable int64   `json:"transfer_enable"`
-	U              int64   `json:"u"`
-	D              int64   `json:"d"`
-	UsedBytes      int64   `json:"used_bytes"`
-	SpeedLimit     int64   `json:"speed_limit"`
-	DeviceLimit    int64   `json:"device_limit"`
-	OnlineCount    int64   `json:"online_count"`
-	LastOnlineAt   *string `json:"last_online_at"`
-	StartedAt      *string `json:"started_at"`
-	ExpiresAt      *string `json:"expires_at"`
-	NodeCount      int64   `json:"node_count"`
-	GroupIDs       []int64 `json:"group_ids"`
-	CreatedAt      string  `json:"created_at"`
+	ID               int64   `json:"id"`
+	UUID             string  `json:"uuid"`
+	Username         string  `json:"username"`
+	Status           string  `json:"status"`
+	TransferEnable   int64   `json:"transfer_enable"`
+	U                int64   `json:"u"`
+	D                int64   `json:"d"`
+	UsedBytes        int64   `json:"used_bytes"`
+	SpeedLimit       int64   `json:"speed_limit"`
+	DeviceLimit      int64   `json:"device_limit"`
+	OnlineCount      int64   `json:"online_count"`
+	LastOnlineAt     *string `json:"last_online_at"`
+	StartedAt        *string `json:"started_at"`
+	ExpiresAt        *string `json:"expires_at"`
+	TrafficResetMode string  `json:"traffic_reset_mode"`
+	NextResetAt      *string `json:"next_reset_at"`
+	LastResetAt      *string `json:"last_reset_at"`
+	ResetCount       int64   `json:"reset_count"`
+	NodeCount        int64   `json:"node_count"`
+	GroupIDs         []int64 `json:"group_ids"`
+	CreatedAt        string  `json:"created_at"`
 }
 
 type userDetailDTO struct {
@@ -56,23 +60,27 @@ type userDetailDTO struct {
 
 func toUserDTO(u repo.User, nodeCount int64) userDTO {
 	return userDTO{
-		ID:             u.ID,
-		UUID:           u.UUID,
-		Username:       u.Username,
-		Status:         u.Status,
-		TransferEnable: u.TransferEnable,
-		U:              u.U,
-		D:              u.D,
-		UsedBytes:      u.UsedBytes(),
-		SpeedLimit:     u.SpeedLimit,
-		DeviceLimit:    u.DeviceLimit,
-		OnlineCount:    u.OnlineCount,
-		LastOnlineAt:   rfc3339Ptr(u.LastOnlineAt),
-		StartedAt:      rfc3339Ptr(u.StartedAt),
-		ExpiresAt:      rfc3339Ptr(u.ExpiresAt),
-		NodeCount:      nodeCount,
-		GroupIDs:       []int64{},
-		CreatedAt:      rfc3339(u.CreatedAt),
+		ID:               u.ID,
+		UUID:             u.UUID,
+		Username:         u.Username,
+		Status:           u.Status,
+		TransferEnable:   u.TransferEnable,
+		U:                u.U,
+		D:                u.D,
+		UsedBytes:        u.UsedBytes(),
+		SpeedLimit:       u.SpeedLimit,
+		DeviceLimit:      u.DeviceLimit,
+		OnlineCount:      u.OnlineCount,
+		LastOnlineAt:     rfc3339Ptr(u.LastOnlineAt),
+		StartedAt:        rfc3339Ptr(u.StartedAt),
+		ExpiresAt:        rfc3339Ptr(u.ExpiresAt),
+		TrafficResetMode: u.TrafficResetMode,
+		NextResetAt:      rfc3339Ptr(u.NextResetAt),
+		LastResetAt:      rfc3339Ptr(u.LastResetAt),
+		ResetCount:       u.ResetCount,
+		NodeCount:        nodeCount,
+		GroupIDs:         []int64{},
+		CreatedAt:        rfc3339(u.CreatedAt),
 	}
 }
 

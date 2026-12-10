@@ -10,7 +10,8 @@ import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { useToastStore } from '@/stores/toast'
 import type { QuotaUnit } from '@/utils/format'
-import { formatBytes, quotaFromInput, splitQuota } from '@/utils/format'
+import { formatBytes, formatDateTimeShort, quotaFromInput, splitQuota } from '@/utils/format'
+import { trafficResetModeLabel } from '@/utils/labels'
 
 const props = defineProps<{
   user: UserDetail
@@ -199,6 +200,27 @@ async function resetTraffic() {
         <div class="stat-row">
           <span>↓ 下载</span>
           <strong class="num">{{ formatBytes(props.user.d) }}</strong>
+        </div>
+        <div
+          v-if="props.user.traffic_reset_mode !== 'none'"
+          class="stat-row"
+        >
+          <span>流量重置</span>
+          <strong>{{ trafficResetModeLabel(props.user.traffic_reset_mode) }}</strong>
+        </div>
+        <div
+          v-if="props.user.next_reset_at"
+          class="stat-row"
+        >
+          <span>下次重置</span>
+          <strong class="num">{{ formatDateTimeShort(props.user.next_reset_at) }}</strong>
+        </div>
+        <div
+          v-else-if="props.user.reset_count > 0"
+          class="stat-row"
+        >
+          <span>已重置次数</span>
+          <strong class="num">{{ props.user.reset_count }}</strong>
         </div>
       </div>
     </div>

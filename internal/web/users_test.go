@@ -193,6 +193,64 @@ func TestUserResetTrafficAndExpireNow(t *testing.T) {
 	}
 }
 
+func TestUserTrafficResetModeLifecycle(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+
+	resp, body := e.do(t, "POST", "/api/users", map[string]any{
+		"username": "resetuser", "transfer_enable": 100, "traffic_reset_mode": "weekly",
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("invalid mode must be 422 validation, got %d %s", resp.StatusCode, body)
+	}
+
+	resp, body = e.do(t, "POST", "/api/users", map[string]any{
+		"username": "resetuser", "transfer_enable": 100, "traffic_reset_mode": "monthly_calendar",
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create user: %d %s", resp.StatusCode, body)
+	}
+	created := jsonMap(t, body)
+	if created["traffic_reset_mode"] != "monthly_calendar" {
+		t.Fatalf("mode must round-trip: %s", body)
+	}
+	if created["reset_count"].(float64) != 0 || created["next_reset_at"] == nil {
+		t.Fatalf("create must schedule the next reset: %s", body)
+	}
+	id := int64(created["id"].(float64))
+
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/users/%d", id), map[string]any{"traffic_reset_mode": "yearly"}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update mode: %d %s", resp.StatusCode, body)
+	}
+	updated := jsonMap(t, body)
+	if updated["traffic_reset_mode"] != "yearly" {
+		t.Fatalf("mode update must persist: %s", body)
+	}
+	next, err := time.Parse(time.RFC3339, updated["next_reset_at"].(string))
+	if err != nil {
+		t.Fatalf("bad next_reset_at: %s", body)
+	}
+	if next.Month() != time.January || next.Day() != 1 {
+		t.Fatalf("yearly mode must schedule Jan 1, got %v", next)
+	}
+
+	if err := e.repo.AddUserUsedBytes(context.Background(), id, 30, 40); err != nil {
+		t.Fatalf("add used: %v", err)
+	}
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/users/%d/reset-traffic", id), nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reset-traffic: %d %s", resp.StatusCode, body)
+	}
+	reset := jsonMap(t, body)
+	if reset["used_bytes"].(float64) != 0 || reset["reset_count"].(float64) != 1 {
+		t.Fatalf("manual reset must clear counters and count: %s", body)
+	}
+	if reset["last_reset_at"] == nil || reset["next_reset_at"] == nil {
+		t.Fatalf("manual reset must record last_reset_at and keep the schedule: %s", body)
+	}
+}
+
 func TestUserDelete(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
