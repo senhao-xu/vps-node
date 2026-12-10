@@ -1,0 +1,32 @@
+{
+  "id": "access-records-prototype",
+  "name": "access-records-prototype",
+  "title": "访问记录重设计原型",
+  "description": "先基于现有访问记录数据与接口制作一个可交互前端原型，供用户确认信息架构与视觉方向。",
+  "status": "in_progress",
+  "dev_type": "frontend",
+  "scope": "web/src/pages/VisitsPage.vue",
+  "package": "web",
+  "priority": "P2",
+  "creator": "xusenhao",
+  "assignee": "xusenhao",
+  "createdAt": "2026-12-10",
+  "completedAt": null,
+  "branch": "main",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "web/src/pages/VisitsPage.vue",
+    "web/src/components/user/UserVisits.vue",
+    "web/src/components/TopHostsRank.vue",
+    "web/src/api/visits.ts",
+    "web/src/api/types.ts"
+  ],
+  "notes": "Python task helper is unavailable in the current Windows environment; planning artifacts are maintained manually.",
+  "meta": {}
+}

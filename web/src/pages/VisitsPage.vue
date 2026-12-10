@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { X } from 'lucide-vue-next'
 import { getTopHosts, listVisits } from '@/api/visits'
 import { listUsers } from '@/api/users'
@@ -54,6 +54,9 @@ const topMetricItems: Array<{ value: TopHostMetric; label: string }> = [
   { value: 'hits', label: '按次数' },
 ]
 
+const detailsRevealed = ref(false)
+const detailsRef = ref<HTMLElement | null>(null)
+
 const columns: Column[] = [
   { key: 'created_at', label: '时间', width: '160px' },
   { key: 'username', label: '用户', width: '140px' },
@@ -95,17 +98,14 @@ const topScopeHint = computed(() => {
     const match = servers.value.find((s) => String(s.id) === serverFilter.value)
     if (match) parts.push(`服务器 ${match.name}`)
   }
-  return parts.length > 0 ? parts.join(' · ') : '点击站点筛选右侧明细'
+  if (parts.length === 0) return '全局访问范围 · 点击站点钻取访问明细'
+  return `${parts.join(' · ')} · 点击站点钻取访问明细`
 })
 
-function visitTraffic(row: Visit): string {
-  const sum = row.upload + row.download
-  return sum > 0 ? formatBytes(sum) : '—'
-}
-
-function visitTrafficTitle(row: Visit): string {
-  return `↑ ${formatBytes(row.upload)} · ↓ ${formatBytes(row.download)}`
-}
+const detailsHint = computed(() => {
+  if (hostFilter.value.trim()) return `已按域名「${hostFilter.value.trim()}」筛选`
+  return '按当前筛选范围查看最近访问连接'
+})
 
 const hasFilters = computed(() =>
   Boolean(
@@ -128,6 +128,15 @@ function formatTarget(row: Visit): string {
   return row.dest_host.includes(':')
     ? `[${row.dest_host}]:${row.dest_port}`
     : `${row.dest_host}:${row.dest_port}`
+}
+
+function visitTraffic(row: Visit): string {
+  const sum = row.upload + row.download
+  return sum > 0 ? formatBytes(sum) : '—'
+}
+
+function visitTrafficTitle(row: Visit): string {
+  return `↑ ${formatBytes(row.upload)} · ↓ ${formatBytes(row.download)}`
 }
 
 function filterParams() {
@@ -170,8 +179,8 @@ async function loadTop() {
   topLoading.value = true
   topError.value = ''
   try {
-    // Scope the leaderboard by user/server/node (not hostFilter) so clicking a
-    // ranked site filters the table without collapsing the rest of the ranking.
+    // Scope the leaderboard by user/server/node, not hostFilter, so drilling into
+    // a ranked site does not collapse the comparison set.
     const result = await getTopHosts({
       userId: numeric(userFilter.value),
       serverId: numeric(serverFilter.value),
@@ -201,9 +210,29 @@ function applyScopeFilters() {
   void loadTop()
 }
 
+function revealDetails(scroll = true) {
+  detailsRevealed.value = true
+  if (!scroll) return
+  void nextTick(() => {
+    detailsRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
+}
+
+function onHostSearch() {
+  revealDetails()
+  applyListFilters()
+}
+
 function pickHost(host: string) {
   hostFilter.value = hostFilter.value === host ? '' : host
+  revealDetails()
   applyListFilters()
+}
+
+function clearHostFilter() {
+  hostFilter.value = ''
+  page.value = 1
+  void load()
 }
 
 function onPageChange(nextPage: number, nextSize: number) {
@@ -246,6 +275,7 @@ function resetFilters() {
   hostFilter.value = ''
   fromInput.value = ''
   toInput.value = ''
+  detailsRevealed.value = false
   void loadNodes()
   applyScopeFilters()
 }
@@ -281,8 +311,7 @@ async function loadServers() {
 async function loadNodes() {
   const seq = ++nodesSeq
   try {
-    // Page through the full list: the node filter dropdown must offer every
-    // node, and a node selected earlier must stay matched after reload.
+    // Page through the full list: the node filter dropdown must offer every node.
     const result = await fetchAllPages((page) =>
       listNodes({
         serverId: numeric(serverFilter.value),
@@ -319,10 +348,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="page">
+  <section class="page visits-page">
     <PageHeader
-      title="访问记录"
-      :subtitle="`Agent 上报的连接目标 · 共 ${total.toLocaleString()} 条匹配记录`"
+      title="访问分析"
+      :subtitle="`站点使用分布与连接明细 · 当前筛选匹配 ${total.toLocaleString()} 条记录`"
     />
 
     <ErrorBanner
@@ -330,184 +359,236 @@ onUnmounted(() => {
       @dismiss="error = ''"
     />
 
-    <div class="visits-layout">
-      <!-- Left sticky Top Hosts card -->
-      <aside
-        class="card top-card"
-        aria-labelledby="top-hosts-title"
-      >
-        <div class="top-header">
-          <div class="top-title-row">
-            <div class="top-title-group">
-              <h2
-                id="top-hosts-title"
-                class="card-title"
-              >
-                热门站点
-              </h2>
-              <span
-                v-if="topHosts.length > 0"
-                class="count-badge"
-              >{{ topHosts.length }}</span>
-            </div>
+    <section class="analysis-toolbar card compact">
+      <div class="toolbar-row">
+        <div class="toolbar-copy">
+          <span class="section-kicker">分析范围</span>
+          <strong>{{ topScopeHint }}</strong>
+        </div>
+        <div class="analysis-switches">
+          <div class="switch-group">
+            <span class="switch-label">排行</span>
+            <SegmentedControl
+              :items="topMetricItems"
+              :model-value="topMetric"
+              aria-label="站点排行指标"
+              @update:model-value="onTopMetricChange"
+            />
+          </div>
+          <div class="switch-group">
+            <span class="switch-label">周期</span>
             <SegmentedControl
               :items="topRangeItems"
               :model-value="topRange"
-              aria-label="热门站点时间范围"
+              aria-label="站点排行时间范围"
               @update:model-value="onTopRangeChange"
             />
           </div>
+        </div>
+      </div>
 
-          <SegmentedControl
-            block
-            :items="topMetricItems"
-            :model-value="topMetric"
-            aria-label="热门站点排序指标"
-            @update:model-value="onTopMetricChange"
+      <div class="filter-row">
+        <SearchInput
+          v-model="hostFilter"
+          placeholder="搜索域名…"
+          @search="onHostSearch"
+        />
+        <div class="filter-sel">
+          <AppSelect
+            :model-value="userFilter"
+            :options="userOptions"
+            label="筛选用户"
+            @update:model-value="onUserFilter"
           />
+        </div>
+        <div class="filter-sel">
+          <AppSelect
+            :model-value="serverFilter"
+            :options="serverOptions"
+            label="筛选服务器"
+            @update:model-value="onServerFilter"
+          />
+        </div>
+        <div class="filter-sel">
+          <AppSelect
+            :model-value="nodeFilter"
+            :options="nodeOptions"
+            label="筛选节点"
+            @update:model-value="onNodeFilter"
+          />
+        </div>
+        <input
+          v-model="fromInput"
+          type="datetime-local"
+          class="dt-inp"
+          aria-label="开始时间"
+          title="开始时间"
+          @change="applyListFilters"
+        >
+        <input
+          v-model="toInput"
+          type="datetime-local"
+          class="dt-inp"
+          aria-label="结束时间"
+          title="结束时间"
+          @change="applyListFilters"
+        >
+        <button
+          v-if="hasFilters"
+          type="button"
+          class="btn ghost small"
+          @click="resetFilters"
+        >
+          <X :size="13" />
+          重置
+        </button>
+      </div>
+    </section>
 
-          <p class="top-scope">
-            {{ topScopeHint }}
+    <section class="analysis-card card">
+      <div class="analysis-card-head">
+        <div>
+          <div class="title-with-badge">
+            <h2 class="card-title">
+              热门站点分析
+            </h2>
+            <span class="count-badge">{{ topHosts.length }} 个站点</span>
+          </div>
+          <p class="card-sub">
+            近 {{ topRange }} 天的站点聚合结果，点击任意站点查看连接明细
           </p>
         </div>
+        <span class="analysis-note">数据按当前范围实时聚合</span>
+      </div>
 
-        <ErrorBanner
-          v-if="topError"
-          :message="topError"
-          @dismiss="topError = ''"
-        />
+      <ErrorBanner
+        v-if="topError"
+        :message="topError"
+        @dismiss="topError = ''"
+      />
 
-        <div class="top-scroll">
-          <TopHostsRank
-            :items="topHosts"
-            :metric="topMetric"
-            :range-days="Number(topRange)"
-            :loading="topLoading"
-            layout="list"
-            :active-host="hostFilter.trim()"
-            :skeleton-rows="6"
-            empty-title="暂无站点聚合数据"
-            :empty-hint="`近 ${topRange} 天内暂无匹配的访问统计`"
-            @select="pickHost"
-          />
-        </div>
-      </aside>
+      <TopHostsRank
+        :items="topHosts"
+        :metric="topMetric"
+        :range-days="Number(topRange)"
+        :loading="topLoading"
+        layout="grid"
+        :active-host="hostFilter.trim()"
+        :skeleton-rows="6"
+        empty-title="暂无站点聚合数据"
+        :empty-hint="`近 ${topRange} 天内暂无匹配的站点统计，可直接打开访问明细查看记录`"
+        show-drill-cue
+        @select="pickHost"
+      />
 
-      <!-- Right main visits table & filters -->
-      <div class="visits-main">
-        <div class="table-toolbar">
-          <SearchInput
-            v-model="hostFilter"
-            placeholder="搜索域名…"
-            @search="applyListFilters"
-          />
-          <div class="filter-sel">
-            <AppSelect
-              :model-value="userFilter"
-              :options="userOptions"
-              label="筛选用户"
-              @update:model-value="onUserFilter"
-            />
-          </div>
-          <div class="filter-sel">
-            <AppSelect
-              :model-value="serverFilter"
-              :options="serverOptions"
-              label="筛选服务器"
-              @update:model-value="onServerFilter"
-            />
-          </div>
-          <div class="filter-sel">
-            <AppSelect
-              :model-value="nodeFilter"
-              :options="nodeOptions"
-              label="筛选节点"
-              @update:model-value="onNodeFilter"
-            />
-          </div>
-          <input
-            v-model="fromInput"
-            type="datetime-local"
-            class="dt-inp"
-            aria-label="开始时间"
-            title="开始时间"
-            @change="applyListFilters"
-          >
-          <input
-            v-model="toInput"
-            type="datetime-local"
-            class="dt-inp"
-            aria-label="结束时间"
-            title="结束时间"
-            @change="applyListFilters"
-          >
-          <button
-            v-if="hasFilters"
-            type="button"
-            class="btn ghost small"
-            @click="resetFilters"
-          >
-            <X :size="13" />
-            重置
-          </button>
-        </div>
-
-        <DataTable
-          :columns="columns"
-          :rows="items"
-          :row-key="(row) => row.id"
-          :loading="loading"
-          aria-label="访问明细表格"
+      <div
+        v-if="!detailsRevealed"
+        class="analysis-footer"
+      >
+        <span class="text-secondary">排行用于比较站点使用情况，明细将在钻取后展开。</span>
+        <button
+          type="button"
+          class="btn outline small"
+          @click="revealDetails()"
         >
-          <template #cell-created_at="{ row }">
-            <span class="mono text-secondary">{{ formatDateTime(row.created_at) }}</span>
-          </template>
-          <template #cell-username="{ row }">
-            <RouterLink
-              :to="`/users/${row.user_id}`"
-              class="user-cell"
-            >
-              <span
-                class="mono-avatar tiny"
-                :style="{ background: avatarColor(row.user_id) }"
-              >{{ nameInitials(row.username) }}</span>
-              <span>{{ row.username }}</span>
-            </RouterLink>
-          </template>
-          <template #cell-target="{ row }">
-            <span class="mono">{{ formatTarget(row) }}</span>
-          </template>
-          <template #cell-network="{ row }">
-            <span
-              class="net-pill"
-              :class="row.network?.toLowerCase()"
-            >{{ row.network || '—' }}</span>
-          </template>
-          <template #cell-traffic="{ row }">
-            <span
-              class="mono text-secondary"
-              :title="visitTrafficTitle(row)"
-            >{{ visitTraffic(row) }}</span>
-          </template>
-          <template #cell-node_name="{ row }">
-            <div class="node-col">
-              <span>{{ row.node_name || '—' }}</span>
-              <RouterLink
-                :to="`/servers/${row.server_id}`"
-                class="srv-sub"
-              >
-                {{ row.server_name }}
-              </RouterLink>
-            </div>
-          </template>
-          <template #cell-client_ip="{ row }">
-            <span class="mono text-secondary">{{ row.client_ip || '—' }}</span>
-          </template>
-          <template #empty>
-            没有符合条件的访问记录
-          </template>
-        </DataTable>
+          查看访问明细
+        </button>
+      </div>
+    </section>
 
+    <section
+      v-if="detailsRevealed"
+      ref="detailsRef"
+      class="details-card card card-flush"
+      aria-labelledby="visit-details-title"
+    >
+      <div class="card-flush-head details-head">
+        <div class="details-title">
+          <div class="title-with-badge">
+            <h2
+              id="visit-details-title"
+              class="card-title"
+            >
+              访问明细
+            </h2>
+            <span class="count-badge">{{ total.toLocaleString() }} 条</span>
+          </div>
+          <span class="card-sub">{{ detailsHint }}</span>
+        </div>
+        <button
+          v-if="hostFilter"
+          type="button"
+          class="active-host-chip"
+          title="清除域名筛选"
+          @click="clearHostFilter"
+        >
+          <span class="chip-label">域名</span>
+          <span class="mono chip-val">{{ hostFilter }}</span>
+          <X :size="12" />
+        </button>
+      </div>
+
+      <DataTable
+        :columns="columns"
+        :rows="items"
+        :row-key="(row) => row.id"
+        :loading="loading"
+        :bordered="false"
+        aria-label="访问明细表格"
+      >
+        <template #cell-created_at="{ row }">
+          <span class="mono text-secondary">{{ formatDateTime(row.created_at) }}</span>
+        </template>
+        <template #cell-username="{ row }">
+          <RouterLink
+            :to="`/users/${row.user_id}`"
+            class="user-cell"
+          >
+            <span
+              class="mono-avatar tiny"
+              :style="{ background: avatarColor(row.user_id) }"
+            >{{ nameInitials(row.username) }}</span>
+            <span>{{ row.username }}</span>
+          </RouterLink>
+        </template>
+        <template #cell-target="{ row }">
+          <span class="mono">{{ formatTarget(row) }}</span>
+        </template>
+        <template #cell-network="{ row }">
+          <span
+            class="net-pill"
+            :class="row.network?.toLowerCase()"
+          >{{ row.network || '—' }}</span>
+        </template>
+        <template #cell-traffic="{ row }">
+          <span
+            class="mono text-secondary"
+            :title="visitTrafficTitle(row)"
+          >{{ visitTraffic(row) }}</span>
+        </template>
+        <template #cell-node_name="{ row }">
+          <div class="node-col">
+            <span>{{ row.node_name || '—' }}</span>
+            <RouterLink
+              :to="`/servers/${row.server_id}`"
+              class="srv-sub"
+            >
+              {{ row.server_name }}
+            </RouterLink>
+          </div>
+        </template>
+        <template #cell-client_ip="{ row }">
+          <span class="mono text-secondary">{{ row.client_ip || '—' }}</span>
+        </template>
+        <template #empty>
+          {{ hostFilter ? `未找到包含「${hostFilter}」的访问记录` : '没有符合条件的访问记录' }}
+        </template>
+      </DataTable>
+
+      <div
+        v-if="total > 0 || page > 1"
+        class="records-footer"
+      >
         <TablePaginator
           :page="page"
           :page-size="pageSize"
@@ -515,71 +596,77 @@ onUnmounted(() => {
           @change="onPageChange"
         />
       </div>
-    </div>
+    </section>
   </section>
 </template>
 
 <style scoped>
-.visits-layout {
-  display: grid;
-  grid-template-columns: 344px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.top-card {
-  position: sticky;
-  top: calc(var(--shell-toolbar-offset) + 16px);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-height: calc(100vh - var(--shell-toolbar-offset) - 32px);
-}
-
-.top-header {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  flex: none;
-}
-
-.top-title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.top-title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
+.visits-page {
   min-width: 0;
 }
 
-.top-title-group .card-title {
-  margin: 0;
+.analysis-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 16px;
 }
 
-.top-scope {
-  margin: -2px 0 0;
-  font-size: 11.5px;
-  color: var(--color-text-secondary);
+.toolbar-row,
+.filter-row,
+.analysis-card-head,
+.analysis-footer,
+.details-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.toolbar-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.toolbar-copy strong {
   overflow: hidden;
+  color: var(--color-text);
+  font-size: 12.5px;
+  font-weight: 560;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.top-scroll {
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  margin: 0 -4px;
-  padding: 0 4px 2px;
+.toolbar-copy .section-kicker {
+  margin-bottom: 0;
 }
 
-.visits-main {
-  min-width: 0;
+.analysis-switches {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  flex: none;
+}
+
+.switch-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.switch-label {
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.filter-row {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
 }
 
 .filter-sel {
@@ -591,6 +678,90 @@ onUnmounted(() => {
   min-height: 32px;
   padding: 4px 8px;
   font-size: 12px;
+}
+
+.analysis-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.analysis-card-head {
+  align-items: flex-start;
+}
+
+.title-with-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.title-with-badge .card-title {
+  margin: 0;
+}
+
+.analysis-note {
+  flex: none;
+  color: var(--color-text-faint);
+  font-size: 11px;
+}
+
+.analysis-footer {
+  padding-top: 2px;
+  border-top: 1px solid var(--color-border);
+  font-size: 12px;
+}
+
+.details-card {
+  margin-top: 16px;
+  scroll-margin-top: calc(var(--shell-toolbar-offset) + 16px);
+}
+
+.details-title {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.details-head {
+  align-items: flex-start;
+}
+
+.active-host-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(360px, 100%);
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-full);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.active-host-chip:hover {
+  border-color: var(--color-accent);
+}
+
+.chip-label {
+  flex: none;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.chip-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .user-cell {
@@ -617,26 +788,56 @@ onUnmounted(() => {
   color: var(--color-text-secondary);
 }
 
-@media (max-width: 1220px) {
-  .visits-layout {
-    grid-template-columns: minmax(0, 1fr);
+.records-footer {
+  padding: 0 18px 14px;
+  border-top: 1px solid var(--color-border);
+}
+
+@media (max-width: 900px) {
+  .toolbar-row,
+  .analysis-card-head,
+  .analysis-footer,
+  .details-head {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
-  .top-card {
-    position: static;
-    max-height: none;
+  .analysis-switches {
+    width: 100%;
+    justify-content: space-between;
   }
 
-  .top-scroll {
-    overflow: visible;
-    margin: 0;
-    padding: 0;
+  .analysis-note {
+    display: none;
+  }
+
+  .active-host-chip {
+    max-width: 100%;
   }
 }
 
 @media (max-width: 700px) {
+  .analysis-toolbar {
+    padding: 14px;
+  }
+
+  .analysis-switches {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .switch-group {
+    justify-content: space-between;
+    width: 100%;
+  }
+
   .filter-sel,
   .dt-inp {
+    width: 100%;
+  }
+
+  .analysis-footer .btn {
     width: 100%;
   }
 }

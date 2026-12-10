@@ -1,0 +1,7 @@
+{"file":".trellis/spec/frontend/index.md","reason":"Frontend package spec index and pre-development conventions for Vue page work."}
+{"file":".trellis/spec/frontend/directory-structure.md","reason":"Frontend ownership boundaries, semantic tokens, responsive table and shell constraints."}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Shared component contracts for PageHeader, DataTable, TopHostsRank usage, states and accessibility."}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"Strict TypeScript and API type ownership requirements."}
+{"file":".trellis/spec/guides/index.md","reason":"Shared thinking guide index required for development."}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"Reuse existing ranking/table/filter components instead of duplicating logic."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Validate the unchanged API-to-page data flow and boundaries."}

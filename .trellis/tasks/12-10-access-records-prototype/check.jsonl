@@ -1,0 +1,7 @@
+{"file":".trellis/spec/frontend/index.md","reason":"Frontend quality and applicable spec entry point for the final review."}
+{"file":".trellis/spec/frontend/directory-structure.md","reason":"Review semantic token, responsive layout, and DataTable ownership requirements."}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Review component contracts, loading/empty/error states, stable row keys, and accessibility."}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"Review strict typing and API contract ownership."}
+{"file":".trellis/spec/guides/index.md","reason":"Shared thinking guide entry point."}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"Check for duplicated ranking/filter/table logic."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Check frontend data-flow compatibility with existing visit API contracts."}
