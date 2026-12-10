@@ -449,3 +449,37 @@ Session summary was not supplied.
 ### Status
 
 [OK] **Completed**
+
+
+## Session 16: 管理员会话 cookie 持久化修复
+
+**Date**: 2026-12-10
+**Task**: 管理员会话 cookie 持久化修复
+**Branch**: `main`
+
+### Summary
+
+panel_session 此前无 Max-Age，属浏览器会话 cookie，关浏览器即丢 token 被迫重登（服务端 24h 滑动会话仍在）。登录时设 Max-Age=会话 TTL，requireAdmin 在每次认证请求后重发 cookie 使其与 DB 过期同步滑动；回归测试在旧代码上确实失败。
+
+### Main Changes
+
+- adminauth.SetSessionCookie 增加 ttl 参数写入 Max-Age；requireAdmin 在 Resolve 成功后重发 cookie（internal/web/web.go），登录调用点传 sessions.TTL；测试断言 Max-Age（login=3600、me 重发同 token）且经 HEAD worktree 验证非永真测试
+- 同步 docs/api-contract.md（cookie 持久化 + 逐请求重发）与 .trellis/spec/backend/error-handling.md（401 表格 + Tests Required）
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5b9ac53` | (see git log) |
+
+### Testing
+
+- [OK] go build/vet/gofmt 干净；go test -count=1 ./... 全绿（含 adminauth、web）；暂未部署：面板容器仍跑旧代码，需 rebuild-dev.sh 后生效
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 考虑前端 hydrate 区分 401 与网络/5xx，避免面板重启瞬间跳登录页
