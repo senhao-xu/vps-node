@@ -22,6 +22,7 @@ const (
 	maxPermanentTrafficRetries = 2
 	shutdownFlushTimeout       = 5 * time.Second
 	trackerIdlePollInterval    = 100 * time.Millisecond
+	publicIPRefreshMinInterval = 5 * time.Second
 )
 
 type Kernel interface {
@@ -66,6 +67,11 @@ type Loop struct {
 	forceApply         bool
 	seenDetectionEpoch int64
 	nudgeDetect        func()
+
+	publicIPRefreshPending    bool
+	publicIPRefreshAckPending bool
+	lastPublicIPRefresh       time.Time
+	nudgeHeartbeat            func()
 }
 
 type MetricsSource interface {
@@ -130,9 +136,16 @@ func (l *Loop) Run(ctx context.Context) error {
 		default:
 		}
 	}
+	hbNow := make(chan struct{}, 1)
 
 	l.mu.Lock()
 	l.awaitingHeartbeat = true
+	l.nudgeHeartbeat = func() {
+		select {
+		case hbNow <- struct{}{}:
+		default:
+		}
+	}
 	l.mu.Unlock()
 
 	if _, err := l.heartbeatPass(ctx, nudge); err != nil {
@@ -174,6 +187,13 @@ func (l *Loop) Run(ctx context.Context) error {
 			l.syncPass(ctx)
 		case <-syncNow:
 			l.syncPass(ctx)
+		case <-hbNow:
+			if _, err := l.heartbeatPass(ctx, nudge); err != nil {
+				if l.kernel != nil {
+					_ = l.kernel.Stop()
+				}
+				return err
+			}
 		case <-telemetryTicker.C:
 			l.telemetryPass(ctx)
 		}
@@ -198,6 +218,11 @@ func (l *Loop) SyncOnce(ctx context.Context) {
 
 func (l *Loop) TelemetryOnce(ctx context.Context) {
 	l.telemetryPass(ctx)
+}
+
+func (l *Loop) HeartbeatOnce(ctx context.Context) error {
+	_, err := l.heartbeatPass(ctx, nil)
+	return err
 }
 
 func positiveDuration(d, fallback time.Duration) time.Duration {
@@ -275,8 +300,16 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		}
 		m = collected
 	}
+	now := time.Now()
 	l.mu.Lock()
 	lastErr := l.lastApplyError
+	probe := l.publicIPRefreshPending && now.Sub(l.lastPublicIPRefresh) >= publicIPRefreshMinInterval
+	if probe {
+		l.publicIPRefreshPending = false
+		l.lastPublicIPRefresh = now
+	}
+	refreshed := probe || l.publicIPRefreshAckPending
+	l.publicIPRefreshAckPending = refreshed
 	l.mu.Unlock()
 
 	req := agentclient.HeartbeatRequest{
@@ -287,12 +320,16 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		UptimeSeconds:  m.UptimeSeconds,
 		LastApplyError: lastErr,
 	}
+	if probe && l.publicIP != nil {
+		l.publicIP.Invalidate()
+	}
 	if l.publicIP != nil {
 		req.PublicIP = l.publicIP.Get(ctx)
 		ipv6 := l.publicIP.Get6(ctx)
 		req.PublicIPv6 = ipv6.Address
 		req.PublicIPv6ProbeFailed = ipv6.ProbeFailed
 	}
+	req.PublicIPRefreshed = refreshed
 	resp, err := l.client.Heartbeat(ctx, req)
 	if err != nil {
 		l.logger.Warn("heartbeat failed", "error", err)
@@ -303,13 +340,39 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	}
 	l.reconcileSeq(resp)
 	l.observeDetectionEpoch(resp.DetectionEpoch)
-	if resp.ServerRevision > l.state.AppliedRevision {
+	l.mu.Lock()
+	l.publicIPRefreshAckPending = false
+	l.mu.Unlock()
+	if resp.ServerRevision > l.state.AppliedRevision && nudge != nil {
 		nudge()
+	}
+	if resp.RefreshPublicIP {
+		l.requestPublicIPRefresh(time.Now())
 	}
 	if resp.HeartbeatIntervalSeconds > 0 {
 		return time.Duration(resp.HeartbeatIntervalSeconds) * time.Second, nil
 	}
 	return 0, nil
+}
+
+// requestPublicIPRefresh remembers a refresh command from the heartbeat
+// response and asks Run for an immediate heartbeat, unless a forced probe
+// started within publicIPRefreshMinInterval. A panel that commands on every
+// response therefore cannot drive a tight heartbeat-probe loop: fast probes
+// are limited to one per heartbeat period, and slow ones never overlap. The
+// command is never dropped; a regular heartbeat takes it once the window has
+// passed.
+func (l *Loop) requestPublicIPRefresh(now time.Time) {
+	l.mu.Lock()
+	l.publicIPRefreshPending = true
+	var nudge func()
+	if now.Sub(l.lastPublicIPRefresh) >= publicIPRefreshMinInterval {
+		nudge = l.nudgeHeartbeat
+	}
+	l.mu.Unlock()
+	if nudge != nil {
+		nudge()
+	}
 }
 
 func (l *Loop) reconcileSeq(resp *agentclient.HeartbeatResponse) {

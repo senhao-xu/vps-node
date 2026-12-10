@@ -35,6 +35,7 @@ import ProgressBar from '@/components/ProgressBar.vue'
 import ServerBillingDialog from '@/components/ServerBillingDialog.vue'
 import ServerDetectionsPanel from '@/components/ServerDetectionsPanel.vue'
 import ServerFormDialog from '@/components/ServerFormDialog.vue'
+import ServerPublicIPRefreshButton from '@/components/ServerPublicIPRefreshButton.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TablePaginator from '@/components/TablePaginator.vue'
 import TrafficTrendCard from '@/components/TrafficTrendCard.vue'
@@ -713,10 +714,22 @@ onMounted(() => {
               <h2 class="card-title">
                 网络与标识
               </h2>
-              <span
-                v-if="server.region"
-                class="flag-badge"
-              >{{ regionCode(server.region, server.name) }}</span>
+              <div class="card-head-actions">
+                <span
+                  v-if="server.region"
+                  class="flag-badge"
+                >{{ regionCode(server.region, server.name) }}</span>
+                <!-- Keyed per server so a switch remounts it and cancels the
+                  wait; the old server stays displayed until the new detail
+                  loads, hence the id guard. -->
+                <ServerPublicIPRefreshButton
+                  v-if="server.id === serverId"
+                  :key="server.id"
+                  :server-id="server.id"
+                  :synced-at="server.public_ip_refreshed_at"
+                  @updated="server = $event"
+                />
+              </div>
             </div>
 
             <dl class="kv-compact">

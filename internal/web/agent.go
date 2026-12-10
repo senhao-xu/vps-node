@@ -80,6 +80,9 @@ type heartbeatRequest struct {
 	// ReportedIPv6ProbeFailed marks an inconclusive IPv6 lookup on the agent:
 	// an IPv6 route exists but the probe could not confirm an address.
 	ReportedIPv6ProbeFailed bool `json:"public_ipv6_probe_failed"`
+	// ReportedIPRefreshed marks the addresses of this heartbeat as the outcome
+	// of a forced re-probe the panel requested through refresh_public_ip.
+	ReportedIPRefreshed bool `json:"public_ip_refreshed"`
 }
 
 // maxLastApplyErrorBytes bounds the heartbeat-reported apply error stored on
@@ -128,6 +131,9 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if req.ReportedIPRefreshed {
+		h.publicIPRefresh.markRefreshed(serverID, time.Now().UTC())
+	}
 	revision, err := h.repo.GetServerRevision(r.Context(), serverID)
 	if err != nil {
 		writeErr(w, err)
@@ -153,7 +159,7 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":                         true,
 		"server_id":                  serverID,
 		"server_revision":            revision,
@@ -162,7 +168,11 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"device_seq":                 deviceSeq,
 		"visit_seq":                  visitSeq,
 		"detection_epoch":            detectionEpoch,
-	})
+	}
+	if h.publicIPRefresh.deliver(serverID) {
+		resp["refresh_public_ip"] = true
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
 func validPercent(v float64) bool {

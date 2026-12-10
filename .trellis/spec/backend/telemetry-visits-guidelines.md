@@ -37,8 +37,16 @@
   must NOT double-count bytes (same tx as the marker).
 - Collection switch: `collection.visits` gates the whole visit+traffic stream
   (disabled → agent told `accepted:false`, no retry).
-- Retention: `visit_records` → `retention.visit_days`; `visit_daily_domains` →
-  `retention.visit_aggregate_days` (existing janitor sweeps, no new cleanup path).
+- Retention: `visit_records` → `retention.visit_days` (default `30`);
+  `visit_daily_domains` → `retention.visit_aggregate_days` (default `90`)
+  (existing janitor sweeps, no new cleanup path). Each default is hardcoded
+  in two places that must change together: `settingsFromMap`
+  (`internal/web/web.go`, what `GET /api/settings` returns) and `Sweep`
+  (`internal/janitor/janitor.go`, the fallback the sweeper applies);
+  `web/src/pages/SettingsPage.vue` mirrors them as the form default. An
+  upgrade never rewrites an already stored value: a deployment that saved
+  the settings page while the `retention.visit_days` default was still 7
+  keeps that stored 7 until an administrator changes it.
 
 ### 4. Validation & Error Matrix
 - `upload < 0` or `download < 0` → `422 invalid_request`.

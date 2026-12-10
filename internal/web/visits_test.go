@@ -115,7 +115,7 @@ func TestVisitQueriesAndSettings(t *testing.T) {
 		t.Fatalf("settings get: %d %s", resp.StatusCode, body)
 	}
 	settings := jsonMap(t, body)
-	if settings["collection_visits"] != true || settings["retention_visit_days"].(float64) != 7 || settings["retention_visit_aggregate_days"].(float64) != 90 {
+	if settings["collection_visits"] != true || settings["retention_visit_days"].(float64) != 30 || settings["retention_visit_aggregate_days"].(float64) != 90 {
 		t.Fatalf("unexpected visit settings defaults: %s", body)
 	}
 

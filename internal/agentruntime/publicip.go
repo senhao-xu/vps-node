@@ -85,6 +85,19 @@ func (p *PublicIPProvider) Get6(ctx context.Context) PublicIPResult {
 	return p.lookup(ctx, p.staticIPv6, p.url6, &p.v6, true)
 }
 
+// Invalidate expires the cached result of both address families so the next
+// lookup probes again instead of serving the 30-minute cache or the 5-minute
+// failure backoff. The last confirmed addresses are kept: a probe that fails
+// after an invalidation still reports them, flagged as unconfirmed.
+func (p *PublicIPProvider) Invalidate() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.v4.fetchedAt = time.Time{}
+	p.v4.failedAt = time.Time{}
+	p.v6.fetchedAt = time.Time{}
+	p.v6.failedAt = time.Time{}
+}
+
 // hasIPv6Route reports whether this host has a route to a global IPv6 address.
 // Connecting a UDP socket only makes the kernel resolve the route: no neighbor
 // discovery runs and no packet is sent, so it returns immediately either way.

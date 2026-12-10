@@ -266,6 +266,11 @@ export type ServerDetail = Server & {
   revision: number
   agent: AgentInfo | null
   nodes: NodeBrief[]
+  /**
+   * When the agent last completed an on-demand public IP refresh (RFC3339Nano,
+   * UTC). Null until the first one in the current panel process.
+   */
+  public_ip_refreshed_at: string | null
 }
 
 export type CreateServerResult = Server & { agent_key: string }

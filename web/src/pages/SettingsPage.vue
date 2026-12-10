@@ -26,7 +26,7 @@ const activeSection = ref<SectionKey>('retention')
 
 const form = reactive<Settings>({
   retention_aggregate_days: 90,
-  retention_visit_days: 7,
+  retention_visit_days: 30,
   retention_visit_aggregate_days: 90,
   collection_visits: true,
   server_offline_after_seconds: 60,

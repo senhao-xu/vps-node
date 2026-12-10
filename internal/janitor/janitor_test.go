@@ -189,6 +189,7 @@ func TestSweepRemovesExpiredVisits(t *testing.T) {
 			t.Fatalf("seed visit record: %v", err)
 		}
 	}
+	seedVisit(now.AddDate(0, 0, -40))
 	seedVisit(now.AddDate(0, 0, -10))
 	seedVisit(now.AddDate(0, 0, -1))
 
@@ -220,8 +221,8 @@ func TestSweepRemovesExpiredVisits(t *testing.T) {
 		t.Fatalf("sweep: %v", err)
 	}
 
-	if got := mustCount(t, f, `SELECT COUNT(*) FROM visit_records`); got != 1 {
-		t.Fatalf("expected 1 recent visit record to survive, got %d", got)
+	if got := mustCount(t, f, `SELECT COUNT(*) FROM visit_records`); got != 2 {
+		t.Fatalf("expected the 10-day and 1-day old visit records to survive the default 30-day retention, got %d", got)
 	}
 	if got := mustCount(t, f, `SELECT COUNT(*) FROM visit_daily_domains`); got != 1 {
 		t.Fatalf("expected 1 recent daily aggregate to survive, got %d", got)

@@ -190,6 +190,10 @@ func (h *Handler) handleServerGet(w http.ResponseWriter, r *http.Request) {
 		Agent:     agent,
 		Nodes:     toNodeDTOs(nodes),
 	}
+	if at, ok := h.publicIPRefresh.refreshedAt(id); ok {
+		refreshedAt := at.UTC().Format(time.RFC3339Nano)
+		dto.PublicIPRefreshedAt = &refreshedAt
+	}
 	dto.MonthlyUploadBytes, dto.MonthlyDownloadBytes, dto.MonthlyUsedBytes, err = h.repo.ServerMonthlyUsage(r.Context(), s, time.Now())
 	if err != nil {
 		writeErr(w, err)
@@ -399,6 +403,7 @@ func (h *Handler) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	h.publicIPRefresh.forget(id)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{})
 }
 

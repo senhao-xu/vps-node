@@ -50,6 +50,10 @@ export function generateAgentKey(serverId: number): Promise<AgentKeyResult> {
   return request<AgentKeyResult>(`/api/servers/${serverId}/agent-key`, { method: 'POST' })
 }
 
+export function refreshServerPublicIp(serverId: number): Promise<{ queued: boolean }> {
+  return request<{ queued: boolean }>(`/api/servers/${serverId}/public-ip/refresh`, { method: 'POST' })
+}
+
 export async function reorderServers(ids: number[]): Promise<void> {
   await request<unknown>('/api/servers/order', { method: 'PUT', body: { ids } })
 }

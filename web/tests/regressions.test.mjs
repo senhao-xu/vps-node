@@ -540,7 +540,7 @@ test('UserVisits drills down from top host to filtered records and resets on use
     [
       'activeTab', 'topMetric', 'hostFilter', 'appliedHost', 'page', 'total',
       'overallTotal', 'headerCount', 'items', 'topHosts',
-      'reload', 'selectHost', 'clearHostFilter',
+      'reload', 'selectHost', 'clearHostFilter', 'onTopRangeChange', 'topRange',
     ],
   )
 
@@ -548,6 +548,8 @@ test('UserVisits drills down from top host to filtered records and resets on use
   assert.equal(ui.topMetric.value, 'traffic')
 
   ui.reload()
+  // The site ranking defaults to a 30-day window and always passes it explicitly.
+  assert.equal(topCalls[0].params.days, 30)
   assert.equal(topCalls[0].params.metric, 'traffic')
   assert.equal(topCalls[0].params.userId, 10)
   visitCalls[0].resolve({ items: [{ id: 1, dest_host: 'a.example' }], total: 42 })
@@ -585,6 +587,24 @@ test('UserVisits drills down from top host to filtered records and resets on use
   await tick()
   assert.equal(ui.items.value[0].dest_host, 'b.example')
   assert.equal(ui.headerCount.value, 3)
+
+  // The other ranges stay selectable and are passed through unchanged.
+  ui.onTopRangeChange('7')
+  assert.equal(ui.topRange.value, '7')
+  assert.equal(topCalls[2].params.days, 7)
+  ui.onTopRangeChange('90')
+  assert.equal(ui.topRange.value, '90')
+  assert.equal(topCalls[3].params.days, 90)
+})
+
+// The fixture above only mounts components/, so the defaults living in pages
+// are pinned from source. They must stay in step with the UserVisits default
+// and with the retention_visit_days default of GET /api/settings.
+test('VisitsPage and SettingsPage default to the 30-day visit window', () => {
+  const visits = readFileSync(new URL('../src/pages/VisitsPage.vue', import.meta.url), 'utf8')
+  assert.match(visits, /const topRange = ref<TopHostRange>\('30'\)/)
+  const settings = readFileSync(new URL('../src/pages/SettingsPage.vue', import.meta.url), 'utf8')
+  assert.match(settings, /retention_visit_days: 30,/)
 })
 
 test('TopHostsRank handles zero-byte historical hosts without NaN', t => {
@@ -692,4 +712,305 @@ test('a stored node IPv6 address is never replaced and the prefill follows the f
   stale.ipv6Enabled.value = true
   await tick()
   assert.equal(stale.ipv6Address.value, '2001:db8::1')
+})
+
+class FakeApiError extends Error {
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+// Manual clock for the public IP refresh wait: the component reads its
+// deadline through Date.now() and schedules polls with setTimeout.
+function fakeClock() {
+  let now = 1000000
+  let nextId = 1
+  const timers = new Map()
+  return {
+    globals: {
+      Date: { now: () => now },
+      setTimeout: (fn, delay) => {
+        const id = nextId++
+        timers.set(id, { fn, at: now + delay })
+        return id
+      },
+      clearTimeout: id => {
+        timers.delete(id)
+      },
+    },
+    async advance(ms) {
+      now += ms
+      for (const [id, timer] of [...timers]) {
+        if (timer.at <= now) {
+          timers.delete(id)
+          timer.fn()
+        }
+      }
+      await tick()
+    },
+    pending: () => timers.size,
+  }
+}
+
+const SYNCED_MESSAGE = '公网 IPv4 / IPv6 已同步'
+const NO_RESPONSE_MESSAGE = 'Agent 未响应公网 IP 同步，请确认 Agent 在线且为最新版本'
+// 60s deadline polled every 2.5s.
+const WAIT_POLLS = 24
+
+function refreshButton(t, mocks = {}) {
+  const clock = fakeClock()
+  let unmount = () => {}
+  const ui = component(
+    t,
+    'ServerPublicIPRefreshButton',
+    { serverId: 7, syncedAt: null },
+    {
+      ...clock.globals,
+      onUnmounted: cb => {
+        unmount = cb
+      },
+      useToastStore: () => ({ show: (message, tone) => toasts.push({ message, tone }) }),
+      ApiError: FakeApiError,
+      errorMessage: err => err.message,
+      refreshServerPublicIp: async () => ({ queued: true }),
+      getServer: async () => {
+        throw new Error('getServer must be mocked')
+      },
+      ...mocks,
+    },
+    ['refresh', 'refreshing', 'pollTimer'],
+  )
+  return { ...ui, unmount: () => unmount(), clock }
+}
+
+test('ServerPublicIPRefreshButton polls until the agent reports and emits every poll', async t => {
+  toasts = []
+  const posts = []
+  const polls = []
+  const ui = refreshButton(t, {
+    refreshServerPublicIp: async serverId => {
+      posts.push(serverId)
+      return { queued: true }
+    },
+    getServer: serverId => {
+      const pending = deferred()
+      polls.push({ serverId, ...pending })
+      return pending.promise
+    },
+  })
+
+  const waiting = ui.refresh()
+  assert.equal(ui.refreshing.value, true)
+  // A second click while waiting is ignored.
+  await ui.refresh()
+  await waiting
+  assert.deepEqual(posts, [7])
+  assert.notEqual(ui.pollTimer.value, null)
+  assert.equal(polls.length, 0)
+
+  await ui.clock.advance(2500)
+  assert.equal(polls.length, 1)
+  assert.equal(polls[0].serverId, 7)
+  const pendingReport = { id: 7, observed_ip: '203.0.113.7', public_ip_refreshed_at: null }
+  polls[0].resolve(pendingReport)
+  await tick()
+  // Every poll refreshes the card, even before the agent has reported.
+  assert.deepEqual(ui.emitted, [['updated', pendingReport]])
+  assert.equal(ui.refreshing.value, true)
+  assert.deepEqual(toasts, [])
+
+  // The page adopted the polled detail; the baseline is the click-time value.
+  ui.props.syncedAt = pendingReport.public_ip_refreshed_at
+  await ui.clock.advance(2500)
+  assert.equal(polls.length, 2)
+  const synced = { id: 7, observed_ip: '198.51.100.4', public_ip_refreshed_at: '2026-12-10T10:00:00.123456789Z' }
+  polls[1].resolve(synced)
+  await tick()
+  assert.equal(ui.refreshing.value, false)
+  assert.equal(ui.pollTimer.value, null)
+  assert.equal(ui.clock.pending(), 0)
+  assert.deepEqual(toasts, [{ message: SYNCED_MESSAGE, tone: 'success' }])
+  assert.deepEqual(ui.emitted, [
+    ['updated', pendingReport],
+    ['updated', synced],
+  ])
+
+  // A finished wait leaves nothing running behind.
+  await ui.clock.advance(60000)
+  assert.equal(polls.length, 2)
+})
+
+test('ServerPublicIPRefreshButton waits for the report time to move off the click-time value', async t => {
+  toasts = []
+  const polls = []
+  const ui = refreshButton(t, {
+    getServer: () => {
+      const pending = deferred()
+      polls.push(pending)
+      return pending.promise
+    },
+  })
+  const earlier = '2026-12-10T09:00:00.000000000Z'
+  ui.props.syncedAt = earlier
+
+  await ui.refresh()
+  // An unchanged report time (an earlier refresh of this process) is not
+  // the answer to this request.
+  await ui.clock.advance(2500)
+  polls[0].resolve({ id: 7, observed_ip: '198.51.100.4', public_ip_refreshed_at: earlier })
+  await tick()
+  assert.equal(ui.refreshing.value, true)
+  assert.deepEqual(toasts, [])
+
+  await ui.clock.advance(2500)
+  polls[1].resolve({ id: 7, observed_ip: '198.51.100.4', public_ip_refreshed_at: '2026-12-10T09:00:01.000000000Z' })
+  await tick()
+  assert.equal(ui.refreshing.value, false)
+  assert.deepEqual(toasts, [{ message: SYNCED_MESSAGE, tone: 'success' }])
+})
+
+test('ServerPublicIPRefreshButton gives up with a hint when the agent never reports', async t => {
+  toasts = []
+  let polls = 0
+  const ui = refreshButton(t, {
+    getServer: async () => {
+      polls += 1
+      return { id: 7, public_ip_refreshed_at: null }
+    },
+  })
+  await ui.refresh()
+  for (let i = 0; i < WAIT_POLLS; i += 1) await ui.clock.advance(2500)
+
+  assert.equal(polls, WAIT_POLLS)
+  assert.equal(ui.refreshing.value, false)
+  assert.equal(ui.pollTimer.value, null)
+  assert.equal(ui.clock.pending(), 0)
+  assert.deepEqual(toasts, [{ message: NO_RESPONSE_MESSAGE, tone: undefined }])
+  await ui.clock.advance(60000)
+  assert.equal(polls, WAIT_POLLS)
+})
+
+test('ServerPublicIPRefreshButton polls through transient failures until the deadline', async t => {
+  toasts = []
+  let polls = 0
+  const ui = refreshButton(t, {
+    getServer: async () => {
+      polls += 1
+      throw new Error('network blip')
+    },
+  })
+  await ui.refresh()
+  await ui.clock.advance(2500)
+  // A failed poll neither emits nor ends the wait.
+  assert.equal(polls, 1)
+  assert.deepEqual(ui.emitted, [])
+  assert.equal(ui.refreshing.value, true)
+  assert.deepEqual(toasts, [])
+
+  for (let i = 1; i < WAIT_POLLS; i += 1) await ui.clock.advance(2500)
+  assert.equal(polls, WAIT_POLLS)
+  assert.equal(ui.refreshing.value, false)
+  assert.deepEqual(toasts, [{ message: NO_RESPONSE_MESSAGE, tone: undefined }])
+})
+
+test('ServerPublicIPRefreshButton drops a refresh response that lands after unmount', async t => {
+  toasts = []
+  const queued = deferred()
+  let polls = 0
+  const ui = refreshButton(t, {
+    refreshServerPublicIp: () => queued.promise,
+    getServer: async () => {
+      polls += 1
+      return { id: 7, public_ip_refreshed_at: '2026-12-10T10:00:00Z' }
+    },
+  })
+
+  const inflight = ui.refresh()
+  ui.unmount()
+  assert.equal(ui.refreshing.value, false)
+  queued.resolve({ queued: true })
+  await inflight
+  // Leaving the page must not start polling for the server left behind.
+  assert.equal(ui.pollTimer.value, null)
+  assert.equal(ui.clock.pending(), 0)
+  assert.deepEqual(ui.emitted, [])
+  assert.deepEqual(toasts, [])
+  await ui.clock.advance(60000)
+  assert.equal(polls, 0)
+})
+
+test('ServerPublicIPRefreshButton drops a poll that lands after unmount', async t => {
+  toasts = []
+  const detail = deferred()
+  let polls = 0
+  const ui = refreshButton(t, {
+    getServer: () => {
+      polls += 1
+      return detail.promise
+    },
+  })
+  await ui.refresh()
+  await ui.clock.advance(2500)
+  assert.equal(polls, 1)
+
+  ui.unmount()
+  detail.resolve({ id: 7, observed_ip: '198.51.100.4', public_ip_refreshed_at: '2026-12-10T10:00:00Z' })
+  await tick()
+  assert.deepEqual(ui.emitted, [])
+  assert.deepEqual(toasts, [])
+  assert.equal(ui.pollTimer.value, null)
+  assert.equal(ui.clock.pending(), 0)
+  await ui.clock.advance(60000)
+  assert.equal(polls, 1)
+})
+
+test('ServerPublicIPRefreshButton joins the waiting refresh on 409', async t => {
+  toasts = []
+  let polls = 0
+  const ui = refreshButton(t, {
+    refreshServerPublicIp: async () => {
+      throw new FakeApiError(409, 'a public IP refresh is already waiting for the agent')
+    },
+    getServer: async () => {
+      polls += 1
+      return { id: 7, public_ip_refreshed_at: null }
+    },
+  })
+  await ui.refresh()
+  assert.deepEqual(toasts, [])
+  assert.equal(ui.refreshing.value, true)
+  await ui.clock.advance(2500)
+  assert.equal(polls, 1)
+})
+
+test('ServerPublicIPRefreshButton reports other failures without polling, then accepts a retry', async t => {
+  toasts = []
+  let posts = 0
+  let polls = 0
+  const ui = refreshButton(t, {
+    refreshServerPublicIp: async () => {
+      posts += 1
+      if (posts === 1) throw new FakeApiError(500, 'internal error')
+      return { queued: true }
+    },
+    getServer: async () => {
+      polls += 1
+      return { id: 7, public_ip_refreshed_at: null }
+    },
+  })
+
+  await ui.refresh()
+  assert.deepEqual(toasts, [{ message: 'internal error', tone: 'danger' }])
+  assert.equal(ui.refreshing.value, false)
+  assert.equal(ui.pollTimer.value, null)
+  await ui.clock.advance(60000)
+  assert.equal(polls, 0)
+
+  // The button is usable again right away.
+  await ui.refresh()
+  assert.equal(ui.refreshing.value, true)
+  await ui.clock.advance(2500)
+  assert.equal(polls, 1)
+  assert.equal(toasts.length, 1)
 })

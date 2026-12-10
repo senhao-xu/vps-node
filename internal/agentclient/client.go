@@ -85,6 +85,10 @@ type HeartbeatRequest struct {
 	// IPv6 route but the probe could not confirm an address. It must not be
 	// read as "no IPv6".
 	PublicIPv6ProbeFailed bool `json:"public_ipv6_probe_failed,omitempty"`
+	// PublicIPRefreshed marks the addresses of this heartbeat as the outcome of
+	// a forced re-probe requested by the panel (RefreshPublicIP), so the panel
+	// can tell that an on-demand refresh has completed.
+	PublicIPRefreshed bool `json:"public_ip_refreshed,omitempty"`
 }
 
 type HeartbeatResponse struct {
@@ -96,6 +100,9 @@ type HeartbeatResponse struct {
 	DeviceSeq                int64 `json:"device_seq"`
 	VisitSeq                 int64 `json:"visit_seq"`
 	DetectionEpoch           int64 `json:"detection_epoch"`
+	// RefreshPublicIP asks the agent to drop its cached public IP probe
+	// results, re-probe both address families and report them back.
+	RefreshPublicIP bool `json:"refresh_public_ip,omitempty"`
 }
 
 type UserNode struct {

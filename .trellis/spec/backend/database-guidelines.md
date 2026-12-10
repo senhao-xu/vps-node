@@ -113,6 +113,15 @@ repo.IngestTrafficBatch(ctx, agentID, seq, records)
 
 `observed_*` never overwrite the admin-managed `servers.ip` / `servers.ipv6` inventory fields; the UI displays `manual || observed`. Do not reuse this pipeline for `clientIP` — the login rate limiter buckets on the RAW peer address and must keep that semantics.
 
+On-demand refresh (the server detail "刷新" button) re-runs step 1 without waiting for the agent's 30-minute probe cache:
+
+- `POST /api/servers/:id/public-ip/refresh` (`internal/web/server_public_ip.go`) records a request in panel memory (`publicIPRefreshTracker`); a second request for the same server is `409 conflict` until the first is delivered. Nothing is persisted — no table, no migration — and a panel restart drops it.
+- The next heartbeat response of that server carries `refresh_public_ip: true` exactly once: `deliver` runs after every heartbeat read succeeded and right before the response is written, so a failed heartbeat never consumes the request. An offline agent therefore picks it up on its first heartbeat after reconnecting.
+- The agent (`agentruntime.Loop.heartbeatPass`) takes the command, calls `PublicIPProvider.Invalidate()` — it only expires the cache/backoff timestamps and keeps the last confirmed addresses — re-probes both families and sends an immediate heartbeat flagged `public_ip_refreshed: true`. A failed re-probe still reports the last confirmed addresses (v6 with `public_ipv6_probe_failed: true`); a report the panel did not accept stays pending until a heartbeat succeeds.
+- The panel records the time of a `public_ip_refreshed` heartbeat as `public_ip_refreshed_at` (RFC3339Nano UTC, in memory, `null` after restart) on the server **detail** DTO only; the UI polls the detail until that value moves.
+- Forced probes are rate-limited on the agent to one start per `publicIPRefreshMinInterval` (5s). A panel that commands on every response therefore degrades to at most one probe per heartbeat period (or back-to-back probes when a single probe outlasts the window), never a tight heartbeat–probe loop; a command arriving inside the window is kept, not dropped, and the next regular heartbeat takes it.
+- The result still lands only through the heartbeat pipeline above: manual `servers.ip / ipv6` and `server_revision` are never touched (bumping the revision would restart the kernel for a display-only value).
+
 ---
 
 ## Convention: Agent batch sequence is panel-owned (stateless agent)

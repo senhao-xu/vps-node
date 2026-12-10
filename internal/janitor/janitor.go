@@ -97,7 +97,7 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	visitDays, err := j.daysSetting(ctx, settingRetentionVisit, 7)
+	visitDays, err := j.daysSetting(ctx, settingRetentionVisit, 30)
 	if err != nil {
 		return err
 	}

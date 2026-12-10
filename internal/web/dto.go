@@ -253,6 +253,9 @@ type serverDetailDTO struct {
 	Revision int64         `json:"revision"`
 	Agent    *agentInfoDTO `json:"agent"`
 	Nodes    []nodeDTO     `json:"nodes"`
+	// PublicIPRefreshedAt is when the agent last reported a completed
+	// on-demand public IP refresh in this panel process; nil until then.
+	PublicIPRefreshedAt *string `json:"public_ip_refreshed_at"`
 }
 
 func toServerDTO(s repo.Server, nodeCount, onlineUsers int64) serverDTO {

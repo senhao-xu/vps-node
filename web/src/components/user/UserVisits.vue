@@ -31,7 +31,7 @@ const topHosts = ref<TopHost[]>([])
 const topLoading = ref(false)
 const topError = ref('')
 
-const topRange = ref<TopHostRange>('7')
+const topRange = ref<TopHostRange>('30')
 const topRangeItems: Array<{ value: TopHostRange; label: string }> = [
   { value: '7', label: '7天' },
   { value: '30', label: '30天' },
