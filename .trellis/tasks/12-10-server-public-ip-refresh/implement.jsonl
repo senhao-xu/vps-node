@@ -1,0 +1,13 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend spec entry point: guideline index and pre-development checklist"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Code standards, forbidden patterns, contract-first rule and the mandatory validation commands"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Convention 'Server observed_ip resolution order' that the on-demand refresh path must preserve (manual fields untouched, observed_ipv6 no-route vs probe-failed semantics)"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Error envelope and status-code conventions for the new admin endpoint (401/404/409)"}
+{"file": ".trellis/spec/backend/telemetry-visits-guidelines.md", "reason": "Visit retention contract; the retention.visit_days default changes from 7 to 30"}
+{"file": ".trellis/spec/backend/detection-guidelines.md", "reason": "Existing panel-to-agent signalling precedent (epoch over heartbeat) and liveness red lines the refresh channel must mirror"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend spec entry point and guideline index"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Component patterns: shared .card-head-actions primitive, button/loading conventions, mandatory state feedback"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "API types live only in web/src/api/types.ts; ApiError/errorMessage handling at the boundary"}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Where API functions and components live, visual token rules, validation scripts"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross-layer checklist for a change spanning agent, panel and web"}
+{"file": "docs/api-contract.md", "reason": "Binding API contract: heartbeat, servers and settings sections to edit minimally and implement against"}
+{"file": ".trellis/tasks/12-10-server-public-ip-refresh/research/current-public-ip-flow.md", "reason": "Research: current public-IP reporting flow, retention defaults, existing test harnesses, with file:line anchors"}

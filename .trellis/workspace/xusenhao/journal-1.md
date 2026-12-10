@@ -610,3 +610,24 @@ panel_session 此前无 Max-Age，属浏览器会话 cookie，关浏览器即丢
 ### Status
 
 [OK] **Completed**
+
+
+## Session 21: 订阅 Clash proxies 段对齐 Xboard 单行样式
+
+**Date**: 2026-12-10
+**Task**: 订阅 Clash proxies 段对齐 Xboard 单行样式
+**Branch**: `main`
+
+### Summary
+
+flag=clash-meta 订阅的 proxies 段改为 Xboard 风格一行一节点（subscriptionProxyFields 固定字段顺序、花括号内侧空格、整份文档 2 空格缩进），emoji 不再转义成 \U000XXXXX（私用区占位符掩码+还原），解析结果与旧块式输出深度相等；管理端分享片段 RenderProxiesFragment 保持逐字节不变。坑：yaml.v3 emitter 把 ≥U+10000 当不可打印、Node.Encode 回读固化双引号 Style 需归零、掩码映射方向不能写反、上游形似数字/布尔的键需 quoteTypeLikeKeys 重引号。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bbb70d9` | (see git log) |
+
+### Status
+
+[OK] **Completed**

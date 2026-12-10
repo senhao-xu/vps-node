@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 20
+- **Total Sessions**: 21
 - **Last Active**: 2026-12-10
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~612 | Active |
+| `journal-1.md` | ~633 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 21 | 2026-12-10 | 订阅 Clash proxies 段对齐 Xboard 单行样式 | `bbb70d9` | `main` |
 | 20 | 2026-12-10 | 自动流量重置：审查设计点落地 | `2eda370` | `main` |
 | 19 | 2026-12-10 | 自动流量重置代码审查与修复 | `a328d0d` | `main` |
 | 18 | 2026-12-10 | 用户流量自动重置 | `3be4a27` | `main` |

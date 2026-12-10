@@ -1,0 +1,11 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify the code standards, forbidden patterns and that every listed validation command passes"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify the refresh path keeps the observed_ip invariants: manual ip/ipv6 and revision untouched, observed_ipv6 no-route vs probe-failed semantics"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Verify error envelope and status codes of the new admin endpoint"}
+{"file": ".trellis/spec/backend/telemetry-visits-guidelines.md", "reason": "Verify the retention.visit_days default change and the janitor test that depends on it"}
+{"file": ".trellis/spec/backend/detection-guidelines.md", "reason": "Verify liveness red lines still hold (heartbeat stays the only writer of observed_* and last_seen_at)"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Verify component structure, shared CSS primitives and button/loading conventions"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Verify no any, no local API type re-declarations, types.ts updated with the contract"}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Verify file placement and semantic-token-only styling"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Verify agent, panel and web agree on the new heartbeat fields and endpoint"}
+{"file": "docs/api-contract.md", "reason": "Verify the implementation matches the contract diffs and that contract edits are minimal"}
+{"file": ".trellis/tasks/12-10-server-public-ip-refresh/research/current-public-ip-flow.md", "reason": "Research anchors for the existing behaviour the change must not regress"}
