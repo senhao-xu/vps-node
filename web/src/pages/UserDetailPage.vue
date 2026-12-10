@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Power, Trash2 } from 'lucide-vue-next'
-import { deleteUser, getUser, getUserNodes, updateUser } from '@/api/users'
+import { deleteUser, getUser, getUserNodes, getUserTraffic, updateUser } from '@/api/users'
 import { fetchAllPages } from '@/api/pagination'
 import { listNodes } from '@/api/nodes'
 import { getUserCustomNodes, listCustomNodes } from '@/api/customNodes'
@@ -15,6 +15,7 @@ import type {
   Group,
   NodeBrief,
   Server,
+  TrafficQueryParams,
   UserDetail,
   UserStatus,
 } from '@/api/types'
@@ -22,6 +23,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CopyText from '@/components/CopyText.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import TrafficTrendCard from '@/components/TrafficTrendCard.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import ResourceHeader from '@/components/ui/ResourceHeader.vue'
 import UserDetailBasic from '@/components/user/UserDetailBasic.vue'
@@ -31,7 +33,6 @@ import UserDetailTraffic from '@/components/user/UserDetailTraffic.vue'
 import UserDevices from '@/components/user/UserDevices.vue'
 import UserGroupAuth from '@/components/user/UserGroupAuth.vue'
 import UserNodeAuth from '@/components/user/UserNodeAuth.vue'
-import UserTrafficStats from '@/components/user/UserTrafficStats.vue'
 import UserVisits from '@/components/user/UserVisits.vue'
 import { useToastStore } from '@/stores/toast'
 import { avatarColor, nameInitials } from '@/utils/avatar'
@@ -127,6 +128,15 @@ async function refreshGroupGrants() {
   } catch {
     // Non-fatal: the panels keep their current inherited markers.
   }
+}
+
+// Feeds the shared trend card. Resolve the id from the loaded user first: while
+// a route change is still loading, the keyed card still belongs to the
+// previously loaded user and must keep querying that one.
+function loadUserTraffic(params: TrafficQueryParams) {
+  const id = user.value?.id ?? userId.value
+  if (id === null) return Promise.reject(new Error('无效的用户 ID'))
+  return getUserTraffic(id, params)
 }
 
 function onUserUpdated(updated: UserDetail) {
@@ -328,7 +338,12 @@ onMounted(() => {
         :nodes="nodes"
         :servers="servers"
       />
-      <UserTrafficStats :user-id="user.id" />
+      <TrafficTrendCard
+        :key="user.id"
+        title="流量统计"
+        subtitle="该用户全部节点合计"
+        :load="loadUserTraffic"
+      />
       <UserVisits :user-id="user.id" />
     </div>
 
