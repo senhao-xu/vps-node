@@ -3,10 +3,12 @@ package agentruntime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"vps-node/internal/agentclient"
 )
@@ -66,6 +68,56 @@ func TestBackRouteDetectorRunAllTargets(t *testing.T) {
 		if item.City != city || item.Telecom != "CN2 GIA" || item.Unicom != "9929" || item.Mobile != "CMIN2" {
 			t.Fatalf("unexpected item %d: %+v", i, item)
 		}
+	}
+}
+
+func TestBackRouteDetectorProbesAllCityCarrierTargetsConcurrently(t *testing.T) {
+	script := `#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+lock_dir="$dir/state.lock"
+active_file="$dir/active"
+peak_file="$dir/peak"
+lock_state() {
+	while ! mkdir "$lock_dir" 2>/dev/null; do sleep 0.01; done
+}
+lock_state
+active=$(cat "$active_file")
+active=$((active + 1))
+printf '%s\n' "$active" > "$active_file"
+peak=$(cat "$peak_file")
+if [ "$active" -gt "$peak" ]; then
+	printf '%s\n' "$active" > "$peak_file"
+fi
+rmdir "$lock_dir"
+sleep 0.2
+lock_state
+active=$(cat "$active_file")
+active=$((active - 1))
+printf '%s\n' "$active" > "$active_file"
+rmdir "$lock_dir"
+cat <<'EOF'
+` + backRouteStubJSON + `
+EOF
+`
+	stub := writeStubMTR(t, script)
+	dir := filepath.Dir(stub)
+	for _, name := range []string{"active", "peak"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("0\n"), 0o600); err != nil {
+			t.Fatalf("initialize %s counter: %v", name, err)
+		}
+	}
+	d := &BackRouteDetector{mtrPath: stub}
+	if _, err := d.Run(context.Background(), nil); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	peakRaw, err := os.ReadFile(filepath.Join(dir, "peak"))
+	if err != nil {
+		t.Fatalf("read peak concurrency: %v", err)
+	}
+	if strings.TrimSpace(string(peakRaw)) != "9" {
+		t.Fatalf("peak concurrent mtr processes = %s, want 9", peakRaw)
 	}
 }
 
@@ -171,6 +223,36 @@ func TestBackRouteDetectorMTRMissing(t *testing.T) {
 	}
 }
 
+func TestBackRouteDetectorPropagatesContextCancellation(t *testing.T) {
+	stub := writeStubMTR(t, "#!/bin/sh\nexit 0\n")
+	d := &BackRouteDetector{mtrPath: stub}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	items, err := d.Run(ctx, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled detector run must return context.Canceled, got %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("canceled detector run must not return partial snapshots, got %v", items)
+	}
+}
+
+func TestBackRouteDetectorPropagatesCommandTimeout(t *testing.T) {
+	stub := writeStubMTR(t, "#!/bin/sh\nexec sleep 5\n")
+	d := &BackRouteDetector{mtrPath: stub}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	items, err := d.Run(ctx, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timed out detector run must return context.DeadlineExceeded, got %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("timed out detector run must not return partial snapshots, got %v", items)
+	}
+}
+
 func TestParseMTRHopsFilters(t *testing.T) {
 	raw := []byte(`{"report":{"hubs":[
 		{"host":"192.168.1.1","Loss%":0},
@@ -207,9 +289,8 @@ func TestParseMTRHopsFilters(t *testing.T) {
 		}
 	}
 
-	hops, err = parseMTRHops([]byte(`{"report":{"hubs":[{"host":"192.168.1.1","Loss%":0}]}}`))
-	if err != nil || len(hops) != 0 {
-		t.Fatalf("a usable private-only report must succeed (classification sees no public hops), got %v %v", hops, err)
+	if hops, err = parseMTRHops([]byte(`{"report":{"hubs":[{"host":"192.168.1.1","Loss%":0}]}}`)); err == nil || len(hops) != 0 {
+		t.Fatalf("a private-only report must be rejected so probe can try a fallback, got %v %v", hops, err)
 	}
 }
 
@@ -310,16 +391,16 @@ func TestDetectCarrierLines(t *testing.T) {
 		{[]mtrHop{{IP: "221.183.4.4"}, {IP: "211.136.112.50"}}, "CMI Basic"},
 		{[]mtrHop{{IP: "211.137.130.1"}}, "CMI Basic"},
 		{[]mtrHop{{IP: "221.183.4.4"}}, "CMI Basic"},
-		{[]mtrHop{{IP: "223.118.3.3"}, {IP: "221.183.4.4"}}, "CMIN2"},
-		{[]mtrHop{{IP: "223.119.3.3"}}, "CMIN2"},
-		{[]mtrHop{{IP: "223.120.3.3"}}, "CMIN2"},
+		{[]mtrHop{{IP: "223.118.3.3"}, {IP: "221.183.4.4"}}, "未知"},
+		{[]mtrHop{{IP: "223.119.3.3"}}, "未知"},
+		{[]mtrHop{{IP: "223.120.3.3"}}, "未知"},
 		{[]mtrHop{{IP: "223.120.6.22", ASN: "AS58453"}}, "CMI"},
 		{[]mtrHop{{IP: "223.118.3.3", ASN: "AS58453"}, {IP: "211.136.112.50"}}, "CMI"},
 		{[]mtrHop{{IP: "223.120.6.22", ASN: "AS58807"}}, "CMIN2"},
 		{[]mtrHop{{IP: "221.183.4.4", ASN: "AS9808"}, {IP: "223.118.3.3", ASN: "AS58807"}}, "CMIN2"},
 		{[]mtrHop{{IP: "211.136.112.50", ASN: "AS24400"}}, "CMI"},
 		{[]mtrHop{{IP: "45.134.52.1", ASN: "AS2914"}, {IP: "211.136.112.50", ASN: "AS24400"}}, "CMI"},
-		{[]mtrHop{{IP: "211.136.112.50"}, {IP: "223.118.3.3"}}, "CMIN2"},
+		{[]mtrHop{{IP: "211.136.112.50"}, {IP: "223.118.3.3"}}, "未知"},
 	}
 	for _, c := range mobile {
 		if got := detectMobileLine(c.hops); got != c.want {

@@ -20,7 +20,8 @@ const (
 	backRouteCityBeijing   = "beijing"
 	backRouteCityGuangzhou = "guangzhou"
 
-	backRouteLineFailed = "检测失败"
+	backRouteLineFailed  = "检测失败"
+	backRouteLineUnknown = "未知"
 
 	backRouteTelecomCN2GIA = "CN2 GIA"
 	backRouteTelecomCN2GT  = "CN2 GT"
@@ -96,20 +97,77 @@ func (d *BackRouteDetector) Type() string { return detectionTypeBackRoute }
 // failing all of its fallback IPs degrades that single column to 检测失败 and
 // never fails the whole run. params is ignored.
 func (d *BackRouteDetector) Run(ctx context.Context, _ json.RawMessage) ([]agentclient.DetectionItem, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if _, err := exec.LookPath(d.mtrPath); err != nil {
 		return nil, fmt.Errorf("mtr not found: %s (install mtr-tiny on Debian or mtr on RHEL)", d.mtrPath)
 	}
 
-	items := make([]agentclient.BackRouteResultItem, len(backRouteCities))
+	type carrierProbeResult struct {
+		cityIndex int
+		carrier   string
+		line      string
+		err       error
+	}
+	probes := make([]carrierProbeResult, len(backRouteCities)*len(backRouteCarriers))
 	var wg sync.WaitGroup
-	for i, city := range backRouteCities {
-		wg.Add(1)
-		go func(i int, city string) {
-			defer wg.Done()
-			items[i] = d.detectCity(ctx, city)
-		}(i, city)
+	for cityIndex, city := range backRouteCities {
+		targets := backRouteTargets[city]
+		for carrierIndex, carrier := range backRouteCarriers {
+			probeIndex := cityIndex*len(backRouteCarriers) + carrierIndex
+			probes[probeIndex].cityIndex = cityIndex
+			probes[probeIndex].carrier = carrier
+			wg.Add(1)
+			go func(probeIndex int, carrier string, ips []string) {
+				defer wg.Done()
+				hops, ok, err := d.probe(ctx, ips)
+				if err != nil {
+					probes[probeIndex].err = err
+					return
+				}
+				line := backRouteLineFailed
+				if ok {
+					switch carrier {
+					case "telecom":
+						line = detectTelecomLine(hops)
+					case "unicom":
+						line = detectUnicomLine(hops)
+					case "mobile":
+						line = detectMobileLine(hops)
+					}
+				}
+				probes[probeIndex].line = line
+			}(probeIndex, carrier, targets[carrier])
+		}
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	items := make([]agentclient.BackRouteResultItem, len(backRouteCities))
+	for i, city := range backRouteCities {
+		items[i] = agentclient.BackRouteResultItem{
+			City:    city,
+			Telecom: backRouteLineFailed,
+			Unicom:  backRouteLineFailed,
+			Mobile:  backRouteLineFailed,
+		}
+	}
+	for _, probe := range probes {
+		if probe.err != nil {
+			return nil, probe.err
+		}
+		switch probe.carrier {
+		case "telecom":
+			items[probe.cityIndex].Telecom = probe.line
+		case "unicom":
+			items[probe.cityIndex].Unicom = probe.line
+		case "mobile":
+			items[probe.cityIndex].Mobile = probe.line
+		}
+	}
 
 	results := make([]agentclient.DetectionItem, 0, len(items))
 	for _, item := range items {
@@ -119,43 +177,27 @@ func (d *BackRouteDetector) Run(ctx context.Context, _ json.RawMessage) ([]agent
 		}
 		results = append(results, buf)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return results, nil
 }
 
-func (d *BackRouteDetector) detectCity(ctx context.Context, city string) agentclient.BackRouteResultItem {
-	targets := backRouteTargets[city]
-	item := agentclient.BackRouteResultItem{
-		City:    city,
-		Telecom: backRouteLineFailed,
-		Unicom:  backRouteLineFailed,
-		Mobile:  backRouteLineFailed,
-	}
-	for _, carrier := range backRouteCarriers {
-		hops, ok := d.probe(ctx, targets[carrier])
-		if !ok {
-			continue
-		}
-		switch carrier {
-		case "telecom":
-			item.Telecom = detectTelecomLine(hops)
-		case "unicom":
-			item.Unicom = detectUnicomLine(hops)
-		case "mobile":
-			item.Mobile = detectMobileLine(hops)
-		}
-	}
-	return item
-}
-
 // probe tries the fallback IPs in order; the first successful mtr report wins.
-func (d *BackRouteDetector) probe(ctx context.Context, ips []string) ([]mtrHop, bool) {
+func (d *BackRouteDetector) probe(ctx context.Context, ips []string) ([]mtrHop, bool, error) {
 	for _, ip := range ips {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		hops, err := d.runMTR(ctx, ip)
 		if err == nil {
-			return hops, true
+			return hops, true, nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, false, ctxErr
 		}
 	}
-	return nil, false
+	return nil, false, nil
 }
 
 func (d *BackRouteDetector) runMTR(ctx context.Context, ip string) ([]mtrHop, error) {
@@ -172,19 +214,17 @@ func parseMTRHops(raw []byte) ([]mtrHop, error) {
 	if err := json.Unmarshal(raw, &report); err != nil {
 		return nil, fmt.Errorf("parse mtr json: %w", err)
 	}
-	usable := 0
 	hops := make([]mtrHop, 0, len(report.Report.Hubs))
 	for _, hub := range report.Report.Hubs {
 		if hub.Host == "???" || hub.Loss >= 100 {
 			continue
 		}
-		usable++
 		if isPublicIP(hub.Host) {
 			hops = append(hops, mtrHop{IP: hub.Host, ASN: normalizeASN(hub.ASN)})
 		}
 	}
-	if usable == 0 {
-		return nil, fmt.Errorf("mtr report has no usable hops")
+	if len(hops) == 0 {
+		return nil, fmt.Errorf("mtr report has no usable public hops")
 	}
 	return hops, nil
 }
@@ -226,10 +266,10 @@ func ipHasPrefix(ip, pattern string) bool {
 }
 
 var (
-	backRouteCMIN2FallbackPrefixes = []string{"223.118.*.*", "223.119.*.*", "223.120.*.*"}
-	backRouteMobileBasicPrefixes   = []string{"221.183.*.*", "211.136.*.*", "211.137.*.*"}
-	backRouteUnicom9929Prefixes    = []string{"210.51.*.*", "218.105.*.*"}
-	backRouteUnicom4837Prefixes    = []string{"219.158.*.*"}
+	backRouteCMIN2AmbiguousPrefixes = []string{"223.118.*.*", "223.119.*.*", "223.120.*.*"}
+	backRouteMobileBasicPrefixes    = []string{"221.183.*.*", "211.136.*.*", "211.137.*.*"}
+	backRouteUnicom9929Prefixes     = []string{"210.51.*.*", "218.105.*.*"}
+	backRouteUnicom4837Prefixes     = []string{"219.158.*.*"}
 )
 
 func ipHasAnyPrefix(ip string, prefixes []string) bool {
@@ -242,9 +282,7 @@ func ipHasAnyPrefix(ip string, prefixes []string) bool {
 }
 
 // hopMatchesASN reports whether the hop originates from the carrier ASN.
-// The prefix table is only consulted when `mtr -z` could not resolve the
-// hop's ASN: CMI (AS58453) and CMIN2 (AS58807) share the 223.118-223.120
-// address space, so a bare prefix cannot tell them apart.
+// Prefixes are only consulted when `mtr -z` could not resolve the hop's ASN.
 func hopMatchesASN(hop mtrHop, asn string, fallbackPrefixes []string) bool {
 	if hop.ASN == asn {
 		return true
@@ -285,15 +323,22 @@ func detectUnicomLine(hops []mtrHop) string {
 
 func detectMobileLine(hops []mtrHop) string {
 	for _, hop := range hops {
-		if hopMatchesASN(hop, backRouteASNMobileCMIN2, backRouteCMIN2FallbackPrefixes) {
+		if hop.ASN == backRouteASNMobileCMIN2 {
 			return backRouteMobileCMIN2
 		}
 	}
 	for _, hop := range hops {
-		switch {
-		case hop.ASN == backRouteASNMobileCMI:
+		if hop.ASN == backRouteASNMobileCMI {
 			return backRouteMobileCMI
-		case hop.ASN == "" && ipHasAnyPrefix(hop.IP, backRouteMobileBasicPrefixes):
+		}
+	}
+	for _, hop := range hops {
+		if hop.ASN == "" && ipHasAnyPrefix(hop.IP, backRouteCMIN2AmbiguousPrefixes) {
+			return backRouteLineUnknown
+		}
+	}
+	for _, hop := range hops {
+		if hop.ASN == "" && ipHasAnyPrefix(hop.IP, backRouteMobileBasicPrefixes) {
 			return backRouteMobileCMIBasic
 		}
 	}
