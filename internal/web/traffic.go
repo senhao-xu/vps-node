@@ -16,12 +16,14 @@ func trafficBucketSeconds(bucket string) (int64, error) {
 	switch bucket {
 	case "":
 		return 86400, nil
+	case "minute":
+		return 60, nil
 	case "hour":
 		return 3600, nil
 	case "day":
 		return 86400, nil
 	default:
-		return 0, errInvalid("invalid bucket, want hour or day")
+		return 0, errInvalid("invalid bucket, want minute, hour or day")
 	}
 }
 

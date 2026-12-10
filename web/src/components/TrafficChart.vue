@@ -65,6 +65,12 @@ function formatBucketLabel(iso: string | undefined): string {
       return `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
     }
   }
+  if (props.bucket === 'minute') {
+    const d = new Date(iso)
+    if (!Number.isNaN(d.getTime())) {
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    }
+  }
   if (props.bucket === 'hour') {
     const d = new Date(iso)
     if (!Number.isNaN(d.getTime())) {

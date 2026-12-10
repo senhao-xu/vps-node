@@ -8,7 +8,7 @@ import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { formatBytes } from '@/utils/format'
 
-type TrendRange = '24h' | '7d' | '30d'
+type TrendRange = '6h' | '24h' | '7d' | '30d'
 
 const props = defineProps<{
   title: string
@@ -17,18 +17,20 @@ const props = defineProps<{
 }>()
 
 const rangeOptions: Array<{ value: TrendRange; label: string }> = [
+  { value: '6h', label: '6h' },
   { value: '24h', label: '24h' },
   { value: '7d', label: '7d' },
   { value: '30d', label: '30d' },
 ]
 
 const bucketByRange: Record<TrendRange, TrafficBucket> = {
+  '6h': 'minute',
   '24h': 'hour',
   '7d': 'day',
   '30d': 'day',
 }
 
-const range = ref<TrendRange>('24h')
+const range = ref<TrendRange>('6h')
 const data = ref<TrafficSeries | null>(null)
 const loading = ref(false)
 const error = ref('')
@@ -51,7 +53,9 @@ function toRfc3339(date: Date): string {
 function rangeBounds(): { from: string; to: string } {
   const to = new Date()
   const from = new Date(to)
-  if (range.value === '24h') {
+  if (range.value === '6h') {
+    from.setHours(from.getHours() - 6)
+  } else if (range.value === '24h') {
     from.setHours(from.getHours() - 24)
   } else {
     from.setDate(from.getDate() - (range.value === '7d' ? 7 : 30))

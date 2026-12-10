@@ -275,7 +275,7 @@ Rows are the current source IPs a user is connected from per `(user, node)`, as 
 
 ### GET /api/users/:id/traffic
 
-Query: `from`, `to`, `bucket` (`hour`|`day`, default `day`). When `from` and `to` are both provided (span ≤ 2928 buckets), missing buckets inside the range are zero-filled — see [GET /api/dashboard/traffic](#get-apidashboardtraffic).
+Query: `from`, `to`, `bucket` (`minute`|`hour`|`day`, default `day`). When `from` and `to` are both provided (span ≤ 2928 buckets), missing buckets inside the range are zero-filled — see [GET /api/dashboard/traffic](#get-apidashboardtraffic).
 
 Response `200`:
 
@@ -768,7 +768,7 @@ Response `200`:
 
 ### GET /api/dashboard/traffic
 
-Site-wide traffic totals and bucketed series. Query: `from`, `to` (RFC3339, optional), `bucket` (`hour`|`day`, default `day`). Response `200`: the same `traffic_series` shape as [GET /api/users/:id/traffic](#get-apiusersidtraffic), aggregated over all servers.
+Site-wide traffic totals and bucketed series. Query: `from`, `to` (RFC3339, optional), `bucket` (`minute`|`hour`|`day`, default `day`). Response `200`: the same `traffic_series` shape as [GET /api/users/:id/traffic](#get-apiusersidtraffic), aggregated over all servers.
 
 When `from` and `to` are both provided and the aligned span fits within 2928 buckets, missing buckets inside `from..to` are zero-filled (RFC3339 UTC `bucket_start`, aligned to the epoch) so charts render a continuous baseline even without data; otherwise only observed buckets are returned. Totals are always the plain sum of matching records and are unaffected by zero-filling.
 

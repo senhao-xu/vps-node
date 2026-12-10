@@ -208,6 +208,55 @@ func TestDashboardTrafficHourAggregation(t *testing.T) {
 	}
 }
 
+func TestDashboardTrafficMinuteAggregation(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+
+	server1 := e.seedServer(t, "hk01")
+	node1 := e.seedNode(t, server1, "n1", 443)
+	user := e.seedUser(t, "tm1")
+
+	base := fixedTrafficBase
+	if err := e.repo.InsertTrafficRecords(ctx, []repo.NewTrafficRecord{
+		{UserID: user, NodeID: node1, ServerID: server1, U: 12, D: 24, CreatedAt: base.Add(-5 * time.Minute)},
+		{UserID: user, NodeID: node1, ServerID: server1, U: 6, D: 7, CreatedAt: base.Add(-5*time.Minute + 20*time.Second)},
+		{UserID: user, NodeID: node1, ServerID: server1, U: 40, D: 80, CreatedAt: base.Add(-90 * time.Second)},
+	}); err != nil {
+		t.Fatalf("insert traffic: %v", err)
+	}
+
+	from := base.Add(-5 * time.Minute).Format(time.RFC3339)
+	to := base.Format(time.RFC3339)
+	resp, body := e.do(t, "GET", "/api/dashboard/traffic?bucket=minute&from="+from+"&to="+to, nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("minute dashboard traffic: %d %s", resp.StatusCode, body)
+	}
+	series := decodeTrafficSeries(t, body)
+	if series.TotalUploadBytes != 58 || series.TotalDownloadBytes != 111 {
+		t.Fatalf("totals must cover every record: %s", body)
+	}
+	if len(series.Series) != 5 {
+		t.Fatalf("from..to must zero-fill to 5 minute buckets, got %d: %s", len(series.Series), body)
+	}
+	want := map[string][2]int64{
+		base.Add(-5 * time.Minute).Format(time.RFC3339): {18, 31},
+		base.Add(-4 * time.Minute).Format(time.RFC3339): {0, 0},
+		base.Add(-3 * time.Minute).Format(time.RFC3339): {0, 0},
+		base.Add(-2 * time.Minute).Format(time.RFC3339): {40, 80},
+		base.Add(-time.Minute).Format(time.RFC3339):     {0, 0},
+	}
+	for _, point := range series.Series {
+		expected, ok := want[point.BucketStart]
+		if !ok {
+			t.Fatalf("unexpected bucket %s in %s", point.BucketStart, body)
+		}
+		if point.UploadBytes != expected[0] || point.DownloadBytes != expected[1] {
+			t.Fatalf("bucket %s = %d/%d, want %v", point.BucketStart, point.UploadBytes, point.DownloadBytes, expected)
+		}
+	}
+}
+
 func TestDashboardTrafficDayAggregation(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
