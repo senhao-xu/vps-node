@@ -235,6 +235,32 @@ func TestUserTrafficResetModeLifecycle(t *testing.T) {
 		t.Fatalf("yearly mode must schedule Jan 1, got %v", next)
 	}
 
+	for _, invalid := range []string{"", "weekly"} {
+		resp, body = e.do(t, "PUT", fmt.Sprintf("/api/users/%d", id), map[string]any{"traffic_reset_mode": invalid}, cookie)
+		if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+			t.Fatalf("invalid update mode %q must be 422 validation, got %d %s", invalid, resp.StatusCode, body)
+		}
+	}
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/users/%d", id), map[string]any{"traffic_reset_mode": 7}, cookie)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("non-string mode must be rejected as malformed, got %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/users/%d", id), map[string]any{"traffic_reset_mode": nil}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear mode: %d %s", resp.StatusCode, body)
+	}
+	cleared := jsonMap(t, body)
+	if cleared["traffic_reset_mode"] != repo.TrafficResetNone || cleared["next_reset_at"] != nil {
+		t.Fatalf("null mode must fall back to none and clear the schedule: %s", body)
+	}
+
+	// Back to a scheduled mode for the manual-reset assertions.
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/users/%d", id), map[string]any{"traffic_reset_mode": "monthly_calendar"}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("restore mode: %d %s", resp.StatusCode, body)
+	}
+	scheduled := jsonMap(t, body)["next_reset_at"]
+
 	if err := e.repo.AddUserUsedBytes(context.Background(), id, 30, 40); err != nil {
 		t.Fatalf("add used: %v", err)
 	}
@@ -246,7 +272,7 @@ func TestUserTrafficResetModeLifecycle(t *testing.T) {
 	if reset["used_bytes"].(float64) != 0 || reset["reset_count"].(float64) != 1 {
 		t.Fatalf("manual reset must clear counters and count: %s", body)
 	}
-	if reset["last_reset_at"] == nil || reset["next_reset_at"] == nil {
+	if reset["last_reset_at"] == nil || reset["next_reset_at"] != scheduled {
 		t.Fatalf("manual reset must record last_reset_at and keep the schedule: %s", body)
 	}
 }

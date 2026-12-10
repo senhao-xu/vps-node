@@ -9,6 +9,7 @@ import { errorMessage } from '@/api/http'
 import type { Group, NodeBrief, Server, TrafficResetMode, UserCreated } from '@/api/types'
 import type { QuotaUnit } from '@/utils/format'
 import { localInputToIso, quotaFromInput } from '@/utils/format'
+import { TRAFFIC_RESET_MODE_OPTIONS } from '@/utils/labels'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import NodeChecklist from '@/components/NodeChecklist.vue'
@@ -273,17 +274,12 @@ async function submit() {
         <div class="field">
           <label>流量重置</label>
           <select v-model="trafficResetMode">
-            <option value="none">
-              不重置
-            </option>
-            <option value="monthly_calendar">
-              每月 1 日（UTC）
-            </option>
-            <option value="monthly_anniversary">
-              每月订购日（UTC）
-            </option>
-            <option value="yearly">
-              每年 1 月 1 日（UTC）
+            <option
+              v-for="option in TRAFFIC_RESET_MODE_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+            >
+              {{ option.label }}
             </option>
           </select>
         </div>

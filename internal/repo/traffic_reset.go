@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
 )
 
@@ -10,16 +11,16 @@ import (
 type dueReset struct {
 	id          int64
 	mode        string
-	startedAt   sql.NullInt64
+	anchor      sql.NullInt64
 	nextResetAt int64
 }
 
 // ComputeNextTrafficReset returns the first reset boundary strictly after ref
 // for the given mode, in UTC midnight alignment (calendar month 1st, the
-// anniversary day-of-month clamped to shorter months, or January 1st). The
-// anniversary anchor is startedAt's day-of-month, falling back to ref's own
-// day when the user has no start date. Modes outside the known set yield nil.
-func ComputeNextTrafficReset(mode string, startedAt *time.Time, ref time.Time) *time.Time {
+// anchor's day-of-month clamped to shorter months, or January 1st). The anchor
+// is the user's started_at, or created_at when started_at is empty; a nil
+// anchor falls back to ref's own day. Modes outside the known set yield nil.
+func ComputeNextTrafficReset(mode string, anchor *time.Time, ref time.Time) *time.Time {
 	ref = ref.UTC()
 	var next time.Time
 	switch mode {
@@ -27,8 +28,8 @@ func ComputeNextTrafficReset(mode string, startedAt *time.Time, ref time.Time) *
 		next = monthDayAfter(ref, 1)
 	case TrafficResetMonthlyAnniversary:
 		day := ref.Day()
-		if startedAt != nil {
-			day = startedAt.UTC().Day()
+		if anchor != nil {
+			day = anchor.UTC().Day()
 		}
 		next = monthDayAfter(ref, day)
 	case TrafficResetYearly:
@@ -61,18 +62,35 @@ func monthDayIn(year int, month time.Month, day int) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 }
 
-// ResetDueUsers clears u/d for every active user whose scheduled reset is due,
-// advancing next_reset_at from the due boundary (never from the sweep time, so
-// late sweeps do not drift the schedule). Each user is reset in its own
-// transaction guarded by the exact due value, bumping the revisions of every
-// server the user is authorized on so agents re-sync the payload (u/d are part
-// of the agent user DTO). Returns the number of users reset.
+// resetAnchor is the day-of-month anchor for anniversary resets.
+func resetAnchor(startedAt *time.Time, createdAt time.Time) *time.Time {
+	if startedAt != nil {
+		return startedAt
+	}
+	return &createdAt
+}
+
+func sameInstant(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
+}
+
+// ResetDueUsers clears u/d for every active user whose scheduled reset is due.
+// Each user is reset in its own transaction guarded by the exact due value and
+// mode, advancing next_reset_at to the first boundary after the sweep instant
+// (a stale schedule is cleared once, not replayed period by period) and
+// bumping the revisions of every server the user is authorized on so agents
+// re-sync. A failing user is skipped without aborting the batch; the first
+// error is returned after the rest have been processed. Returns the number of
+// users reset.
 func (r *Repo) ResetDueUsers(ctx context.Context, now time.Time, limit int64) (int64, error) {
 	if limit <= 0 {
 		limit = 500
 	}
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT id, traffic_reset_mode, started_at, next_reset_at FROM users
+		`SELECT id, traffic_reset_mode, COALESCE(started_at, created_at), next_reset_at FROM users
 		 WHERE status = ? AND traffic_reset_mode != ? AND next_reset_at IS NOT NULL AND next_reset_at <= ?
 		 ORDER BY next_reset_at LIMIT ?`,
 		UserStatusActive, TrafficResetNone, now.Unix(), limit)
@@ -82,7 +100,7 @@ func (r *Repo) ResetDueUsers(ctx context.Context, now time.Time, limit int64) (i
 	due := []dueReset{}
 	for rows.Next() {
 		var d dueReset
-		if err := rows.Scan(&d.id, &d.mode, &d.startedAt, &d.nextResetAt); err != nil {
+		if err := rows.Scan(&d.id, &d.mode, &d.anchor, &d.nextResetAt); err != nil {
 			_ = rows.Close()
 			return 0, mapErr(err)
 		}
@@ -95,23 +113,27 @@ func (r *Repo) ResetDueUsers(ctx context.Context, now time.Time, limit int64) (i
 	_ = rows.Close()
 
 	var reset int64
+	var firstErr error
 	for _, d := range due {
-		// Advance from the sweep instant, not the due boundary: a user whose
-		// schedule went stale while disabled gets one clear now and the next
-		// future boundary, instead of being chased period by period.
-		next := ComputeNextTrafficReset(d.mode, toTimePtr(d.startedAt), now)
+		if err := ctx.Err(); err != nil {
+			return reset, err
+		}
+		next := ComputeNextTrafficReset(d.mode, toTimePtr(d.anchor), now)
 		if next == nil {
 			continue
 		}
 		applied, err := r.resetOneUser(ctx, d, *next, now)
 		if err != nil {
-			return reset, err
+			if firstErr == nil {
+				firstErr = fmt.Errorf("reset user %d: %w", d.id, err)
+			}
+			continue
 		}
 		if applied {
 			reset++
 		}
 	}
-	return reset, nil
+	return reset, firstErr
 }
 
 func (r *Repo) resetOneUser(ctx context.Context, d dueReset, next time.Time, now time.Time) (bool, error) {
@@ -120,8 +142,8 @@ func (r *Repo) resetOneUser(ctx context.Context, d dueReset, next time.Time, now
 		res, err := tx.ExecContext(ctx,
 			`UPDATE users SET u = 0, d = 0, last_reset_at = ?, reset_count = reset_count + 1,
 			 next_reset_at = ?, updated_at = ?
-			 WHERE id = ? AND status = ? AND next_reset_at = ?`,
-			now.Unix(), next.Unix(), nowUnix(), d.id, UserStatusActive, d.nextResetAt)
+			 WHERE id = ? AND status = ? AND traffic_reset_mode = ? AND next_reset_at = ?`,
+			now.Unix(), next.Unix(), now.Unix(), d.id, UserStatusActive, d.mode, d.nextResetAt)
 		if err != nil {
 			return mapErr(err)
 		}

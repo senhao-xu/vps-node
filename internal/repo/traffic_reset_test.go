@@ -2,17 +2,21 @@ package repo_test
 
 import (
 	"context"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"vps-node/internal/repo"
 )
 
+func resetTestTime(y int, m time.Month, d int, h, min int) time.Time {
+	return time.Date(y, m, d, h, min, 0, 0, time.UTC)
+}
+
 func TestComputeNextTrafficReset(t *testing.T) {
-	base := time.Date(2026, 6, 15, 10, 30, 0, 0, time.UTC)
-	utc := func(y int, m time.Month, d int, h, min int) time.Time {
-		return time.Date(y, m, d, h, min, 0, 0, time.UTC)
-	}
+	base := resetTestTime(2026, 6, 15, 10, 30)
 	equal := func(got *time.Time, want time.Time, label string) {
 		t.Helper()
 		if got == nil || !got.Equal(want) {
@@ -20,17 +24,20 @@ func TestComputeNextTrafficReset(t *testing.T) {
 		}
 	}
 
-	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyCalendar, nil, base), utc(2026, 7, 1, 0, 0), "calendar mid-month")
-	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyCalendar, nil, utc(2026, 7, 1, 0, 0)), utc(2026, 8, 1, 0, 0), "calendar on boundary advances")
-	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyCalendar, nil, utc(2026, 12, 15, 0, 0)), utc(2027, 1, 1, 0, 0), "calendar year boundary")
+	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyCalendar, nil, base), resetTestTime(2026, 7, 1, 0, 0), "calendar mid-month")
+	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyCalendar, nil, resetTestTime(2026, 7, 1, 0, 0)), resetTestTime(2026, 8, 1, 0, 0), "calendar on boundary advances")
+	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyCalendar, nil, resetTestTime(2026, 12, 15, 0, 0)), resetTestTime(2027, 1, 1, 0, 0), "calendar year boundary")
 
-	start := utc(2026, 1, 31, 8, 0)
-	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyAnniversary, &start, utc(2026, 4, 10, 0, 0)), utc(2026, 4, 30, 0, 0), "anniversary clamped to April")
-	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyAnniversary, &start, utc(2026, 4, 30, 5, 0)), utc(2026, 5, 31, 0, 0), "anniversary after anchor advances")
-	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyAnniversary, nil, base), utc(2026, 7, 15, 0, 0), "anniversary without start anchors on ref day")
+	start := resetTestTime(2026, 1, 31, 8, 0)
+	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyAnniversary, &start, resetTestTime(2026, 1, 31, 0, 0)), resetTestTime(2026, 2, 28, 0, 0), "anniversary clamped into February")
+	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyAnniversary, &start, resetTestTime(2026, 2, 28, 0, 0)), resetTestTime(2026, 3, 31, 0, 0), "anniversary clamp must not move the anchor")
+	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyAnniversary, &start, resetTestTime(2028, 1, 31, 0, 0)), resetTestTime(2028, 2, 29, 0, 0), "anniversary leap year")
+	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyAnniversary, &start, resetTestTime(2026, 4, 10, 0, 0)), resetTestTime(2026, 4, 30, 0, 0), "anniversary clamped to April")
+	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyAnniversary, &start, resetTestTime(2026, 4, 30, 5, 0)), resetTestTime(2026, 5, 31, 0, 0), "anniversary after anchor advances")
+	equal(repo.ComputeNextTrafficReset(repo.TrafficResetMonthlyAnniversary, nil, base), resetTestTime(2026, 7, 15, 0, 0), "anniversary without anchor falls back to ref day")
 
-	equal(repo.ComputeNextTrafficReset(repo.TrafficResetYearly, nil, base), utc(2027, 1, 1, 0, 0), "yearly")
-	equal(repo.ComputeNextTrafficReset(repo.TrafficResetYearly, nil, utc(2026, 1, 1, 0, 0)), utc(2027, 1, 1, 0, 0), "yearly on boundary advances")
+	equal(repo.ComputeNextTrafficReset(repo.TrafficResetYearly, nil, base), resetTestTime(2027, 1, 1, 0, 0), "yearly")
+	equal(repo.ComputeNextTrafficReset(repo.TrafficResetYearly, nil, resetTestTime(2026, 1, 1, 0, 0)), resetTestTime(2027, 1, 1, 0, 0), "yearly on boundary advances")
 
 	if got := repo.ComputeNextTrafficReset(repo.TrafficResetNone, &start, base); got != nil {
 		t.Fatalf("none must schedule nothing, got %v", got)
@@ -44,7 +51,7 @@ func TestUserTrafficResetScheduleOnCreateAndUpdate(t *testing.T) {
 	r := newTestRepo(t)
 	ctx := context.Background()
 
-	started := time.Date(2026, 1, 20, 9, 0, 0, 0, time.UTC)
+	started := resetTestTime(2026, 1, 20, 9, 0)
 	id, err := r.CreateUser(ctx, repo.NewUser{
 		UUID: "uuid-mode", Username: "mode-user", TokenHash: "hash-mode", Status: repo.UserStatusActive,
 		TransferEnable: 100, TrafficResetMode: repo.TrafficResetMonthlyAnniversary, StartedAt: &started,
@@ -64,8 +71,7 @@ func TestUserTrafficResetScheduleOnCreateAndUpdate(t *testing.T) {
 		t.Fatalf("create must schedule the anniversary boundary after now, got %v", u.NextResetAt)
 	}
 
-	patch := repo.UserPatch{SetTrafficResetMode: true, TrafficResetMode: repo.TrafficResetYearly}
-	if _, err := r.UpdateUserAndBump(ctx, id, patch); err != nil {
+	if _, err := r.UpdateUserAndBump(ctx, id, repo.UserPatch{SetTrafficResetMode: true, TrafficResetMode: repo.TrafficResetYearly}); err != nil {
 		t.Fatalf("update mode: %v", err)
 	}
 	u, err = r.GetUser(ctx, id)
@@ -79,8 +85,7 @@ func TestUserTrafficResetScheduleOnCreateAndUpdate(t *testing.T) {
 		t.Fatalf("mode update must recompute next reset to Jan 1, got %v", u.NextResetAt)
 	}
 
-	patch = repo.UserPatch{SetTrafficResetMode: true, TrafficResetMode: repo.TrafficResetNone}
-	if _, err := r.UpdateUserAndBump(ctx, id, patch); err != nil {
+	if _, err := r.UpdateUserAndBump(ctx, id, repo.UserPatch{SetTrafficResetMode: true, TrafficResetMode: repo.TrafficResetNone}); err != nil {
 		t.Fatalf("clear mode: %v", err)
 	}
 	u, err = r.GetUser(ctx, id)
@@ -89,6 +94,74 @@ func TestUserTrafficResetScheduleOnCreateAndUpdate(t *testing.T) {
 	}
 	if u.NextResetAt != nil {
 		t.Fatalf("clearing the mode must clear next_reset_at, got %v", u.NextResetAt)
+	}
+}
+
+func TestUserUpdateUnchangedResetFieldsKeepSchedule(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	id, err := r.CreateUser(ctx, repo.NewUser{
+		UUID: "uuid-keep", Username: "keep-user", TokenHash: "hash-keep", Status: repo.UserStatusActive,
+		TransferEnable: 100, TrafficResetMode: repo.TrafficResetMonthlyCalendar,
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	staleDue := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Second)
+	if _, err := r.DB.Exec(`UPDATE users SET u = 90, d = 95, next_reset_at = ? WHERE id = ?`, staleDue.Unix(), id); err != nil {
+		t.Fatalf("seed due schedule: %v", err)
+	}
+
+	if _, err := r.UpdateUserAndBump(ctx, id, repo.UserPatch{SetTrafficResetMode: true, TrafficResetMode: repo.TrafficResetMonthlyCalendar}); err != nil {
+		t.Fatalf("re-send mode: %v", err)
+	}
+	u, err := r.GetUser(ctx, id)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if u.NextResetAt == nil || !u.NextResetAt.Equal(staleDue) {
+		t.Fatalf("an unchanged mode must not move a due schedule, got %v want %v", u.NextResetAt, staleDue)
+	}
+	reset, err := r.ResetDueUsers(ctx, time.Now().UTC().Add(time.Minute), 0)
+	if err != nil || reset != 1 {
+		t.Fatalf("the due period must still reset: reset=%d err=%v", reset, err)
+	}
+
+	firstStart := resetTestTime(2026, 1, 15, 9, 0)
+	if _, err := r.UpdateUserAndBump(ctx, id, repo.UserPatch{SetTrafficResetMode: true, TrafficResetMode: repo.TrafficResetMonthlyAnniversary, SetStartedAt: true, StartedAt: &firstStart}); err != nil {
+		t.Fatalf("set anchor: %v", err)
+	}
+	u, err = r.GetUser(ctx, id)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	firstNext := u.NextResetAt
+	if firstNext == nil || firstNext.Day() != 15 {
+		t.Fatalf("anniversary must anchor on started_at's day, got %v", firstNext)
+	}
+
+	if _, err := r.UpdateUserAndBump(ctx, id, repo.UserPatch{SetStartedAt: true, StartedAt: &firstStart}); err != nil {
+		t.Fatalf("re-send started_at: %v", err)
+	}
+	u, err = r.GetUser(ctx, id)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if u.NextResetAt == nil || !u.NextResetAt.Equal(*firstNext) {
+		t.Fatalf("an unchanged started_at must not move the schedule, got %v want %v", u.NextResetAt, firstNext)
+	}
+
+	secondStart := resetTestTime(2026, 2, 25, 9, 0)
+	if _, err := r.UpdateUserAndBump(ctx, id, repo.UserPatch{SetStartedAt: true, StartedAt: &secondStart}); err != nil {
+		t.Fatalf("move anchor: %v", err)
+	}
+	u, err = r.GetUser(ctx, id)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if u.NextResetAt == nil || u.NextResetAt.Day() != 25 {
+		t.Fatalf("a changed started_at must re-anchor the schedule, got %v", u.NextResetAt)
 	}
 }
 
@@ -107,7 +180,7 @@ func TestResetDueUsersResetsActiveAndBumpsServers(t *testing.T) {
 		t.Fatalf("read revision: %v", err)
 	}
 
-	due := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+	due := resetTestTime(2026, 7, 1, 0, 0)
 	if _, err := r.DB.Exec(`UPDATE users SET u = 90, d = 95, traffic_reset_mode = ?, next_reset_at = ? WHERE id = ?`,
 		repo.TrafficResetMonthlyCalendar, due.Unix(), userID); err != nil {
 		t.Fatalf("seed schedule: %v", err)
@@ -131,8 +204,8 @@ func TestResetDueUsersResetsActiveAndBumpsServers(t *testing.T) {
 	if u.LastResetAt == nil {
 		t.Fatalf("last_reset_at must be recorded")
 	}
-	if u.NextResetAt == nil || !u.NextResetAt.Equal(time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("next reset must advance from the due boundary, got %v", u.NextResetAt)
+	if u.NextResetAt == nil || !u.NextResetAt.Equal(resetTestTime(2026, 8, 1, 0, 0)) {
+		t.Fatalf("next reset must be the first boundary after the sweep, got %v", u.NextResetAt)
 	}
 	revAfter, err := r.GetServerRevision(ctx, serverID)
 	if err != nil {
@@ -157,35 +230,195 @@ func TestResetDueUsersResetsActiveAndBumpsServers(t *testing.T) {
 	}
 }
 
-func TestResetDueUsersSkipsInactive(t *testing.T) {
+func TestResetDueUsersStaleScheduleKeepsCreationAnchor(t *testing.T) {
 	r := newTestRepo(t)
 	ctx := context.Background()
-	due := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
 
-	disabledID, err := r.CreateUser(ctx, repo.NewUser{UUID: "uuid-dis", Username: "disabled-user", TokenHash: "hash-dis", Status: repo.UserStatusDisabled, TransferEnable: 100})
+	created := resetTestTime(2026, 1, 31, 12, 0)
+	id, err := r.CreateUser(ctx, repo.NewUser{
+		UUID: "uuid-stale", Username: "stale-user", TokenHash: "hash-stale", Status: repo.UserStatusActive,
+		TransferEnable: 100, TrafficResetMode: repo.TrafficResetMonthlyAnniversary,
+	})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if _, err := r.DB.Exec(`UPDATE users SET traffic_reset_mode = ?, next_reset_at = ? WHERE id = ?`,
-		repo.TrafficResetMonthlyCalendar, due.Unix(), disabledID); err != nil {
+	if _, err := r.DB.Exec(`UPDATE users SET u = 70, d = 30, created_at = ?, next_reset_at = ? WHERE id = ?`,
+		created.Unix(), resetTestTime(2026, 3, 1, 0, 0).Unix(), id); err != nil {
+		t.Fatalf("seed stale schedule: %v", err)
+	}
+
+	now := resetTestTime(2026, 12, 10, 10, 0)
+	reset, err := r.ResetDueUsers(ctx, now, 0)
+	if err != nil {
+		t.Fatalf("reset due: %v", err)
+	}
+	if reset != 1 {
+		t.Fatalf("a stale schedule must clear exactly once, reset %d", reset)
+	}
+	u, err := r.GetUser(ctx, id)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if u.U != 0 || u.D != 0 || u.ResetCount != 1 {
+		t.Fatalf("stale user must be cleared once: %+v", u)
+	}
+	if u.NextResetAt == nil || !u.NextResetAt.Equal(resetTestTime(2026, 12, 31, 0, 0)) {
+		t.Fatalf("a stale sweep must keep the creation-day anchor, got %v", u.NextResetAt)
+	}
+
+	reset, err = r.ResetDueUsers(ctx, now.Add(time.Minute), 0)
+	if err != nil || reset != 0 {
+		t.Fatalf("missed periods must not be replayed: reset=%d err=%v", reset, err)
+	}
+}
+
+func TestResetDueUsersReactivationCatchUp(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	due := resetTestTime(2026, 7, 1, 0, 0)
+	now := resetTestTime(2026, 12, 10, 10, 0)
+	id, err := r.CreateUser(ctx, repo.NewUser{UUID: "uuid-off", Username: "off-user", TokenHash: "hash-off", Status: repo.UserStatusDisabled, TransferEnable: 100})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if _, err := r.DB.Exec(`UPDATE users SET u = 60, d = 45, traffic_reset_mode = ?, next_reset_at = ? WHERE id = ?`,
+		repo.TrafficResetMonthlyCalendar, due.Unix(), id); err != nil {
 		t.Fatalf("seed schedule: %v", err)
 	}
 
-	reset, err := r.ResetDueUsers(ctx, due.Add(time.Minute), 0)
+	reset, err := r.ResetDueUsers(ctx, now, 0)
 	if err != nil {
 		t.Fatalf("reset due: %v", err)
 	}
 	if reset != 0 {
 		t.Fatalf("inactive users must be skipped, reset %d", reset)
 	}
-	u, err := r.GetUser(ctx, disabledID)
+	u, err := r.GetUser(ctx, id)
 	if err != nil {
 		t.Fatalf("get user: %v", err)
 	}
-	if u.ResetCount != 0 || u.U != 0 || u.D != 0 {
-		t.Fatalf("skipped user must stay untouched: %+v", u)
+	if u.U != 60 || u.D != 45 || u.ResetCount != 0 {
+		t.Fatalf("skipped user must keep its usage: %+v", u)
 	}
 	if u.NextResetAt == nil || !u.NextResetAt.Equal(due) {
-		t.Fatalf("skipped user schedule must stay due, got %v", u.NextResetAt)
+		t.Fatalf("skipped user must keep its due schedule, got %v", u.NextResetAt)
+	}
+
+	if _, err := r.UpdateUserAndBump(ctx, id, repo.UserPatch{SetStatus: true, Status: repo.UserStatusActive}); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	reset, err = r.ResetDueUsers(ctx, now.Add(time.Minute), 0)
+	if err != nil || reset != 1 {
+		t.Fatalf("a reactivated user with a due schedule must reset once: reset=%d err=%v", reset, err)
+	}
+	u, err = r.GetUser(ctx, id)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if u.U != 0 || u.D != 0 || u.ResetCount != 1 {
+		t.Fatalf("reactivated user must be cleared once: %+v", u)
+	}
+	if u.NextResetAt == nil || !u.NextResetAt.After(now) {
+		t.Fatalf("reactivated user must land on a future boundary, got %v", u.NextResetAt)
+	}
+}
+
+func TestResetDueUsersConcurrentWorkersResetEachUserOnce(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	due := resetTestTime(2026, 7, 1, 0, 0)
+	now := resetTestTime(2026, 12, 10, 10, 0)
+	ids := []int64{}
+	for i := 0; i < 40; i++ {
+		id, err := r.CreateUser(ctx, repo.NewUser{
+			UUID: "uuid-race-" + string(rune('a'+i/26)) + string(rune('a'+i%26)), Username: "race-" + string(rune('A'+i/26)) + string(rune('A'+i%26)),
+			TokenHash: "hash-race-" + string(rune('A'+i/26)) + string(rune('A'+i%26)), Status: repo.UserStatusActive, TransferEnable: 100,
+			TrafficResetMode: repo.TrafficResetMonthlyCalendar,
+		})
+		if err != nil {
+			t.Fatalf("create user %d: %v", i, err)
+		}
+		ids = append(ids, id)
+	}
+	if _, err := r.DB.Exec(`UPDATE users SET u = 10, d = 20, next_reset_at = ? WHERE traffic_reset_mode = ?`, due.Unix(), repo.TrafficResetMonthlyCalendar); err != nil {
+		t.Fatalf("seed schedule: %v", err)
+	}
+
+	const workers = 4
+	results := make([]int64, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			results[w], errs[w] = r.ResetDueUsers(ctx, now, 0)
+		}(w)
+	}
+	wg.Wait()
+	var total int64
+	for w := 0; w < workers; w++ {
+		if errs[w] != nil {
+			t.Fatalf("worker %d: %v", w, errs[w])
+		}
+		total += results[w]
+	}
+	if total != int64(len(ids)) {
+		t.Fatalf("concurrent workers must reset each user exactly once, total %d want %d", total, len(ids))
+	}
+	var once, sum int64
+	if err := r.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE reset_count = 1`).Scan(&once); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if err := r.DB.QueryRow(`SELECT COALESCE(SUM(reset_count), 0) FROM users`).Scan(&sum); err != nil {
+		t.Fatalf("sum: %v", err)
+	}
+	if once != int64(len(ids)) || sum != int64(len(ids)) {
+		t.Fatalf("every user must be reset once: once=%d sum=%d", once, sum)
+	}
+}
+
+func TestResetDueUsersSkipsFailingUserAndContinues(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	due := resetTestTime(2026, 7, 1, 0, 0)
+	now := resetTestTime(2026, 12, 10, 10, 0)
+	blockedID, err := r.CreateUser(ctx, repo.NewUser{UUID: "uuid-blocked", Username: "blocked-user", TokenHash: "hash-blocked", Status: repo.UserStatusActive, TransferEnable: 100})
+	if err != nil {
+		t.Fatalf("create blocked user: %v", err)
+	}
+	healthyID, err := r.CreateUser(ctx, repo.NewUser{UUID: "uuid-healthy", Username: "healthy-user", TokenHash: "hash-healthy", Status: repo.UserStatusActive, TransferEnable: 100})
+	if err != nil {
+		t.Fatalf("create healthy user: %v", err)
+	}
+	// The blocked user is due first, so an abort would strand the healthy one.
+	if _, err := r.DB.Exec(`UPDATE users SET u = 10, d = 20, traffic_reset_mode = ?, next_reset_at = ? WHERE id = ?`,
+		repo.TrafficResetMonthlyCalendar, due.Unix(), blockedID); err != nil {
+		t.Fatalf("seed blocked schedule: %v", err)
+	}
+	if _, err := r.DB.Exec(`UPDATE users SET u = 10, d = 20, traffic_reset_mode = ?, next_reset_at = ? WHERE id = ?`,
+		repo.TrafficResetMonthlyCalendar, due.Add(24*time.Hour).Unix(), healthyID); err != nil {
+		t.Fatalf("seed healthy schedule: %v", err)
+	}
+	if _, err := r.DB.Exec(fmt.Sprintf(`CREATE TRIGGER trg_block_reset BEFORE UPDATE ON users WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'blocked'); END`, blockedID)); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	reset, err := r.ResetDueUsers(ctx, now, 0)
+	if err == nil || !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("the failing user must be reported, got %v", err)
+	}
+	if reset != 1 {
+		t.Fatalf("a failing user must not abort the batch, reset %d", reset)
+	}
+	u, err := r.GetUser(ctx, healthyID)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if u.U != 0 || u.D != 0 || u.ResetCount != 1 {
+		t.Fatalf("the healthy user must still be reset: %+v", u)
 	}
 }

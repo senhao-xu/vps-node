@@ -222,15 +222,16 @@ export const SHADOWSOCKS_METHODS = [
 
 export const SNELL_MODES = ['default', 'unshaped', 'unsafe-raw'] as const
 
+export const TRAFFIC_RESET_MODE_OPTIONS: ReadonlyArray<{
+  value: TrafficResetMode
+  label: string
+}> = [
+  { value: 'none', label: '不重置' },
+  { value: 'monthly_calendar', label: '每月 1 日（UTC）' },
+  { value: 'monthly_anniversary', label: '每月订购日（UTC）' },
+  { value: 'yearly', label: '每年 1 月 1 日（UTC）' },
+]
+
 export function trafficResetModeLabel(mode: TrafficResetMode): string {
-  switch (mode) {
-    case 'monthly_calendar':
-      return '每月 1 日'
-    case 'monthly_anniversary':
-      return '每月订购日'
-    case 'yearly':
-      return '每年 1 月 1 日'
-    default:
-      return '不重置'
-  }
+  return TRAFFIC_RESET_MODE_OPTIONS.find((option) => option.value === mode)?.label ?? '不重置'
 }

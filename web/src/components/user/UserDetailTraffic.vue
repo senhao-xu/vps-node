@@ -3,15 +3,15 @@ import { computed, ref, watch } from 'vue'
 import { Pencil, RotateCcw } from 'lucide-vue-next'
 import { resetUserTraffic, updateUser } from '@/api/users'
 import { errorMessage } from '@/api/http'
-import type { UserDetail } from '@/api/types'
+import type { TrafficResetMode, UpdateUserInput, UserDetail } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { useToastStore } from '@/stores/toast'
 import type { QuotaUnit } from '@/utils/format'
-import { formatBytes, formatDateTimeShort, quotaFromInput, splitQuota } from '@/utils/format'
-import { trafficResetModeLabel } from '@/utils/labels'
+import { formatBytes, formatDateTime, quotaFromInput, splitQuota } from '@/utils/format'
+import { TRAFFIC_RESET_MODE_OPTIONS, trafficResetModeLabel } from '@/utils/labels'
 
 const props = defineProps<{
   user: UserDetail
@@ -28,6 +28,7 @@ const editing = ref(false)
 const editUnlimited = ref(false)
 const editValue = ref<number | null>(null)
 const editUnit = ref<QuotaUnit>('GB')
+const editResetMode = ref<TrafficResetMode>('none')
 const saving = ref(false)
 const error = ref('')
 const showResetConfirm = ref(false)
@@ -63,12 +64,17 @@ watch(editing, (editingNow) => {
   editUnlimited.value = unlimited.value
   editValue.value = unlimited.value ? 200 : split.value
   editUnit.value = unlimited.value ? 'GB' : split.unit
+  editResetMode.value = props.user.traffic_reset_mode
 })
 
 function applyPreset(val: number, unit: QuotaUnit) {
   editUnlimited.value = false
   editValue.value = val
   editUnit.value = unit
+}
+
+function formatResetTime(iso: string | null): string {
+  return formatDateTime(iso).slice(0, 16)
 }
 
 async function saveQuota() {
@@ -81,12 +87,16 @@ async function saveQuota() {
     }
     transferEnable = quotaFromInput(value, editUnit.value)
   }
+  const input: UpdateUserInput = { transfer_enable: transferEnable }
+  if (editResetMode.value !== props.user.traffic_reset_mode) {
+    input.traffic_reset_mode = editResetMode.value
+  }
   saving.value = true
   error.value = ''
   try {
-    const updated = await updateUser(props.user.id, { transfer_enable: transferEnable })
+    const updated = await updateUser(props.user.id, input)
     editing.value = false
-    toast.show('流量额度已更新', 'success')
+    toast.show('流量设置已更新', 'success')
     emit('updated', updated)
   } catch (err) {
     error.value = errorMessage(err)
@@ -213,14 +223,14 @@ async function resetTraffic() {
           class="stat-row"
         >
           <span>下次重置</span>
-          <strong class="num">{{ formatDateTimeShort(props.user.next_reset_at) }}</strong>
+          <strong class="num">{{ formatResetTime(props.user.next_reset_at) }}</strong>
         </div>
         <div
-          v-else-if="props.user.reset_count > 0"
+          v-if="props.user.last_reset_at"
           class="stat-row"
         >
-          <span>已重置次数</span>
-          <strong class="num">{{ props.user.reset_count }}</strong>
+          <span>上次重置</span>
+          <strong class="num">{{ formatResetTime(props.user.last_reset_at) }}</strong>
         </div>
       </div>
     </div>
@@ -294,6 +304,25 @@ async function resetTraffic() {
         </div>
       </div>
 
+      <div class="toggle-row panel">
+        <span class="toggle-row-text">
+          <span class="toggle-row-label">流量重置</span>
+          <span class="toggle-row-desc">到期自动清零已用流量，总额度不变</span>
+        </span>
+        <select
+          v-model="editResetMode"
+          aria-label="流量重置周期"
+        >
+          <option
+            v-for="option in TRAFFIC_RESET_MODE_OPTIONS"
+            :key="option.value"
+            :value="option.value"
+          >
+            {{ option.label }}
+          </option>
+        </select>
+      </div>
+
       <div class="editor-acts">
         <button
           type="button"
@@ -306,7 +335,7 @@ async function resetTraffic() {
             v-if="saving"
             size="sm"
           />
-          {{ saving ? '保存中…' : '保存额度' }}
+          {{ saving ? '保存中…' : '保存' }}
         </button>
       </div>
     </div>

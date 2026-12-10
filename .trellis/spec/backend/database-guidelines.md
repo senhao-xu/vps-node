@@ -78,6 +78,16 @@ repo.IngestTrafficBatch(ctx, agentID, seq, records)
 
 ---
 
+## Gotcha: Adding a column to `users`
+
+> **Warning**: `scanUser` is shared by every user read, but two hot-path queries spell the column list out by hand.
+
+- `scanUser` must receive exactly the columns of `userSelect`, in order. `ListEligibleUsersByServer` (`internal/repo/users.go`) and `ResolveSubscription` (`internal/repo/subscriptions.go`) carry their own hand-written `SELECT u.id, ...` lists — a new `users` column has to be added to all three, or the read fails at scan time (`expected N destination arguments`); `ResolveSubscription`'s failure surfaces as a misleading `404 subscription not found`.
+- `grep -rn "scanUser(" internal/repo` is the checklist. Do not add a fourth hand-written list — build on `userSelect`.
+- `TestIdentityAndAccountingMigrationPreservesPopulatedDatabase` snapshots only the columns created by migrations `< 16` (it runs before the later migrations apply): never add newer columns to its `tables` map. Cover new columns in a dedicated `migration_<feature>_test.go` that applies migrations `< N`, seeds a row, then calls `Migrate`.
+
+---
+
 ## Gotcha: Authorization writes are dimension-specific
 
 > **Warning**: `user_nodes` has TWO full-set mutation semantics. Picking the wrong loop breaks data.

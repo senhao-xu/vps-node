@@ -8,13 +8,16 @@ import (
 	"vps-node/internal/repo"
 )
 
-// TrafficResetter clears depleted-to-fresh user traffic counters on schedule.
-// It ticks at minute granularity so users cross into their new traffic window
-// close to the boundary instead of up to a retention-sweep interval later.
+// TrafficResetter applies scheduled user traffic resets shortly after they
+// fall due. It ticks at minute granularity so users cross into their new
+// traffic window close to the boundary instead of up to a retention-sweep
+// interval later, and drains every due user within one tick.
 type TrafficResetter struct {
 	repo         *repo.Repo
 	tickInterval time.Duration
+	batchSize    int64
 	logger       *slog.Logger
+	now          func() time.Time
 }
 
 func NewTrafficResetter(store *repo.Repo, tickInterval time.Duration, logger *slog.Logger) *TrafficResetter {
@@ -24,7 +27,20 @@ func NewTrafficResetter(store *repo.Repo, tickInterval time.Duration, logger *sl
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &TrafficResetter{repo: store, tickInterval: tickInterval, logger: logger}
+	return &TrafficResetter{
+		repo:         store,
+		tickInterval: tickInterval,
+		batchSize:    defaultBatchSize,
+		logger:       logger,
+		now:          time.Now,
+	}
+}
+
+func (r *TrafficResetter) WithBatchSize(size int64) *TrafficResetter {
+	if size > 0 {
+		r.batchSize = size
+	}
+	return r
 }
 
 func (r *TrafficResetter) Run(ctx context.Context) {
@@ -38,7 +54,6 @@ func (r *TrafficResetter) Run(ctx context.Context) {
 			reset, err := r.ResetDue(ctx)
 			if err != nil {
 				r.logger.Warn("traffic reset tick failed", "error", err)
-				continue
 			}
 			if reset > 0 {
 				r.logger.Info("traffic reset applied", "users", reset)
@@ -48,5 +63,15 @@ func (r *TrafficResetter) Run(ctx context.Context) {
 }
 
 func (r *TrafficResetter) ResetDue(ctx context.Context) (int64, error) {
-	return r.repo.ResetDueUsers(ctx, time.Now(), defaultBatchSize)
+	var total int64
+	for {
+		reset, err := r.repo.ResetDueUsers(ctx, r.now(), r.batchSize)
+		total += reset
+		if err != nil || reset < r.batchSize {
+			return total, err
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+	}
 }

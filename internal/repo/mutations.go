@@ -165,14 +165,14 @@ func (r *Repo) UpdateUserAndBump(ctx context.Context, userID int64, p UserPatch)
 			username = p.Username
 		}
 		resetMode := existing.TrafficResetMode
-		recomputeReset := p.SetStartedAt
-		if p.SetTrafficResetMode {
+		recomputeReset := p.SetStartedAt && !sameInstant(startedAt, existing.StartedAt)
+		if p.SetTrafficResetMode && p.TrafficResetMode != existing.TrafficResetMode {
 			resetMode = p.TrafficResetMode
 			recomputeReset = true
 		}
 		nextReset := existing.NextResetAt
 		if recomputeReset {
-			nextReset = ComputeNextTrafficReset(resetMode, startedAt, now)
+			nextReset = ComputeNextTrafficReset(resetMode, resetAnchor(startedAt, existing.CreatedAt), now)
 		}
 
 		res, err := tx.ExecContext(ctx,
@@ -235,9 +235,10 @@ func (r *Repo) DeleteUserAndBump(ctx context.Context, userID int64) error {
 func (r *Repo) ResetUserTrafficAndBump(ctx context.Context, userID int64) (User, error) {
 	var u User
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		now := nowUnix()
 		res, err := tx.ExecContext(ctx,
 			`UPDATE users SET u = 0, d = 0, last_reset_at = ?, reset_count = reset_count + 1, updated_at = ? WHERE id = ?`,
-			nowUnix(), nowUnix(), userID)
+			now, now, userID)
 		if err != nil {
 			return mapErr(err)
 		}

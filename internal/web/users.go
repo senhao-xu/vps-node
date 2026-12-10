@@ -371,16 +371,16 @@ func (h *Handler) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		patch.DeviceLimit = req.DeviceLimit.Value
 	}
 	if req.TrafficResetMode.Set {
-		if req.TrafficResetMode.Value == nil {
-			writeErr(w, errValidation("traffic_reset_mode cannot be null"))
-			return
+		mode := repo.TrafficResetNone
+		if req.TrafficResetMode.Value != nil {
+			mode = *req.TrafficResetMode.Value
 		}
-		if !repo.ValidTrafficResetMode(*req.TrafficResetMode.Value) {
+		if !repo.ValidTrafficResetMode(mode) {
 			writeErr(w, errValidation("traffic_reset_mode must be one of none, monthly_calendar, monthly_anniversary, yearly"))
 			return
 		}
 		patch.SetTrafficResetMode = true
-		patch.TrafficResetMode = *req.TrafficResetMode.Value
+		patch.TrafficResetMode = mode
 	}
 	if req.StartedAt.Set {
 		t, err := parseTimeBody(req.StartedAt.Value, "started_at")

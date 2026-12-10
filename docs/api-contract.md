@@ -126,7 +126,7 @@ Response `200`: paginated list of:
 
 `username` is required, globally unique, 1–64 chars from `[A-Za-z0-9_.-]`. `token` is never listed. `transfer_enable = 0` means unlimited. `used_bytes` is a derived convenience equal to `u + d`. `speed_limit` is in Mbps (`0` = unlimited). `device_limit` bounds distinct concurrent source IPs per user (`0` = unlimited). `online_count` reflects the current distinct source IPs reported by agents; `last_online_at` is the most recent report time. `node_count` is the count of effective authorized nodes (`direct ∪ group`). `group_ids` lists the permission group IDs the user belongs to.
 
-`traffic_reset_mode` schedules automatic traffic resets: `none` (default), `monthly_calendar` (1st of the month 00:00 UTC), `monthly_anniversary` (the `started_at` day-of-month, clamped to shorter months; falls back to the creation day when `started_at` is empty), or `yearly` (January 1st 00:00 UTC). When `next_reset_at` falls due, the panel clears `u`/`d` and pushes `next_reset_at` forward (from the sweep instant, so missed periods are not replayed), bumps the revisions of every server the user is authorized on so agents re-sync, and increments `reset_count`/`last_reset_at`. Only `active` users are reset. Traffic history (`traffic_records`) is never touched.
+`traffic_reset_mode` schedules automatic traffic resets: `none` (default), `monthly_calendar` (1st of the month 00:00 UTC), `monthly_anniversary` (the `started_at` day-of-month, clamped to shorter months; falls back to the creation day when `started_at` is empty), or `yearly` (January 1st 00:00 UTC). When `next_reset_at` falls due, the panel clears `u`/`d` within about a minute and pushes `next_reset_at` forward (from the sweep instant, so missed periods are not replayed), bumps the revisions of every server the user is authorized on so agents re-sync, and increments `reset_count`/`last_reset_at`. Only `active` users are reset; a user reactivated with an overdue schedule is reset on the next sweep. Traffic history (`traffic_records`) is never touched. Agents report traffic in batches, so traffic generated just before a boundary but applied after the reset is counted against the new window (about a minute at most).
 
 ### POST /api/users
 
@@ -144,7 +144,7 @@ Response `200`: paginated list of:
 }
 ```
 
-`username` is required: missing/empty or invalid format → `422 validation`; already taken → `409 conflict`. `transfer_enable`, `speed_limit` and `device_limit` default to `0` and must be `>= 0`. `traffic_reset_mode` defaults to `none`; unknown values → `422 validation`. Panel generates `uuid` and `token`. Response `201`: full user DTO plus `token` (the only time the plaintext token is returned).
+`username` is required: missing/empty or invalid format → `422 validation`; already taken → `409 conflict`. `transfer_enable`, `speed_limit` and `device_limit` default to `0` and must be `>= 0`. `traffic_reset_mode` defaults to `none` (`null` or empty also means `none`); unknown values → `422 validation`. Panel generates `uuid` and `token`. Response `201`: full user DTO plus `token` (the only time the plaintext token is returned).
 
 ### GET /api/users/:id
 
@@ -158,7 +158,7 @@ Partial update; included fields are applied:
 { "username": "alice2", "status": "active", "transfer_enable": 214748364800, "speed_limit": 100, "device_limit": 5, "traffic_reset_mode": "none", "started_at": "...", "expires_at": "..." }
 ```
 
-Optional `username` change follows the same validation as create (format → `422 validation`, taken by another user → `409 conflict`; keeping the user's own value is allowed). Changing `username` does not bump server revisions. `expires_at: null` clears expiry. Setting `expires_at` in the past or `status: "expired"` marks the user expired. Setting `traffic_reset_mode` (same enum as create; `null` → `422 validation`) recomputes `next_reset_at` from now — `none` clears it. Response `200`: updated DTO.
+Optional `username` change follows the same validation as create (format → `422 validation`, taken by another user → `409 conflict`; keeping the user's own value is allowed). Changing `username` does not bump server revisions. `expires_at: null` clears expiry. Setting `expires_at` in the past or `status: "expired"` marks the user expired. Setting `traffic_reset_mode` (same enum as create; `null` resets it to `none`; unknown values → `422 validation`) or changing `started_at` recomputes `next_reset_at` from now — `none` clears it. Re-sending an unchanged mode or `started_at` leaves the schedule untouched, so a due-but-unswept reset is never skipped. Response `200`: updated DTO.
 
 ### DELETE /api/users/:id
 
