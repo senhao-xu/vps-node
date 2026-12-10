@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend spec entry point and guideline index"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Code standards (no unnecessary comments) and the validation commands the change must pass"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "File naming and package layout conventions for internal/subscription"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Existing RenderProxiesFragment contract that must stay byte-identical, plus the section the new subscription-layout contract belongs to"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse orderedYAMLMapping and share the reality-opts ordering instead of duplicating it"}
+{"file": ".trellis/tasks/12-10-clash-proxies-xboard-style/research/yaml-v3-emitter-quirks.md", "reason": "Research: yaml.v3 emitter quirks (astral escapes, flow style, indent) with file:line anchors and the blast-radius analysis"}

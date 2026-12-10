@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify code standards and that the validation commands pass"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Verify RenderProxiesFragment output is unchanged and the subscription layout contract is recorded correctly"}
+{"file": ".trellis/tasks/12-10-clash-proxies-xboard-style/research/yaml-v3-emitter-quirks.md", "reason": "Verify the implementation actually handles the yaml.v3 quirks documented here (no naive escape rewriting)"}
