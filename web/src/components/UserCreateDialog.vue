@@ -226,12 +226,13 @@ async function submit() {
               step="any"
               placeholder="额度"
             >
-            <AppSelect
-              v-model="quotaUnit"
-              class="unit-select"
-              :options="UNIT_OPTIONS"
-              label="额度单位"
-            />
+            <div class="unit-cell">
+              <AppSelect
+                v-model="quotaUnit"
+                :options="UNIT_OPTIONS"
+                label="额度单位"
+              />
+            </div>
           </div>
         </div>
         <div class="form-row">
@@ -366,8 +367,9 @@ async function submit() {
   width: 120px;
 }
 
-.quota-row .unit-select {
+.quota-row .unit-cell {
   width: 86px;
+  flex: none;
 }
 
 .group-chips {

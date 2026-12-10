@@ -265,12 +265,13 @@ async function resetTraffic() {
           min="0"
           step="any"
         >
-        <AppSelect
-          v-model="editUnit"
-          class="unit-select"
-          :options="UNIT_OPTIONS"
-          label="额度单位"
-        />
+        <div class="unit-cell">
+          <AppSelect
+            v-model="editUnit"
+            :options="UNIT_OPTIONS"
+            label="额度单位"
+          />
+        </div>
         <div class="presets">
           <button
             type="button"
@@ -308,12 +309,13 @@ async function resetTraffic() {
           <span class="toggle-row-label">流量重置</span>
           <span class="toggle-row-desc">到期自动清零已用流量，总额度不变</span>
         </span>
-        <AppSelect
-          v-model="editResetMode"
-          class="reset-select"
-          :options="RESET_MODE_OPTIONS"
-          label="流量重置周期"
-        />
+        <div class="reset-cell">
+          <AppSelect
+            v-model="editResetMode"
+            :options="RESET_MODE_OPTIONS"
+            label="流量重置周期"
+          />
+        </div>
       </div>
 
       <div class="editor-acts">
@@ -438,11 +440,12 @@ async function resetTraffic() {
   width: 100%;
 }
 
-.quota-inputs .unit-select {
+.unit-cell {
   width: 86px;
+  flex: none;
 }
 
-.toggle-row .reset-select {
+.reset-cell {
   flex: none;
   width: 210px;
 }
@@ -452,7 +455,7 @@ async function resetTraffic() {
     flex-wrap: wrap;
   }
 
-  .toggle-row .reset-select {
+  .reset-cell {
     width: 100%;
   }
 }
