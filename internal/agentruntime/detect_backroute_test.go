@@ -1,9 +1,14 @@
 package agentruntime
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +25,18 @@ func writeStubMTR(t *testing.T, script string) string {
 		t.Fatalf("write stub mtr: %v", err)
 	}
 	return path
+}
+
+// deadASNResolver points every lookup at a closed loopback port so tests run
+// hermetically and the classifier falls back to the IP prefix tables.
+func deadASNResolver() *backRouteASNResolver {
+	return &backRouteASNResolver{
+		whoisAddrs:  []string{"127.0.0.1:1"},
+		dohBases:    []string{"http://127.0.0.1:1/dns-query"},
+		whoisBudget: 200 * time.Millisecond,
+		dohBudget:   200 * time.Millisecond,
+		parallel:    2,
+	}
 }
 
 // The stub prints the same hops for every target: private, ??? and 100%-loss
@@ -53,7 +70,7 @@ func decodeBackRouteItems(t *testing.T, raw []agentclient.DetectionItem) []agent
 
 func TestBackRouteDetectorRunAllTargets(t *testing.T) {
 	stub := writeStubMTR(t, "#!/bin/sh\ncat <<'EOF'\n"+backRouteStubJSON+"\nEOF\n")
-	d := &BackRouteDetector{mtrPath: stub}
+	d := &BackRouteDetector{mtrPath: stub, asn: deadASNResolver()}
 
 	items, err := d.Run(context.Background(), json.RawMessage(`{"ignored":true}`))
 	if err != nil {
@@ -107,7 +124,7 @@ EOF
 			t.Fatalf("initialize %s counter: %v", name, err)
 		}
 	}
-	d := &BackRouteDetector{mtrPath: stub}
+	d := &BackRouteDetector{mtrPath: stub, asn: deadASNResolver()}
 	if _, err := d.Run(context.Background(), nil); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -121,13 +138,13 @@ EOF
 	}
 }
 
-func TestBackRouteDetectorFallbackAndColumnFailure(t *testing.T) {
+func TestBackRouteDetectorFallbackAndColumnDegradation(t *testing.T) {
 	// The first fallback IP of every carrier target fails, and the beijing
-	// unicom fallbacks additionally emit an unusable report (only ??? hops)
+	// unicom fallbacks additionally emit a fully hidden report (only ??? hops)
 	// and garbage: every probe must fall through until a working IP produces
 	// the shared JSON, and beijing unicom degrades that column only.
 	script := `#!/bin/sh
-case "${10}" in
+case "$9" in
 	202.96.209.5|210.22.97.1|211.136.112.50|219.141.140.10|123.123.123.123|221.130.33.52|119.145.0.1|210.21.4.1|120.196.165.24)
 		exit 1 ;;
 	202.106.50.1)
@@ -142,7 +159,7 @@ EOF
 esac
 `
 	stub := writeStubMTR(t, script)
-	d := &BackRouteDetector{mtrPath: stub}
+	d := &BackRouteDetector{mtrPath: stub, asn: deadASNResolver()}
 
 	items, err := d.Run(context.Background(), nil)
 	if err != nil {
@@ -158,12 +175,100 @@ esac
 		}
 	}
 	// Shanghai/guangzhou unicom fall through to a working IP; beijing unicom
-	// emits garbage for every fallback and degrades that column only.
+	// runs clean but never sees a usable hop, so the column degrades to
+	// 回程不可见 instead of the tooling-only 检测失败.
 	if decoded[0].Unicom != "9929" || decoded[2].Unicom != "9929" {
 		t.Fatalf("working unicom fallbacks must classify: %+v", decoded)
 	}
-	if decoded[1].Unicom != "检测失败" {
-		t.Fatalf("beijing unicom garbage probes must degrade the column: %+v", decoded[1])
+	if decoded[1].Unicom != "回程不可见" {
+		t.Fatalf("beijing unicom hidden probes must degrade the column to 回程不可见: %+v", decoded[1])
+	}
+}
+
+func TestBackRouteDetectorHiddenWhenNoUsableHops(t *testing.T) {
+	stub := writeStubMTR(t, `#!/bin/sh
+echo '{"report":{"hubs":[{"host":"???","Loss%":0},{"host":"203.0.113.9","Loss%":100}]}}'
+`)
+	d := &BackRouteDetector{mtrPath: stub, asn: deadASNResolver()}
+
+	items, err := d.Run(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("fully hidden paths must not fail the run: %v", err)
+	}
+	decoded := decodeBackRouteItems(t, items)
+	for _, item := range decoded {
+		if item.Telecom != "回程不可见" || item.Unicom != "回程不可见" || item.Mobile != "回程不可见" {
+			t.Fatalf("clean but hidden probes must degrade to 回程不可见: %+v", item)
+		}
+	}
+}
+
+func TestBackRouteDetectorResolvesASNsWithCymruWhois(t *testing.T) {
+	// mtr no longer resolves ASNs itself (no -z); the detector must batch the
+	// hop IPs through the Cymru bulk whois channel before classifying.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	replies := map[string]string{
+		"202.97.87.133":  "4134   | 202.97.87.133  | 202.97.80.0/20   | CN | apnic    | 1998-08-17 | CHINANET-BACKBONE",
+		"219.158.9.9":    "4837   | 219.158.9.9    | 219.158.0.0/16   | CN | apnic    | 1997-04-15 | CHINA UNICOM",
+		"223.120.139.25": "58807  | 223.120.139.25 | 223.120.138.0/23 | CN | apnic    | 2010-07-01 | CMI-INT",
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				scanner := bufio.NewScanner(conn)
+				for scanner.Scan() {
+					if scanner.Text() == "end" {
+						break
+					}
+				}
+				var b strings.Builder
+				b.WriteString("Bulk mode; whois.cymru.com [2026-12-11 +0000]\n")
+				for _, line := range replies {
+					b.WriteString(line)
+					b.WriteString("\n")
+				}
+				conn.Write([]byte(b.String()))
+			}(conn)
+		}
+	}()
+
+	stub := writeStubMTR(t, `#!/bin/sh
+cat <<'EOF'
+{"report":{"hubs":[
+{"host":"192.168.1.1","Loss%":0},
+{"host":"???","Loss%":0},
+{"host":"202.97.87.133","Loss%":0},
+{"host":"219.158.9.9","Loss%":0},
+{"host":"223.120.139.25","Loss%":0}]}}
+EOF
+`)
+	resolver := &backRouteASNResolver{
+		whoisAddrs:  []string{ln.Addr().String()},
+		dohBases:    []string{"http://127.0.0.1:1/dns-query"},
+		whoisBudget: 2 * time.Second,
+		dohBudget:   200 * time.Millisecond,
+		parallel:    2,
+	}
+	d := &BackRouteDetector{mtrPath: stub, asn: resolver}
+
+	items, err := d.Run(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	decoded := decodeBackRouteItems(t, items)
+	for _, item := range decoded {
+		if item.Telecom != "163" || item.Unicom != "4837" || item.Mobile != "CMIN2" {
+			t.Fatalf("cymru-resolved ASNs must drive classification: %+v", item)
+		}
 	}
 }
 
@@ -171,7 +276,7 @@ func TestBackRouteDetectorSingleCarrierFailure(t *testing.T) {
 	// Every mobile target IP fails: the mobile column degrades to 检测失败
 	// while the run itself stays successful.
 	script := `#!/bin/sh
-case "${10}" in
+case "$9" in
 	211.136.112.50|117.131.0.1|120.196.0.1|221.130.33.52|211.137.130.1|120.197.0.1|120.196.165.24|211.139.0.1|117.135.0.1)
 		exit 1 ;;
 	*)
@@ -179,7 +284,7 @@ case "${10}" in
 esac
 `
 	stub := writeStubMTR(t, script)
-	d := &BackRouteDetector{mtrPath: stub}
+	d := &BackRouteDetector{mtrPath: stub, asn: deadASNResolver()}
 
 	items, err := d.Run(context.Background(), nil)
 	if err != nil {
@@ -198,7 +303,7 @@ esac
 
 func TestBackRouteDetectorAllTargetsFail(t *testing.T) {
 	stub := writeStubMTR(t, "#!/bin/sh\nexit 1\n")
-	d := &BackRouteDetector{mtrPath: stub}
+	d := &BackRouteDetector{mtrPath: stub, asn: deadASNResolver()}
 
 	items, err := d.Run(context.Background(), nil)
 	if err != nil {
@@ -225,7 +330,7 @@ func TestBackRouteDetectorMTRMissing(t *testing.T) {
 
 func TestBackRouteDetectorPropagatesContextCancellation(t *testing.T) {
 	stub := writeStubMTR(t, "#!/bin/sh\nexit 0\n")
-	d := &BackRouteDetector{mtrPath: stub}
+	d := &BackRouteDetector{mtrPath: stub, asn: deadASNResolver()}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -240,7 +345,7 @@ func TestBackRouteDetectorPropagatesContextCancellation(t *testing.T) {
 
 func TestBackRouteDetectorPropagatesCommandTimeout(t *testing.T) {
 	stub := writeStubMTR(t, "#!/bin/sh\nexec sleep 5\n")
-	d := &BackRouteDetector{mtrPath: stub}
+	d := &BackRouteDetector{mtrPath: stub, asn: deadASNResolver()}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
@@ -279,18 +384,19 @@ func TestParseMTRHopsFilters(t *testing.T) {
 	if _, err := parseMTRHops([]byte("garbage")); err == nil {
 		t.Fatal("malformed mtr json must error")
 	}
+	// Reports without usable public hops are clean-but-empty: the probe marks
+	// the attempt clean and falls through to the next fallback IP, ending in
+	// 回程不可见 instead of a tooling failure.
 	for _, raw := range []string{
 		`{"report":{"hubs":[{"host":"???","Loss%":0}]}}`,
 		`{"report":{"hubs":[{"host":"203.0.113.9","Loss%":100}]}}`,
 		`{"report":{"hubs":[]}}`,
+		`{"report":{"hubs":[{"host":"192.168.1.1","Loss%":0}]}}`,
 	} {
-		if _, err := parseMTRHops([]byte(raw)); err == nil {
-			t.Fatalf("report without usable hops must error so the probe falls through: %s", raw)
+		hops, err := parseMTRHops([]byte(raw))
+		if err != nil || len(hops) != 0 {
+			t.Fatalf("report without usable hops must parse to an empty hop list: %s -> %v %v", raw, hops, err)
 		}
-	}
-
-	if hops, err = parseMTRHops([]byte(`{"report":{"hubs":[{"host":"192.168.1.1","Loss%":0}]}}`)); err == nil || len(hops) != 0 {
-		t.Fatalf("a private-only report must be rejected so probe can try a fallback, got %v %v", hops, err)
 	}
 }
 
@@ -306,6 +412,7 @@ func TestIPHasPrefix(t *testing.T) {
 		{"59.43.130.1", "59.43.131.*", false},
 		{"59.44.130.1", "59.43.*.*", false},
 		{"210.51.40.2", "210.51.*.*", true},
+		{"210.14.40.2", "210.14.*.*", true},
 		{"218.105.1.1", "218.105.*.*", true},
 		{"221.183.4.4", "221.183.*.*", true},
 		{"221.183.4.4", "221.183.4.4", true},
@@ -356,6 +463,11 @@ func TestDetectCarrierLines(t *testing.T) {
 		{[]mtrHop{{IP: "104.16.0.1", ASN: "AS4809"}, {IP: "59.43.182.5", ASN: "AS4809"}}, "CN2 GIA"},
 		{[]mtrHop{{IP: "59.43.130.1", ASN: "AS4134"}}, "163"},
 		{[]mtrHop{{IP: "59.43.130.1"}, {IP: "59.43.182.5", ASN: "AS4809"}}, "CN2 GIA"},
+		{[]mtrHop{{IP: "203.22.182.1", ASN: "AS23764"}}, "CTGGIA"},
+		{[]mtrHop{{IP: "203.22.182.1"}}, "CTGGIA"},
+		{[]mtrHop{{IP: "104.16.0.1", ASN: "AS4134"}}, "163"},
+		{[]mtrHop{{IP: "104.16.0.1", ASN: "AS2914"}}, "回程不可见"},
+		{[]mtrHop{{IP: "104.16.0.1"}}, "回程不可见"},
 	}
 	for _, c := range telecom {
 		if got := detectTelecomLine(c.hops); got != c.want {
@@ -367,15 +479,19 @@ func TestDetectCarrierLines(t *testing.T) {
 		hops []mtrHop
 		want string
 	}{
-		{[]mtrHop{{IP: "210.22.97.1"}}, "169"},
+		{[]mtrHop{{IP: "210.22.97.1"}}, "回程不可见"},
 		{[]mtrHop{{IP: "219.158.9.9"}, {IP: "210.22.97.1"}}, "4837"},
 		{[]mtrHop{{IP: "210.51.40.2"}, {IP: "219.158.9.9"}}, "9929"},
 		{[]mtrHop{{IP: "218.105.7.7"}}, "9929"},
+		{[]mtrHop{{IP: "210.14.7.7"}}, "9929"},
 		{[]mtrHop{{IP: "219.158.9.9"}, {IP: "218.105.7.7"}}, "9929"},
 		{[]mtrHop{{IP: "45.134.52.1", ASN: "AS9929"}}, "9929"},
 		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS4837"}, {IP: "45.134.52.1", ASN: "AS9929"}}, "9929"},
 		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS4837"}}, "4837"},
-		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS2914"}}, "169"},
+		{[]mtrHop{{IP: "45.134.52.1", ASN: "AS10099"}}, "10099"},
+		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS4837"}, {IP: "45.134.52.2", ASN: "AS10099"}}, "4837"},
+		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS2914"}}, "回程不可见"},
+		{[]mtrHop{{IP: "104.16.0.1"}}, "回程不可见"},
 	}
 	for _, c := range unicom {
 		if got := detectUnicomLine(c.hops); got != c.want {
@@ -387,7 +503,7 @@ func TestDetectCarrierLines(t *testing.T) {
 		hops []mtrHop
 		want string
 	}{
-		{[]mtrHop{{IP: "117.131.0.1"}}, "CMI"},
+		{[]mtrHop{{IP: "117.131.0.1"}}, "回程不可见"},
 		{[]mtrHop{{IP: "221.183.4.4"}, {IP: "211.136.112.50"}}, "CMI Basic"},
 		{[]mtrHop{{IP: "211.137.130.1"}}, "CMI Basic"},
 		{[]mtrHop{{IP: "221.183.4.4"}}, "CMI Basic"},
@@ -398,9 +514,10 @@ func TestDetectCarrierLines(t *testing.T) {
 		{[]mtrHop{{IP: "223.118.3.3", ASN: "AS58453"}, {IP: "211.136.112.50"}}, "CMI"},
 		{[]mtrHop{{IP: "223.120.6.22", ASN: "AS58807"}}, "CMIN2"},
 		{[]mtrHop{{IP: "221.183.4.4", ASN: "AS9808"}, {IP: "223.118.3.3", ASN: "AS58807"}}, "CMIN2"},
-		{[]mtrHop{{IP: "211.136.112.50", ASN: "AS24400"}}, "CMI"},
-		{[]mtrHop{{IP: "45.134.52.1", ASN: "AS2914"}, {IP: "211.136.112.50", ASN: "AS24400"}}, "CMI"},
+		{[]mtrHop{{IP: "211.136.112.50", ASN: "AS24400"}}, "回程不可见"},
+		{[]mtrHop{{IP: "45.134.52.1", ASN: "AS2914"}, {IP: "211.136.112.50", ASN: "AS24400"}}, "回程不可见"},
 		{[]mtrHop{{IP: "211.136.112.50"}, {IP: "223.118.3.3"}}, "未知"},
+		{[]mtrHop{{IP: "104.16.0.1", ASN: "AS9808"}}, "CMI Basic"},
 	}
 	for _, c := range mobile {
 		if got := detectMobileLine(c.hops); got != c.want {
@@ -430,5 +547,144 @@ func TestBackRouteDetectorImplementsDetector(t *testing.T) {
 	var _ Detector = &BackRouteDetector{}
 	if d := NewBackRouteDetector(); d.Type() != "back_route" {
 		t.Fatalf("unexpected type %q", d.Type())
+	}
+}
+
+func TestBackRouteASNBulkWhoisParsing(t *testing.T) {
+	good := "4134    | 202.97.87.133    | 202.97.80.0/20      | CN | apnic    | 1998-08-17 | CHINANET-BACKBONE"
+	ip, asn, ok := parseCymruVerboseLine(good)
+	if !ok || ip != "202.97.87.133" || asn != "4134" {
+		t.Fatalf("verbose line must parse, got %q %q %v", ip, asn, ok)
+	}
+
+	// Poisoned answer: the prefix does not cover the IP field on the line.
+	ip, asn, ok = parseCymruVerboseLine("7509 | 133.87.97.202 | 203.0.113.0/24 | JP | apnic | 1997-03-01 | IIJ")
+	if ok || ip != "" || asn != "" {
+		t.Fatalf("answers whose prefix misses the IP must be dropped, got %q %q %v", ip, asn, ok)
+	}
+
+	// Multi-origin ASN field keeps the last numeric token.
+	ip, asn, ok = parseCymruVerboseLine("23456 12345 | 203.0.113.5 | 203.0.113.0/24 | US | arin | 1992-12-01 | x")
+	if !ok || asn != "12345" {
+		t.Fatalf("multi-origin ASN must keep the last token, got %q %v", asn, ok)
+	}
+
+	for _, line := range []string{
+		"Bulk mode; whois.cymru.com [2026-12-11 +0000]",
+		"no pipes at all",
+		"| | |",
+		"4134 | not-an-ip | 202.97.80.0/20 | CN",
+	} {
+		if _, _, ok := parseCymruVerboseLine(line); ok {
+			t.Fatalf("junk line %q must not parse", line)
+		}
+	}
+}
+
+func TestBackRouteASNBulkWhoisMembership(t *testing.T) {
+	// The fake server also reports an IP that was never requested; membership
+	// gating must keep it out of the result map.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		scanner := bufio.NewScanner(conn)
+		for scanner.Scan() {
+			if scanner.Text() == "end" {
+				break
+			}
+		}
+		fmt.Fprintf(conn, "Bulk mode\n4134 | 202.97.87.133 | 202.97.80.0/20 | CN\n15169 | 8.8.8.8 | 8.8.8.0/24 | US\n")
+	}()
+
+	resolver := &backRouteASNResolver{
+		whoisAddrs:  []string{ln.Addr().String()},
+		dohBases:    []string{},
+		whoisBudget: 2 * time.Second,
+		dohBudget:   100 * time.Millisecond,
+		parallel:    2,
+	}
+	got := resolver.bulkWhois(context.Background(), ln.Addr().String(), []string{"202.97.87.133"})
+	if got["202.97.87.133"] != "4134" {
+		t.Fatalf("requested IP must resolve, got %v", got)
+	}
+	if _, ok := got["8.8.8.8"]; ok {
+		t.Fatalf("unrequested IP must stay out of the result, got %v", got)
+	}
+	select {
+	case <-serverDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fake whois server did not finish")
+	}
+}
+
+func TestBackRouteASNResolverSkipsPoisonedDoH(t *testing.T) {
+	const queriedName = "133.87.97.202.origin.asn.cymru.com" // reverse of 202.97.87.133
+	poison := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("name") != queriedName {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		// Tampered answer: correct shape, wrong prefix (does not cover the
+		// queried IP). Must be discarded.
+		fmt.Fprint(w, `{"Status":0,"Answer":[{"type":16,"data":"\"7509 | 133.87.0.0/16 | JP | apnic | 1997-03-01\""}]}`)
+	}))
+	defer poison.Close()
+	honest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"Status":0,"Answer":[{"type":16,"data":"\"4134 | 202.97.80.0/20 | CN | apnic | 1998-08-17\""}]}`)
+	}))
+	defer honest.Close()
+
+	resolver := &backRouteASNResolver{
+		whoisAddrs:  []string{"127.0.0.1:1"},
+		dohBases:    []string{poison.URL, honest.URL},
+		whoisBudget: 100 * time.Millisecond,
+		dohBudget:   5 * time.Second,
+		parallel:    2,
+	}
+	got := resolver.resolve(context.Background(), []string{"202.97.87.133"})
+	if got["202.97.87.133"] != "4134" {
+		t.Fatalf("poisoned DoH answers must be skipped in favor of the next resolver, got %v", got)
+	}
+}
+
+func TestBackRouteASNResolverAllSourcesDead(t *testing.T) {
+	resolver := &backRouteASNResolver{
+		whoisAddrs:  []string{"127.0.0.1:1"},
+		dohBases:    []string{"http://127.0.0.1:1/dns-query"},
+		whoisBudget: 100 * time.Millisecond,
+		dohBudget:   100 * time.Millisecond,
+		parallel:    2,
+	}
+	got := resolver.resolve(context.Background(), []string{"202.97.87.133", "202.97.87.133"})
+	if len(got) != 0 {
+		t.Fatalf("dead resolvers must yield an empty map, got %v", got)
+	}
+	if got := resolver.resolve(context.Background(), nil); len(got) != 0 {
+		t.Fatalf("no IPs must yield an empty map, got %v", got)
+	}
+}
+
+func TestReversedIPAndCIDRCover(t *testing.T) {
+	if got := reversedIP("202.97.87.133"); got != "133.87.97.202" {
+		t.Fatalf("reversedIP = %q", got)
+	}
+	if !cidrCovers("223.120.128.0/17", "223.120.139.25") {
+		t.Fatal("covering prefix must match")
+	}
+	if cidrCovers("133.87.0.0/16", "202.97.87.133") {
+		t.Fatal("non-covering prefix must not match")
+	}
+	if cidrCovers("not-a-cidr", "202.97.87.133") {
+		t.Fatal("invalid CIDR must not match")
 	}
 }

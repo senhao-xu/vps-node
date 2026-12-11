@@ -21,6 +21,21 @@
 - Agent-side completeness: when a new detection type's repo writes / handler dispatch is not implemented yet, the run route stays registered and returns `422 validation` ("unsupported detection type"); agents report unknown types as `ok:false` so runs never stall.
 - Results are display-only data: ≤64 items per report, RFC3339 timestamps within ±24h, over-limit → 413. Invalid/failed detections degrade (`unknown` status / run `failed` + error text) instead of blocking the whole run.
 
+## Scenario: Back-route ASN resolution (agent)
+
+### 1. Scope / Trigger
+- Trigger: touching `internal/agentruntime/detect_backroute.go` / `backroute_asn.go`, or debugging wrong/degraded back-route lines (`未知` / `回程不可见` everywhere).
+
+### 2. Contracts
+- mtr runs WITHOUT `-z` (`mtr -n --tcp --port 80 --report --report-cycles 3 --json <ip>`), so it never does per-hop ASN lookups itself. `mtr -z` silently degrades to `AS???` on hosts whose resolver can't answer for `whois.cymru.com` (observed on Aliyun internal DNS 100.100.x: SERVFAIL for cymru, while github.com resolves fine).
+- Hop IPs are batch-resolved by `backRouteASNResolver`: (1) Team Cymru bulk whois over TCP 43 (`begin/verbose/<ips>/end`, hostname first then hardcoded `216.31.12.17/216.31.12.15` because hostname resolution may be broken), (2) DoH TXT `<reversed-ip>.origin.asn.cymru.com` against by-IP resolvers (`https://1.1.1.1/dns-query`, `https://8.8.8.8/resolve`, `https://185.222.222.222/dns-query`) for networks where outbound TCP 43 is filtered.
+- Every answer (whois line and DoH TXT) is validated: the returned BGP prefix must cover the queried IP. Tampered DoH answers have been observed in the wild (a 1.1.1.1 DoH path that returned data for the plain-order reading of the queried name); without the prefix check this poisons classification silently.
+- Cell semantics: `检测失败` only for tooling failures (all 3 fallback IPs' mtr errored: exec failure, bad JSON, timeout); `回程不可见` when mtr ran clean but no usable public hop was seen or the carrier's network (AS/prefix family) never appeared; carriers resolve ASNs first, IP prefix tables only fill hops with no resolved ASN.
+
+### 3. Tests Required
+- `internal/agentruntime/detect_backroute_test.go`: Cymru-driven classification via a fake TCP43 server, hidden/failed column degradation, fallback walk, context propagation.
+- `backroute_asn` tests: verbose-line parsing (multi-origin ASN, prefix-must-cover validation), DoH poison-skip ordering, membership gating (unrequested IPs stay out), all-sources-dead → empty map.
+
 ### 4. Validation & Error Matrix
 | Condition | Response |
 |---|---|

@@ -192,15 +192,17 @@ export function cityLabel(city: string): string {
 
 /**
  * Back-route line classification badge:
- * - green: premium lines (CN2 GIA / AS9929 / CMIN2)
+ * - green: premium lines (CN2 GIA / CTGGIA / 9929 / 10099 / CMIN2)
  * - amber: good lines (CN2 GT / AS4837 / CMI Basic)
  * - red: regular lines (163 / 169 / CMI)
- * - muted: unknown / failed / empty
+ * - muted: 回程不可见 / unknown / failed / empty
  */
 export function backRouteLineInfo(value: string): StatusInfo {
   switch (value) {
     case 'CN2 GIA':
+    case 'CTGGIA':
     case '9929':
+    case '10099':
     case 'CMIN2':
       return { label: value, tone: 'success' }
     case 'CN2 GT':
@@ -211,6 +213,8 @@ export function backRouteLineInfo(value: string): StatusInfo {
     case '169':
     case 'CMI':
       return { label: value, tone: 'danger' }
+    case '回程不可见':
+      return { label: value, tone: 'muted' }
     default:
       return { label: value || '未知', tone: 'muted' }
   }
