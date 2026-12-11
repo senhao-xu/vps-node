@@ -20,30 +20,44 @@ import (
 // hop as AS???. The chain is:
 //
 //  1. Team Cymru bulk whois over TCP 43 — hostname first, then hardcoded
-//     addresses so a broken resolver cannot stop the lookup.
+//     addresses so a broken resolver cannot stop the lookup; each address
+//     gets a short dial budget because outbound TCP 43 is commonly filtered.
 //  2. DoH TXT `<reversed-ip>.origin.asn.cymru.com` against by-IP resolvers
-//     (no domain resolution needed), for networks where outbound TCP 43 is
-//     filtered.
+//     (no domain resolution needed), raced concurrently per IP because some
+//     paths intermittently return tampered answers.
 //
 // Every answer is validated: the returned prefix must actually cover the
-// queried IP. Tampered or misparsed answers (observed in the wild on 1.1.1.1
-// DoH paths that reinterpret the queried name) are discarded, letting the
-// next resolver or the classifier's prefix tables take over.
+// queried IP. Tampered or misparsed answers are discarded. Successful
+// lookups are cached in memory for a day, so later runs stay stable even
+// when the network path to every resolver is flaky.
 type backRouteASNResolver struct {
 	whoisAddrs  []string
 	dohBases    []string
 	whoisBudget time.Duration
+	whoisDial   time.Duration
 	dohBudget   time.Duration
+	dohQuery    time.Duration
 	parallel    int
+	cacheTTL    time.Duration
+	cacheMu     sync.Mutex
+	cache       map[string]asnCacheEntry
+}
+
+type asnCacheEntry struct {
+	asn     string
+	expires time.Time
 }
 
 func newBackRouteASNResolver() *backRouteASNResolver {
 	return &backRouteASNResolver{
 		whoisAddrs:  []string{"whois.cymru.com:43", "216.31.12.17:43", "216.31.12.15:43"},
 		dohBases:    []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/resolve", "https://185.222.222.222/dns-query"},
-		whoisBudget: 10 * time.Second,
-		dohBudget:   15 * time.Second,
+		whoisBudget: 8 * time.Second,
+		whoisDial:   4 * time.Second,
+		dohBudget:   20 * time.Second,
+		dohQuery:    6 * time.Second,
 		parallel:    4,
+		cacheTTL:    24 * time.Hour,
 	}
 }
 
@@ -55,12 +69,19 @@ func (r *backRouteASNResolver) resolve(ctx context.Context, ips []string) map[st
 	if len(uniq) == 0 {
 		return out
 	}
+	missing := r.cachedInto(uniq, out)
+	if len(missing) == 0 {
+		return out
+	}
 
 	wctx, cancel := context.WithTimeout(ctx, r.whoisBudget)
 	for _, addr := range r.whoisAddrs {
-		for ip, asn := range r.bulkWhois(wctx, addr, ipsMissing(out, uniq)) {
+		actx, acancel := context.WithTimeout(wctx, r.whoisDial)
+		for ip, asn := range r.bulkWhois(actx, addr, ipsMissing(out, uniq)) {
 			out[ip] = asn
+			r.cacheStore(ip, asn)
 		}
+		acancel()
 		if wctx.Err() != nil || len(out) == len(uniq) {
 			break
 		}
@@ -74,6 +95,30 @@ func (r *backRouteASNResolver) resolve(ctx context.Context, ips []string) map[st
 		dcancel()
 	}
 	return out
+}
+
+func (r *backRouteASNResolver) cachedInto(ips []string, out map[string]string) []string {
+	now := time.Now()
+	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+	var missing []string
+	for _, ip := range ips {
+		if entry, ok := r.cache[ip]; ok && now.Before(entry.expires) {
+			out[ip] = entry.asn
+			continue
+		}
+		missing = append(missing, ip)
+	}
+	return missing
+}
+
+func (r *backRouteASNResolver) cacheStore(ip, asn string) {
+	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+	if r.cache == nil {
+		r.cache = make(map[string]asnCacheEntry)
+	}
+	r.cache[ip] = asnCacheEntry{asn: asn, expires: time.Now().Add(r.cacheTTL)}
 }
 
 func (r *backRouteASNResolver) bulkWhois(ctx context.Context, addr string, ips []string) map[string]string {
@@ -132,22 +177,40 @@ func (r *backRouteASNResolver) dohResolve(ctx context.Context, ips []string, out
 		go func(ip string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			for _, base := range r.dohBases {
-				if ctx.Err() != nil {
-					return
-				}
-				asn, ok := r.dohTXT(ctx, base, ip)
-				if !ok {
-					continue
-				}
+			if asn, ok := r.dohTXTRace(ctx, ip); ok {
 				mu.Lock()
 				out[ip] = asn
 				mu.Unlock()
-				return
+				r.cacheStore(ip, asn)
 			}
 		}(ip)
 	}
 	wg.Wait()
+}
+
+// dohTXTRace queries every DoH base concurrently and takes the first answer
+// that survives the prefix-cover check, so a tampering resolver cannot slow
+// the rest down by forcing sequential retries.
+func (r *backRouteASNResolver) dohTXTRace(ctx context.Context, ip string) (string, bool) {
+	type answer struct {
+		asn string
+		ok  bool
+	}
+	qctx, cancel := context.WithTimeout(ctx, r.dohQuery)
+	defer cancel()
+	ch := make(chan answer, len(r.dohBases))
+	for _, base := range r.dohBases {
+		go func(base string) {
+			asn, ok := r.dohTXT(qctx, base, ip)
+			ch <- answer{asn: asn, ok: ok}
+		}(base)
+	}
+	for range r.dohBases {
+		if a := <-ch; a.ok {
+			return a.asn, true
+		}
+	}
+	return "", false
 }
 
 type dohResponse struct {
@@ -160,7 +223,7 @@ type dohResponse struct {
 
 func (r *backRouteASNResolver) dohTXT(ctx context.Context, base, ip string) (string, bool) {
 	name := reversedIP(ip) + ".origin.asn.cymru.com"
-	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	qctx, cancel := context.WithTimeout(ctx, r.dohQuery)
 	defer cancel()
 	req, err := http.NewRequestWithContext(qctx, http.MethodGet, base+"?name="+url.QueryEscape(name)+"&type=TXT", nil)
 	if err != nil {

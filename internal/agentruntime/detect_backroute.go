@@ -329,6 +329,16 @@ var (
 	backRouteMobileBasicPrefixes    = []string{"221.183.*.*", "211.136.*.*", "211.137.*.*"}
 	backRouteUnicom9929Prefixes     = []string{"210.14.*.*", "210.51.*.*", "210.78.*.*", "218.105.*.*"}
 	backRouteUnicom4837Prefixes     = []string{"219.158.*.*"}
+	// CUG (AS10099) blocks per the TcpQuality reference list; lets unicom
+	// paths classify as 10099 even when ASN resolution is down.
+	backRouteUnicom10099Prefixes = []string{
+		"103.214.*.*", "103.228.68.*", "103.239.176.*", "118.26.151.*",
+		"162.219.32.*", "162.219.33.*", "162.219.34.*", "162.219.35.*",
+		"162.219.36.*", "162.219.37.*", "162.219.38.*", "162.219.39.*",
+		"162.219.85.*", "162.219.86.*", "162.219.87.*", "162.219.88.*",
+		"162.219.89.*", "162.219.90.*", "162.219.91.*", "162.219.92.*",
+		"162.245.124.*", "202.77.23.*", "203.160.66.*", "203.160.75.*",
+	}
 	// Telecom-owned backbone and metro blocks (59.43 CN2, 202.97/202.96/219.141/
 	// 219.142/106.37 163 backbone, 61.152/180.169/101.95 Chinanet-SH metro as
 	// observed live). Ownership wins over a possibly stale foreign ASN.
@@ -393,7 +403,7 @@ func detectTelecomLine(hops []mtrHop) string {
 func detectUnicomLine(hops []mtrHop) string {
 	sawCUG := false
 	for _, hop := range hops {
-		if hopMatchesASN(hop, backRouteASNUnicom10099, nil) {
+		if hopMatchesASN(hop, backRouteASNUnicom10099, backRouteUnicom10099Prefixes) {
 			sawCUG = true
 			break
 		}

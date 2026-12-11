@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,6 +256,7 @@ EOF
 		whoisAddrs:  []string{ln.Addr().String()},
 		dohBases:    []string{"http://127.0.0.1:1/dns-query"},
 		whoisBudget: 2 * time.Second,
+		whoisDial:   2 * time.Second,
 		dohBudget:   200 * time.Millisecond,
 		parallel:    2,
 	}
@@ -496,6 +498,7 @@ func TestDetectCarrierLines(t *testing.T) {
 		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS4837"}, {IP: "45.134.52.1", ASN: "AS9929"}}, "9929"},
 		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS4837"}}, "4837"},
 		{[]mtrHop{{IP: "45.134.52.1", ASN: "AS10099"}}, "10099"},
+		{[]mtrHop{{IP: "203.160.66.253"}}, "10099"},
 		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS4837"}, {IP: "45.134.52.2", ASN: "AS10099"}}, "4837"},
 		{[]mtrHop{{IP: "219.158.9.9", ASN: "AS2914"}}, "回程不可见"},
 		{[]mtrHop{{IP: "104.16.0.1"}}, "回程不可见"},
@@ -656,6 +659,7 @@ func TestBackRouteASNResolverSkipsPoisonedDoH(t *testing.T) {
 		dohBases:    []string{poison.URL, honest.URL},
 		whoisBudget: 100 * time.Millisecond,
 		dohBudget:   5 * time.Second,
+		dohQuery:    2 * time.Second,
 		parallel:    2,
 	}
 	got := resolver.resolve(context.Background(), []string{"202.97.87.133"})
@@ -678,6 +682,36 @@ func TestBackRouteASNResolverAllSourcesDead(t *testing.T) {
 	}
 	if got := resolver.resolve(context.Background(), nil); len(got) != 0 {
 		t.Fatalf("no IPs must yield an empty map, got %v", got)
+	}
+}
+
+func TestBackRouteASNResolverCaches(t *testing.T) {
+	var requests int32
+	honest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		fmt.Fprint(w, `{"Status":0,"Answer":[{"type":16,"data":"\"4134 | 202.97.80.0/20 | CN | apnic | 1998-08-17\""}]}`)
+	}))
+	defer honest.Close()
+
+	resolver := &backRouteASNResolver{
+		whoisAddrs:  []string{"127.0.0.1:1"},
+		dohBases:    []string{honest.URL},
+		whoisBudget: 100 * time.Millisecond,
+		dohBudget:   5 * time.Second,
+		dohQuery:    2 * time.Second,
+		parallel:    2,
+		cacheTTL:    time.Hour,
+	}
+	first := resolver.resolve(context.Background(), []string{"202.97.87.133"})
+	if first["202.97.87.133"] != "4134" {
+		t.Fatalf("first resolve must come from the server, got %v", first)
+	}
+	second := resolver.resolve(context.Background(), []string{"202.97.87.133"})
+	if second["202.97.87.133"] != "4134" {
+		t.Fatalf("second resolve must be served from cache, got %v", second)
+	}
+	if n := atomic.LoadInt32(&requests); n != 1 {
+		t.Fatalf("cached resolve must not hit the server again, requests=%d", n)
 	}
 }
 
