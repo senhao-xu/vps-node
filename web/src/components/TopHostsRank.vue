@@ -6,7 +6,7 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import { formatBytes } from '@/utils/format'
 
 export type TopHostMetric = 'traffic' | 'hits'
-export type TopHostRange = '7' | '30' | '90'
+export type TopHostRange = '1' | '7' | '30' | '90'
 
 const props = withDefaults(
   defineProps<{
@@ -61,6 +61,9 @@ const maxValue = computed(() => {
 })
 
 const gridRows = computed(() => Math.max(1, Math.ceil(props.items.length / 2)))
+
+// 1 天的窗口在文案上读作「当天」，其余范围保持「近 N 天」。
+const rangeLabel = computed(() => (props.rangeDays <= 1 ? '当天' : `近 ${props.rangeDays} 天`))
 
 function clamp(v: number): number {
   if (!Number.isFinite(v)) return 0
@@ -227,7 +230,7 @@ function isActive(host: TopHost): boolean {
             <span class="sum-unit">次</span>
           </div>
           <div class="sum-sub">
-            近 {{ props.rangeDays }} 天
+            {{ rangeLabel }}
           </div>
         </div>
       </div>
@@ -242,7 +245,7 @@ function isActive(host: TopHost): boolean {
         >
           <div class="sum-head">
             <span class="sum-label">Top {{ props.items.length }} 流量合计</span>
-            <span class="sum-tag mono">近 {{ props.rangeDays }} 天</span>
+            <span class="sum-tag mono">{{ rangeLabel }}</span>
           </div>
           <div class="sum-val mono">
             {{ formatBytes(totals.total) }}

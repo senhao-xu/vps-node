@@ -17,7 +17,9 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { avatarColor, nameInitials } from '@/utils/avatar'
-import { formatBytes, formatDateTime, localInputToIso } from '@/utils/format'
+import { formatBytes, formatDateTime, isoToLocalInput, localInputToIso } from '@/utils/format'
+
+type PeriodValue = TopHostRange | ''
 
 const items = ref<Visit[]>([])
 const total = ref(0)
@@ -42,11 +44,29 @@ const topLoading = ref(false)
 const topError = ref('')
 
 const topRange = ref<TopHostRange>('30')
-const topRangeItems: Array<{ value: TopHostRange; label: string }> = [
+const topRangeItems: Array<{ value: PeriodValue; label: string }> = [
+  { value: '1', label: '当天' },
   { value: '7', label: '7天' },
   { value: '30', label: '30天' },
-  { value: '90', label: '90天' },
 ]
+// 手动编辑起止时间后进入自定义范围：周期分段不再高亮，改回周期会覆盖时间输入。
+const customRange = ref(false)
+
+const periodModel = computed<PeriodValue>(() => (customRange.value ? '' : topRange.value))
+
+const periodLabel = computed(() => (topRange.value === '1' ? '当天' : `近 ${topRange.value} 天`))
+
+function periodStartInput(days: number): string {
+  const start = new Date()
+  start.setHours(0, 0, 0, 0)
+  start.setDate(start.getDate() - (days - 1))
+  return isoToLocalInput(start.toISOString())
+}
+
+function applyPeriodToInputs() {
+  fromInput.value = periodStartInput(Number(topRange.value))
+  toInput.value = ''
+}
 
 const topMetric = ref<TopHostMetric>('traffic')
 const topMetricItems: Array<{ value: TopHostMetric; label: string }> = [
@@ -54,7 +74,6 @@ const topMetricItems: Array<{ value: TopHostMetric; label: string }> = [
   { value: 'hits', label: '按次数' },
 ]
 
-const detailsRevealed = ref(false)
 const detailsRef = ref<HTMLElement | null>(null)
 
 const columns: Column[] = [
@@ -98,13 +117,13 @@ const topScopeHint = computed(() => {
     const match = servers.value.find((s) => String(s.id) === serverFilter.value)
     if (match) parts.push(`服务器 ${match.name}`)
   }
-  if (parts.length === 0) return '全局访问范围 · 点击站点钻取访问明细'
-  return `${parts.join(' · ')} · 点击站点钻取访问明细`
+  if (parts.length === 0) return '全局访问范围 · 点击站点筛选下方明细'
+  return `${parts.join(' · ')} · 点击站点筛选下方明细`
 })
 
 const detailsHint = computed(() => {
-  if (hostFilter.value.trim()) return `已按域名「${hostFilter.value.trim()}」筛选`
-  return '按当前筛选范围查看最近访问连接'
+  if (hostFilter.value.trim()) return `${periodLabel.value} · 已按域名「${hostFilter.value.trim()}」筛选`
+  return `${periodLabel.value} · 按当前筛选范围查看访问连接`
 })
 
 const hasFilters = computed(() =>
@@ -113,8 +132,7 @@ const hasFilters = computed(() =>
       serverFilter.value ||
       nodeFilter.value ||
       hostFilter.value ||
-      fromInput.value ||
-      toInput.value,
+      customRange.value,
   ),
 )
 
@@ -210,23 +228,16 @@ function applyScopeFilters() {
   void loadTop()
 }
 
-function revealDetails(scroll = true) {
-  detailsRevealed.value = true
-  if (!scroll) return
+function scrollToDetails() {
   void nextTick(() => {
     detailsRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
 }
 
-function onHostSearch() {
-  revealDetails()
-  applyListFilters()
-}
-
 function pickHost(host: string) {
   hostFilter.value = hostFilter.value === host ? '' : host
-  revealDetails()
   applyListFilters()
+  scrollToDetails()
 }
 
 function clearHostFilter() {
@@ -258,9 +269,18 @@ function onNodeFilter(value: string) {
   applyScopeFilters()
 }
 
-function onTopRangeChange(value: TopHostRange) {
+function onPeriodChange(value: PeriodValue) {
+  if (!value || value === topRange.value) return
   topRange.value = value
-  void loadTop()
+  customRange.value = false
+  applyPeriodToInputs()
+  // 周期同时驱动排行聚合与明细的时间范围。
+  applyScopeFilters()
+}
+
+function onTimeInputChange() {
+  customRange.value = true
+  applyListFilters()
 }
 
 function onTopMetricChange(value: TopHostMetric) {
@@ -273,9 +293,9 @@ function resetFilters() {
   serverFilter.value = ''
   nodeFilter.value = ''
   hostFilter.value = ''
-  fromInput.value = ''
-  toInput.value = ''
-  detailsRevealed.value = false
+  customRange.value = false
+  topRange.value = '30'
+  applyPeriodToInputs()
   void loadNodes()
   applyScopeFilters()
 }
@@ -331,6 +351,7 @@ async function loadNodes() {
 }
 
 onMounted(() => {
+  applyPeriodToInputs()
   void loadUsers()
   void loadServers()
   void loadNodes()
@@ -367,21 +388,21 @@ onUnmounted(() => {
         </div>
         <div class="analysis-switches">
           <div class="switch-group">
+            <span class="switch-label">周期</span>
+            <SegmentedControl
+              :items="topRangeItems"
+              :model-value="periodModel"
+              aria-label="统计周期"
+              @update:model-value="onPeriodChange"
+            />
+          </div>
+          <div class="switch-group">
             <span class="switch-label">排行</span>
             <SegmentedControl
               :items="topMetricItems"
               :model-value="topMetric"
               aria-label="站点排行指标"
               @update:model-value="onTopMetricChange"
-            />
-          </div>
-          <div class="switch-group">
-            <span class="switch-label">周期</span>
-            <SegmentedControl
-              :items="topRangeItems"
-              :model-value="topRange"
-              aria-label="站点排行时间范围"
-              @update:model-value="onTopRangeChange"
             />
           </div>
         </div>
@@ -391,7 +412,7 @@ onUnmounted(() => {
         <SearchInput
           v-model="hostFilter"
           placeholder="搜索域名…"
-          @search="onHostSearch"
+          @search="applyListFilters"
         />
         <div class="filter-sel">
           <AppSelect
@@ -422,16 +443,16 @@ onUnmounted(() => {
           type="datetime-local"
           class="dt-inp"
           aria-label="开始时间"
-          title="开始时间"
-          @change="applyListFilters"
+          title="自定义开始时间"
+          @change="onTimeInputChange"
         >
         <input
           v-model="toInput"
           type="datetime-local"
           class="dt-inp"
           aria-label="结束时间"
-          title="结束时间"
-          @change="applyListFilters"
+          title="自定义结束时间"
+          @change="onTimeInputChange"
         >
         <button
           v-if="hasFilters"
@@ -455,7 +476,7 @@ onUnmounted(() => {
             <span class="count-badge">{{ topHosts.length }} 个站点</span>
           </div>
           <p class="card-sub">
-            近 {{ topRange }} 天的站点聚合结果，点击任意站点查看连接明细
+            {{ periodLabel }}的站点聚合结果，点击任意站点查看连接明细
           </p>
         </div>
         <span class="analysis-note">数据按当前范围实时聚合</span>
@@ -476,28 +497,13 @@ onUnmounted(() => {
         :active-host="hostFilter.trim()"
         :skeleton-rows="6"
         empty-title="暂无站点聚合数据"
-        :empty-hint="`近 ${topRange} 天内暂无匹配的站点统计，可直接打开访问明细查看记录`"
+        :empty-hint="`${periodLabel}内暂无匹配的站点统计，可通过下方访问明细查看记录`"
         show-drill-cue
         @select="pickHost"
       />
-
-      <div
-        v-if="!detailsRevealed"
-        class="analysis-footer"
-      >
-        <span class="text-secondary">排行用于比较站点使用情况，明细将在钻取后展开。</span>
-        <button
-          type="button"
-          class="btn outline small"
-          @click="revealDetails()"
-        >
-          查看访问明细
-        </button>
-      </div>
     </section>
 
     <section
-      v-if="detailsRevealed"
       ref="detailsRef"
       class="details-card card card-flush"
       aria-labelledby="visit-details-title"
@@ -615,7 +621,6 @@ onUnmounted(() => {
 .toolbar-row,
 .filter-row,
 .analysis-card-head,
-.analysis-footer,
 .details-head {
   display: flex;
   align-items: center;
@@ -709,12 +714,6 @@ onUnmounted(() => {
   font-size: 11px;
 }
 
-.analysis-footer {
-  padding-top: 2px;
-  border-top: 1px solid var(--color-border);
-  font-size: 12px;
-}
-
 .details-card {
   margin-top: 16px;
   scroll-margin-top: calc(var(--shell-toolbar-offset) + 16px);
@@ -796,7 +795,6 @@ onUnmounted(() => {
 @media (max-width: 900px) {
   .toolbar-row,
   .analysis-card-head,
-  .analysis-footer,
   .details-head {
     align-items: flex-start;
     flex-direction: column;
@@ -834,10 +832,6 @@ onUnmounted(() => {
 
   .filter-sel,
   .dt-inp {
-    width: 100%;
-  }
-
-  .analysis-footer .btn {
     width: 100%;
   }
 }
