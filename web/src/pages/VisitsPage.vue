@@ -52,7 +52,8 @@ const topHosts = ref<TopHost[]>([])
 const topLoading = ref(false)
 const topError = ref('')
 
-const topRange = ref<TopHostRange>('30')
+// 产品默认打开即为「当天」视图；排行与明细时间范围随周期联动。
+const topRange = ref<TopHostRange>('1')
 const topRangeItems: Array<{ value: PeriodValue; label: string }> = [
   { value: '1', label: '当天' },
   { value: '7', label: '7天' },
@@ -303,7 +304,7 @@ function resetFilters() {
   nodeFilter.value = ''
   hostFilter.value = ''
   customRange.value = false
-  topRange.value = '30'
+  topRange.value = '1'
   applyPeriodToInputs()
   void loadNodes()
   applyScopeFilters()

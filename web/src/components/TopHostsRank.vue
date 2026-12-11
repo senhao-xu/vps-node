@@ -6,7 +6,7 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import { formatBytes } from '@/utils/format'
 
 export type TopHostMetric = 'traffic' | 'hits'
-export type TopHostRange = '1' | '7' | '30' | '90'
+export type TopHostRange = '1' | '7' | '30'
 
 const props = withDefaults(
   defineProps<{

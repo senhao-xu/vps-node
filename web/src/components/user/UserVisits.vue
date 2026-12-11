@@ -31,12 +31,15 @@ const topHosts = ref<TopHost[]>([])
 const topLoading = ref(false)
 const topError = ref('')
 
-const topRange = ref<TopHostRange>('30')
+// 与访问记录页一致：默认打开即「当天」，可选 当天 / 7天 / 30天。
+const topRange = ref<TopHostRange>('1')
 const topRangeItems: Array<{ value: TopHostRange; label: string }> = [
+  { value: '1', label: '当天' },
   { value: '7', label: '7天' },
   { value: '30', label: '30天' },
-  { value: '90', label: '90天' },
 ]
+
+const rangeLabel = computed(() => (topRange.value === '1' ? '当天' : `近 ${topRange.value} 天`))
 
 const topMetric = ref<TopHostMetric>('traffic')
 const topMetricItems: Array<{ value: TopHostMetric; label: string }> = [
@@ -318,7 +321,7 @@ onUnmounted(() => {
         :active-host="appliedHost"
         :skeleton-rows="6"
         empty-title="暂无站点聚合数据"
-        :empty-hint="`该用户在近 ${topRange} 天内暂无上报的站点统计`"
+        :empty-hint="`该用户${rangeLabel}内暂无上报的站点统计`"
         show-drill-cue
         @select="selectHost"
       />

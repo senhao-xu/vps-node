@@ -548,8 +548,8 @@ test('UserVisits drills down from top host to filtered records and resets on use
   assert.equal(ui.topMetric.value, 'traffic')
 
   ui.reload()
-  // The site ranking defaults to a 30-day window and always passes it explicitly.
-  assert.equal(topCalls[0].params.days, 30)
+  // The site ranking defaults to a 1-day (当天) window and always passes it explicitly.
+  assert.equal(topCalls[0].params.days, 1)
   assert.equal(topCalls[0].params.metric, 'traffic')
   assert.equal(topCalls[0].params.userId, 10)
   visitCalls[0].resolve({ items: [{ id: 1, dest_host: 'a.example' }], total: 42 })
@@ -592,17 +592,23 @@ test('UserVisits drills down from top host to filtered records and resets on use
   ui.onTopRangeChange('7')
   assert.equal(ui.topRange.value, '7')
   assert.equal(topCalls[2].params.days, 7)
-  ui.onTopRangeChange('90')
-  assert.equal(ui.topRange.value, '90')
-  assert.equal(topCalls[3].params.days, 90)
+  ui.onTopRangeChange('30')
+  assert.equal(ui.topRange.value, '30')
+  assert.equal(topCalls[3].params.days, 30)
 })
 
 // The fixture above only mounts components/, so the defaults living in pages
-// are pinned from source. They must stay in step with the UserVisits default
-// and with the retention_visit_days default of GET /api/settings.
-test('VisitsPage and SettingsPage default to the 30-day visit window', () => {
+// are pinned from source. Both visit views open on the 1-day (当天) window by
+// product decision, while the retention_visit_days default of GET /api/settings
+// stays on 30 days.
+test('Visit views default to the 1-day window; settings keep the 30-day retention default', () => {
   const visits = readFileSync(new URL('../src/pages/VisitsPage.vue', import.meta.url), 'utf8')
-  assert.match(visits, /const topRange = ref<TopHostRange>\('30'\)/)
+  assert.match(visits, /const topRange = ref<TopHostRange>\('1'\)/)
+  const userVisits = readFileSync(
+    new URL('../src/components/user/UserVisits.vue', import.meta.url),
+    'utf8',
+  )
+  assert.match(userVisits, /const topRange = ref<TopHostRange>\('1'\)/)
   const settings = readFileSync(new URL('../src/pages/SettingsPage.vue', import.meta.url), 'utf8')
   assert.match(settings, /retention_visit_days: 30,/)
 })
