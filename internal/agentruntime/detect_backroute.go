@@ -39,15 +39,16 @@ const (
 	backRouteMobileCMIBasic = "CMI Basic"
 	backRouteMobileCMI      = "CMI"
 
-	backRouteASNTelecomCN2  = "AS4809"
-	backRouteASNTelecom163  = "AS4134"
-	backRouteASNTelecomCTG  = "AS23764"
-	backRouteASNUnicom9929  = "AS9929"
-	backRouteASNUnicom4837  = "AS4837"
-	backRouteASNUnicom10099 = "AS10099"
-	backRouteASNMobileCMIN2 = "AS58807"
-	backRouteASNMobileCMI   = "AS58453"
-	backRouteASNMobileCMCC  = "AS9808"
+	backRouteASNTelecomCN2   = "AS4809"
+	backRouteASNTelecom163   = "AS4134"
+	backRouteASNTelecomCTG   = "AS23764"
+	backRouteASNTelecomMetro = "AS4812"
+	backRouteASNUnicom9929   = "AS9929"
+	backRouteASNUnicom4837   = "AS4837"
+	backRouteASNUnicom10099  = "AS10099"
+	backRouteASNMobileCMIN2  = "AS58807"
+	backRouteASNMobileCMI    = "AS58453"
+	backRouteASNMobileCMCC   = "AS9808"
 
 	backRouteMTRTimeout = 22 * time.Second
 )
@@ -262,7 +263,7 @@ func (d *BackRouteDetector) probe(ctx context.Context, ips []string) ([]mtrHop, 
 func (d *BackRouteDetector) runMTR(ctx context.Context, ip string) ([]mtrHop, error) {
 	mctx, cancel := context.WithTimeout(ctx, backRouteMTRTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(mctx, d.mtrPath, "-n", "--tcp", "--port", "80", "--report", "--report-cycles", "3", "--json", ip)
+	cmd := exec.CommandContext(mctx, d.mtrPath, "-n", "--tcp", "--port", "80", "--report", "--report-cycles", "5", "--json", ip)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("mtr %s: %w", ip, err)
@@ -328,8 +329,12 @@ var (
 	backRouteMobileBasicPrefixes    = []string{"221.183.*.*", "211.136.*.*", "211.137.*.*"}
 	backRouteUnicom9929Prefixes     = []string{"210.14.*.*", "210.51.*.*", "210.78.*.*", "218.105.*.*"}
 	backRouteUnicom4837Prefixes     = []string{"219.158.*.*"}
-	backRouteTelecom163Prefixes     = []string{"202.97.*.*", "202.96.*.*", "219.141.*.*", "219.142.*.*", "106.37.*.*"}
-	backRouteTelecomCTGPrefixes     = []string{"203.22.182.*", "203.22.178.*", "203.22.179.*", "203.128.224.*", "69.194.*"}
+	// Telecom-owned backbone and metro blocks (59.43 CN2, 202.97/202.96/219.141/
+	// 219.142/106.37 163 backbone, 61.152/180.169/101.95 Chinanet-SH metro as
+	// observed live). Ownership wins over a possibly stale foreign ASN.
+	backRouteTelecomCN2Prefixes = []string{"59.43.*.*"}
+	backRouteTelecom163Prefixes = []string{"202.97.*.*", "202.96.*.*", "219.141.*.*", "219.142.*.*", "106.37.*.*", "61.152.*.*", "180.169.*.*", "101.95.*.*"}
+	backRouteTelecomCTGPrefixes = []string{"203.22.182.*", "203.22.178.*", "203.22.179.*", "203.128.224.*", "69.194.*"}
 )
 
 func ipHasAnyPrefix(ip string, prefixes []string) bool {
@@ -350,25 +355,24 @@ func hopMatchesASN(hop mtrHop, asn string, fallbackPrefixes []string) bool {
 	return hop.ASN == "" && ipHasAnyPrefix(hop.IP, fallbackPrefixes)
 }
 
+// detectTelecomLine treats telecom-owned blocks as authoritative: a hop in a
+// telecom block counts even when its resolved ASN looks foreign (stale whois
+// records like 219.141.x → AS4847 do happen), so a run that only saw the
+// metro layer still classifies instead of reporting 回程不可见.
 func detectTelecomLine(hops []mtrHop) string {
 	cn2 := 0
-	for _, hop := range hops {
-		if hopMatchesASN(hop, backRouteASNTelecomCN2, []string{"59.43.*.*"}) {
-			cn2++
-		}
-	}
 	ctg := false
-	for _, hop := range hops {
-		if hopMatchesASN(hop, backRouteASNTelecomCTG, backRouteTelecomCTGPrefixes) {
-			ctg = true
-			break
-		}
-	}
 	c163 := false
 	for _, hop := range hops {
-		if hopMatchesASN(hop, backRouteASNTelecom163, backRouteTelecom163Prefixes) {
+		if hop.ASN == backRouteASNTelecomCN2 || ipHasAnyPrefix(hop.IP, backRouteTelecomCN2Prefixes) {
+			cn2++
+		}
+		if hop.ASN == backRouteASNTelecomCTG || ipHasAnyPrefix(hop.IP, backRouteTelecomCTGPrefixes) {
+			ctg = true
+		}
+		if hop.ASN == backRouteASNTelecom163 || hop.ASN == backRouteASNTelecomMetro ||
+			ipHasAnyPrefix(hop.IP, backRouteTelecom163Prefixes) {
 			c163 = true
-			break
 		}
 	}
 	if cn2 == 0 && !ctg && !c163 {

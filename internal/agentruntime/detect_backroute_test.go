@@ -461,13 +461,20 @@ func TestDetectCarrierLines(t *testing.T) {
 		{[]mtrHop{{IP: "202.96.209.5"}, {IP: "58.60.0.1"}}, "163"},
 		{[]mtrHop{{IP: "104.16.0.1", ASN: "AS4809"}}, "CN2 GT"},
 		{[]mtrHop{{IP: "104.16.0.1", ASN: "AS4809"}, {IP: "59.43.182.5", ASN: "AS4809"}}, "CN2 GIA"},
-		{[]mtrHop{{IP: "59.43.130.1", ASN: "AS4134"}}, "163"},
+		// 59.43 is CN2-owned space: it counts as a CN2 hop even when a stale
+		// resolver record claims another ASN.
+		{[]mtrHop{{IP: "59.43.130.1", ASN: "AS4134"}}, "CN2 GT"},
 		{[]mtrHop{{IP: "59.43.130.1"}, {IP: "59.43.182.5", ASN: "AS4809"}}, "CN2 GIA"},
 		{[]mtrHop{{IP: "203.22.182.1", ASN: "AS23764"}}, "CTGGIA"},
 		{[]mtrHop{{IP: "203.22.182.1"}}, "CTGGIA"},
 		{[]mtrHop{{IP: "104.16.0.1", ASN: "AS4134"}}, "163"},
 		{[]mtrHop{{IP: "104.16.0.1", ASN: "AS2914"}}, "回程不可见"},
 		{[]mtrHop{{IP: "104.16.0.1"}}, "回程不可见"},
+		// Telecom-owned blocks are authoritative over stale foreign ASNs.
+		{[]mtrHop{{IP: "219.141.138.246", ASN: "AS4847"}, {IP: "61.152.25.161", ASN: "AS4812"}}, "163"},
+		{[]mtrHop{{IP: "61.152.25.161", ASN: "AS4812"}, {IP: "180.169.255.122", ASN: "AS4812"}}, "163"},
+		{[]mtrHop{{IP: "180.169.255.122"}}, "163"},
+		{[]mtrHop{{IP: "61.152.25.161", ASN: "AS9808"}, {IP: "219.158.8.209", ASN: "AS4837"}}, "163"},
 	}
 	for _, c := range telecom {
 		if got := detectTelecomLine(c.hops); got != c.want {
