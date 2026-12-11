@@ -3,6 +3,7 @@ package agentruntime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os/exec"
@@ -50,7 +51,8 @@ const (
 	backRouteASNMobileCMI    = "AS58453"
 	backRouteASNMobileCMCC   = "AS9808"
 
-	backRouteMTRTimeout = 22 * time.Second
+	backRouteMTRTimeout  = 30 * time.Second
+	backRouteProbeBudget = 45 * time.Second
 )
 
 var backRouteCities = []string{backRouteCityShanghai, backRouteCityBeijing, backRouteCityGuangzhou}
@@ -105,10 +107,27 @@ type backRouteCarrierProbe struct {
 type BackRouteDetector struct {
 	mtrPath string
 	asn     *backRouteASNResolver
+	// Overridable budgets for tests; zero means the defaults above.
+	mtrTimeout  time.Duration
+	probeBudget time.Duration
 }
 
 func NewBackRouteDetector() *BackRouteDetector {
 	return &BackRouteDetector{mtrPath: "mtr", asn: newBackRouteASNResolver()}
+}
+
+func (d *BackRouteDetector) mtrCap() time.Duration {
+	if d.mtrTimeout > 0 {
+		return d.mtrTimeout
+	}
+	return backRouteMTRTimeout
+}
+
+func (d *BackRouteDetector) groupBudget() time.Duration {
+	if d.probeBudget > 0 {
+		return d.probeBudget
+	}
+	return backRouteProbeBudget
 }
 
 func (d *BackRouteDetector) Type() string { return detectionTypeBackRoute }
@@ -235,20 +254,31 @@ func (d *BackRouteDetector) fillASNs(ctx context.Context, probes []backRouteCarr
 	}
 }
 
-// probe tries the fallback IPs in order; the first report with usable public
-// hops wins. Reports that run clean but stay fully hidden mark the attempt
-// clean and keep walking, so the column can end as 回程不可见 instead of
-// 检测失败 when every fallback IP looks the same.
+// probe tries the fallback IPs in order within its own group budget; the
+// first report with usable public hops wins. Reports that run clean but stay
+// fully hidden mark the attempt clean and keep walking, so the column can
+// end as 回程不可见 instead of 检测失败 when every fallback IP looks the
+// same. A budget-killed mtr (slow route window) stops the walk: the next
+// fallback IP would burn the remaining budget on the same slow path, and
+// only instant tooling failures justify trying another IP.
 func (d *BackRouteDetector) probe(ctx context.Context, ips []string) ([]mtrHop, bool, error) {
+	pctx, cancel := context.WithTimeout(ctx, d.groupBudget())
+	defer cancel()
 	clean := false
 	for _, ip := range ips {
-		if err := ctx.Err(); err != nil {
-			return nil, clean, err
+		if ctx.Err() != nil {
+			return nil, clean, ctx.Err()
 		}
-		hops, err := d.runMTR(ctx, ip)
+		if pctx.Err() != nil {
+			break
+		}
+		hops, err := d.runMTR(pctx, ip)
 		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, clean, ctxErr
+			if ctx.Err() != nil {
+				return nil, clean, ctx.Err()
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				break
 			}
 			continue
 		}
@@ -261,11 +291,14 @@ func (d *BackRouteDetector) probe(ctx context.Context, ips []string) ([]mtrHop, 
 }
 
 func (d *BackRouteDetector) runMTR(ctx context.Context, ip string) ([]mtrHop, error) {
-	mctx, cancel := context.WithTimeout(ctx, backRouteMTRTimeout)
+	mctx, cancel := context.WithTimeout(ctx, d.mtrCap())
 	defer cancel()
-	cmd := exec.CommandContext(mctx, d.mtrPath, "-n", "--tcp", "--port", "80", "--report", "--report-cycles", "5", "--json", ip)
+	cmd := exec.CommandContext(mctx, d.mtrPath, "-n", "--tcp", "--port", "80", "--report", "--report-cycles", "5", "-Z", "3", "-G", "2", "--json", ip)
 	out, err := cmd.Output()
 	if err != nil {
+		if mctx.Err() != nil {
+			return nil, fmt.Errorf("mtr %s: %w", ip, mctx.Err())
+		}
 		return nil, fmt.Errorf("mtr %s: %w", ip, err)
 	}
 	return parseMTRHops(out)

@@ -145,7 +145,8 @@ func TestBackRouteDetectorFallbackAndColumnDegradation(t *testing.T) {
 	// and garbage: every probe must fall through until a working IP produces
 	// the shared JSON, and beijing unicom degrades that column only.
 	script := `#!/bin/sh
-case "$9" in
+for last; do :; done
+case "$last" in
 	202.96.209.5|210.22.97.1|211.136.112.50|219.141.140.10|123.123.123.123|221.130.33.52|119.145.0.1|210.21.4.1|120.196.165.24)
 		exit 1 ;;
 	202.106.50.1)
@@ -278,7 +279,8 @@ func TestBackRouteDetectorSingleCarrierFailure(t *testing.T) {
 	// Every mobile target IP fails: the mobile column degrades to 检测失败
 	// while the run itself stays successful.
 	script := `#!/bin/sh
-case "$9" in
+for last; do :; done
+case "$last" in
 	211.136.112.50|117.131.0.1|120.196.0.1|221.130.33.52|211.137.130.1|120.197.0.1|120.196.165.24|211.139.0.1|117.135.0.1)
 		exit 1 ;;
 	*)
@@ -299,6 +301,52 @@ esac
 		}
 		if item.Mobile != "检测失败" {
 			t.Fatalf("item %d mobile must be 检测失败, got %+v", i, item)
+		}
+	}
+}
+
+func TestBackRouteDetectorBudgetKillStopsWalking(t *testing.T) {
+	// The first fallback IP of the shanghai telecom target hangs and dies on
+	// the per-mtr budget: the walk must stop there instead of burning the
+	// remaining budget on fallback IPs that would hit the same slow path.
+	script := `#!/bin/sh
+dir=$(dirname "$0")
+for last; do :; done
+printf '%s\n' "$last" >> "$dir/seen"
+if [ "$last" = "202.96.209.5" ]; then
+	sleep 30
+fi
+echo '{"report":{"hubs":[{"host":"59.43.130.1","Loss%":0}]}}'
+`
+	stub := writeStubMTR(t, script)
+	dir := filepath.Dir(stub)
+	d := &BackRouteDetector{
+		mtrPath:     stub,
+		asn:         deadASNResolver(),
+		mtrTimeout:  500 * time.Millisecond,
+		probeBudget: 20 * time.Second,
+	}
+
+	items, err := d.Run(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	decoded := decodeBackRouteItems(t, items)
+	if decoded[0].Telecom != "检测失败" {
+		t.Fatalf("budget-killed first target must degrade to 检测失败: %+v", decoded[0])
+	}
+	// Beijing/guangzhou telecom first IPs respond instantly and classify.
+	if decoded[1].Telecom != "CN2 GT" || decoded[2].Telecom != "CN2 GT" {
+		t.Fatalf("instant targets must still classify: %+v", decoded)
+	}
+
+	seen, err := os.ReadFile(filepath.Join(dir, "seen"))
+	if err != nil {
+		t.Fatalf("read seen: %v", err)
+	}
+	for _, ip := range strings.Fields(string(seen)) {
+		if ip == "61.129.7.1" || ip == "180.169.255.1" {
+			t.Fatalf("budget kill must stop the fallback walk, but %s was probed: %s", ip, seen)
 		}
 	}
 }
