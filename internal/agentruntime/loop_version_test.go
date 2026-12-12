@@ -111,6 +111,16 @@ func TestHeartbeatWarnsOncePerPanelVersion(t *testing.T) {
 	if got := warningsAboutVersionDrift(logs); got != 2 {
 		t.Fatalf("an empty panel version must not warn, got %d warnings", got)
 	}
+
+	mu.Lock()
+	panelVersion = "dev"
+	mu.Unlock()
+	if _, err := loop.heartbeatPass(context.Background(), func() {}); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	if got := warningsAboutVersionDrift(logs); got != 2 {
+		t.Fatalf("a \"dev\" panel version must not warn, got %d warnings", got)
+	}
 }
 
 func TestHeartbeatMatchingPanelVersionStaysQuiet(t *testing.T) {

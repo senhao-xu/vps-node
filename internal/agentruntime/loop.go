@@ -360,10 +360,11 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 
 // observePanelVersion warns once whenever the panel reports a build version
 // that differs from the agent's own: the warning repeats only when the panel
-// version value changes, so steady heartbeats stay quiet. Empty reports (and
-// unknown "dev" panels per the admin UI) are ignored.
+// version value changes, so steady heartbeats stay quiet. Empty reports and
+// unknown "dev" panels are ignored, matching the admin UI's
+// agentPanelVersionMismatch.
 func (l *Loop) observePanelVersion(panelVersion string) {
-	if panelVersion == "" || panelVersion == l.version {
+	if panelVersion == "" || panelVersion == "dev" || panelVersion == l.version {
 		return
 	}
 	l.mu.Lock()
