@@ -1,0 +1,327 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { Copy, KeyRound, RefreshCw } from 'lucide-vue-next'
+import type { ServerDetail } from '@/api/types'
+import ErrorBanner from '@/components/ErrorBanner.vue'
+import StatusBadge from '@/components/StatusBadge.vue'
+import SegmentedControl from '@/components/ui/SegmentedControl.vue'
+import { useToastStore } from '@/stores/toast'
+import { useCopyFeedback } from '@/utils/clipboard'
+import { formatDateTime, formatRelative } from '@/utils/format'
+import { binaryInstallCommand, dockerInstallCommand } from '@/utils/installCommands'
+import { agentPanelVersionMismatch, serverStatusInfo, VERSION_MISMATCH_HINT } from '@/utils/labels'
+
+type InstallTab = 'binary' | 'docker'
+
+const props = defineProps<{
+  server: ServerDetail
+  agentKey: string
+  agentKeyLoading: boolean
+  agentKeyError: string
+  generatingAgentKey: boolean
+}>()
+
+defineEmits<{
+  (e: 'generate'): void
+  (e: 'request-reset'): void
+  (e: 'dismiss-key-error'): void
+}>()
+const toast = useToastStore()
+
+// Page-owned so the chosen install method survives switching tabs and back.
+const installTab = defineModel<InstallTab>('installTab', { required: true })
+
+const installTabItems: Array<{ value: InstallTab; label: string }> = [
+  { value: 'docker', label: 'Docker 安装' },
+  { value: 'binary', label: '二进制安装' },
+]
+
+const panelOrigin = window.location.origin
+const installNotes: Record<InstallTab, string> = {
+  binary: 'install 脚本随 release tarball 分发，脚本地址可按实际发布渠道替换。',
+  docker: '使用 host 网络模式，节点端口直接生效无需映射；--cap-add NET_RAW 供镜像内置的 mtr 回程探测使用；镜像从 ghcr.io 拉取。',
+}
+
+const { copied: commandCopied, copy: copyCmd } = useCopyFeedback()
+const { copied: keyCopied, copy: copyKeyFn } = useCopyFeedback()
+
+const activeInstallCommand = computed(() =>
+  installTab.value === 'docker'
+    ? dockerInstallCommand(panelOrigin, props.server.id, props.agentKey)
+    : binaryInstallCommand(panelOrigin, props.server.id, props.agentKey),
+)
+
+const agentVersionMismatch = computed(() =>
+  agentPanelVersionMismatch(props.server.agent_version, props.server.panel_version),
+)
+
+async function copyInstallCommand() {
+  await copyCmd(activeInstallCommand.value)
+  toast.show('安装命令已复制')
+}
+
+async function copyAgentKey() {
+  await copyKeyFn(props.agentKey)
+  toast.show('Agent Key 已复制')
+}
+</script>
+
+<template>
+  <div class="agent-grid">
+    <section class="card">
+      <div class="card-head section-hd">
+        <h2 class="card-title">
+          Agent 状态
+        </h2>
+        <StatusBadge v-bind="serverStatusInfo(server.status)" />
+      </div>
+      <dl
+        v-if="server.agent"
+        class="kv-compact"
+      >
+        <dt>Agent ID</dt>
+        <dd class="mono">
+          #{{ server.agent.id }}
+        </dd>
+        <dt>版本</dt>
+        <dd class="mono">
+          <span class="ver-inline">
+            v{{ server.agent.version || '—' }}
+            <span
+              v-if="agentVersionMismatch"
+              class="ver-warn-wrap"
+              :title="VERSION_MISMATCH_HINT"
+            >
+              <StatusBadge
+                variant="tag"
+                tone="warning"
+                label="版本不一致"
+              />
+            </span>
+          </span>
+        </dd>
+        <dt>最后心跳</dt>
+        <dd>
+          <span>{{ server.agent.last_seen_at ? formatRelative(server.agent.last_seen_at) : '从未' }}</span>
+          <small
+            v-if="server.agent.last_seen_at"
+            class="text-secondary mono"
+          >
+            ({{ formatDateTime(server.agent.last_seen_at) }})
+          </small>
+        </dd>
+        <dt>配置版本</dt>
+        <dd class="mono">
+          r{{ server.revision }}
+        </dd>
+        <dt>连接时间</dt>
+        <dd class="mono text-secondary">
+          {{ formatDateTime(server.agent.connected_at) }}
+        </dd>
+      </dl>
+      <div
+        v-else
+        class="agent-empty-note"
+      >
+        该服务器尚未有 Agent 接入。请生成 Agent Key 后在目标 VPS 上运行右侧的安装命令。
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head section-hd">
+        <h2 class="card-title">
+          安装与凭证
+        </h2>
+        <SegmentedControl
+          v-model="installTab"
+          :items="installTabItems"
+          aria-label="安装方式"
+        />
+      </div>
+
+      <ErrorBanner
+        v-if="agentKeyError"
+        :message="agentKeyError"
+        @dismiss="$emit('dismiss-key-error')"
+      />
+
+      <div class="key-banner">
+        <KeyRound
+          :size="16"
+          class="key-ic"
+        />
+        <div class="key-copy">
+          <strong>Agent Key</strong>
+          <span
+            v-if="agentKey"
+            class="mono key-val"
+          >{{ agentKey }}</span>
+          <span v-else-if="agentKeyLoading">正在读取 Agent Key…</span>
+          <span v-else>尚未生成；重置会使旧 Key 立即失效</span>
+        </div>
+        <div class="key-acts">
+          <button
+            v-if="agentKey"
+            type="button"
+            class="btn secondary small"
+            @click="copyAgentKey"
+          >
+            <Copy :size="13" />
+            {{ keyCopied ? '已复制' : '复制' }}
+          </button>
+          <button
+            v-if="agentKey"
+            type="button"
+            class="btn secondary small"
+            :disabled="generatingAgentKey"
+            @click="$emit('request-reset')"
+          >
+            <RefreshCw :size="13" />
+            重置
+          </button>
+          <button
+            v-else
+            type="button"
+            class="btn small"
+            :disabled="generatingAgentKey"
+            @click="$emit('generate')"
+          >
+            {{ generatingAgentKey ? '生成中…' : '生成 Key' }}
+          </button>
+        </div>
+      </div>
+
+      <div class="code-box">
+        <button
+          type="button"
+          class="btn secondary small code-copy-btn"
+          @click="copyInstallCommand"
+        >
+          <Copy :size="12" />
+          {{ commandCopied ? '已复制' : '复制命令' }}
+        </button>
+        <pre class="mono">{{ activeInstallCommand }}</pre>
+      </div>
+      <p class="form-help install-note">
+        {{ installNotes[installTab] }}
+      </p>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.section-hd {
+  margin-bottom: 14px;
+}
+
+.agent-empty-note {
+  padding: 12px 14px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* Agent tab */
+.ver-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ver-warn-wrap {
+  display: inline-flex;
+  cursor: help;
+}
+
+.agent-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(0, 1.6fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.agent-grid > .card + .card {
+  margin-top: 0;
+}
+
+.key-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  margin-bottom: 12px;
+}
+
+.key-ic {
+  flex: none;
+  color: var(--color-text-secondary);
+}
+
+.key-copy {
+  flex: 1;
+  min-width: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.key-copy strong {
+  font-size: 12.5px;
+}
+
+.key-copy span {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  word-break: break-all;
+}
+
+.key-val {
+  color: var(--color-accent) !important;
+}
+
+.key-acts {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.code-box {
+  position: relative;
+  border: 1px solid var(--color-code-border);
+  border-radius: var(--radius-md);
+  background: var(--color-code-bg);
+  padding: 12px 14px;
+}
+
+.code-box pre {
+  margin: 0;
+  padding-right: 92px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--color-text-ink-2);
+}
+
+.code-copy-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+.install-note {
+  margin-top: 10px;
+}
+
+@media (max-width: 1024px) {
+  .agent-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>
