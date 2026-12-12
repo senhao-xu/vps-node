@@ -125,8 +125,7 @@ async function save() {
         :class="{ checked: selected.includes(group.id) }"
       >
         <input
-          type="radio"
-          name="user-group"
+          type="checkbox"
           :checked="selected.includes(group.id)"
           @change="toggle(group.id, ($event.target as HTMLInputElement).checked)"
         >

@@ -105,13 +105,18 @@ defineSlots<{
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
   color: var(--color-text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 550;
-  transition: color 0.14s ease;
+  transition: border-color 0.14s ease, color 0.14s ease;
 }
 
 .detail-back:hover {
+  border-color: var(--color-text-faint);
   color: var(--color-text);
 }
 

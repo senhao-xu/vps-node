@@ -316,8 +316,7 @@ async function submit() {
               :title="group.description || group.name"
             >
               <input
-                type="radio"
-                name="create-user-group"
+                type="checkbox"
                 :checked="selectedGroupIds.includes(group.id)"
                 @change="toggleGroup(group.id, ($event.target as HTMLInputElement).checked)"
               >
