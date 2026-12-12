@@ -163,11 +163,14 @@ export function useServerFleet() {
     }
   }
 
+  let usersRequestId = 0
   async function loadUsersSnapshot() {
+    const requestId = ++usersRequestId
     try {
       // Feeds the "7 天内到期" and "流量超过 90%" attention entries — the whole
       // active population, not just the first page.
       const res = await fetchAllPages((page) => listUsers({ status: 'active', page, pageSize: 100 }))
+      if (requestId !== usersRequestId) return
       usersSnapshot.value = res.items
     } catch {
       // Non-critical enrichment for attention panel
@@ -176,6 +179,7 @@ export function useServerFleet() {
 
   onUnmounted(() => {
     serversRequestId += 1
+    usersRequestId += 1
   })
 
   return {
@@ -183,7 +187,6 @@ export function useServerFleet() {
     serversLoading,
     serversError,
     serversLoaded,
-    usersSnapshot,
     attentionItems,
     loadServers,
     loadUsersSnapshot,

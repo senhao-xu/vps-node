@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { Activity, MonitorSmartphone, Server, Users, Waypoints } from 'lucide-vue-next'
 import { listNodes } from '@/api/nodes'
 import type { MetricStripItem } from '@/components/ui/MetricStrip.vue'
@@ -22,22 +22,29 @@ export function useDashboardMetrics() {
   const activeNodeTotal = ref<number | null>(null)
   const totalNodeCount = ref<number | null>(null)
   const nodeCountLoading = ref(false)
+  let nodeCountsRequestId = 0
 
   async function loadNodeCounts() {
+    const requestId = ++nodeCountsRequestId
     nodeCountLoading.value = true
     try {
       const [activeRes, allRes] = await Promise.all([
         listNodes({ status: 'active', page: 1, pageSize: 1 }),
         listNodes({ page: 1, pageSize: 1 }),
       ])
+      if (requestId !== nodeCountsRequestId) return
       activeNodeTotal.value = activeRes.total
       totalNodeCount.value = allRes.total
     } catch {
       // Keep last good value
     } finally {
-      nodeCountLoading.value = false
+      if (requestId === nodeCountsRequestId) nodeCountLoading.value = false
     }
   }
+
+  onUnmounted(() => {
+    nodeCountsRequestId += 1
+  })
 
   const metrics = computed<MetricStripItem[]>(() => {
     const stats = overview.stats
