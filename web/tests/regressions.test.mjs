@@ -169,8 +169,8 @@ test('inherited nodes are locked while allowDisabled permits pre-provisioning', 
 test('clearing Hysteria2 hopping explicitly removes the saved value', t => {
   const ui = component(t, 'NodeFormDialog', { open: true, node: { id: 1 } }, {
     SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],
-    SNELL_MODES: ['default', 'unshaped', 'unsafe-raw'],
     protocolLabel: value => value,
+    ...loadModule('components/node-form/validation'),
   }, ['isEdit', 'detailLoaded', 'protocol', 'applyNodeSettings', 'hy2HopInterval', 'settingsPayload'])
   ui.isEdit.value = true
   ui.detailLoaded.value = true
@@ -180,14 +180,66 @@ test('clearing Hysteria2 hopping explicitly removes the saved value', t => {
   assert.equal(ui.settingsPayload.value.hop_interval, '')
 })
 
-function loadUtil(name) {
-  const source = readFileSync(new URL(`../src/utils/${name}.ts`, import.meta.url), 'utf8')
+test('submit() validates through the real validateNodeForm and emits saved on success', async t => {
+  const server = { id: 3, name: 'JP-1', ip: '', observed_ip: '' }
+  const updates = []
+  const ui = component(t, 'NodeFormDialog', { open: true, node: { id: 9 } }, {
+    updateNode: async (id, payload) => {
+      updates.push({ id, payload })
+      return {}
+    },
+    generateRealityKeypair: async () => ({}),
+    getNode: async () => ({ settings: { cipher: 'aes-128-gcm' }, server }),
+    fetchAllPages: async () => ({ items: [server] }),
+    listServers: async () => ({ items: [server] }),
+    listNodes: async () => ({ items: [] }),
+    listCustomNodes: async () => ({ items: [] }),
+    getCustomNodeEntries: async () => ({ entries: [] }),
+    SHADOWSOCKS_METHODS: loadModule('utils/labels').SHADOWSOCKS_METHODS,
+    protocolLabel: label => label,
+    ...loadModule('components/node-form/validation'),
+  }, ['detailLoaded', 'isEdit', 'name', 'address', 'port', 'protocol', 'validationMessage', 'submit'])
+  ui.detailLoaded.value = true
+  ui.isEdit.value = true
+  assert.equal(ui.validationMessage.value, '请填写节点名称')
+  ui.name.value = 'hk-edge'
+  assert.equal(ui.validationMessage.value, '请填写节点地址')
+  ui.address.value = 'hk01.example.com'
+  assert.equal(ui.validationMessage.value, '端口必须是 1-65535 的整数')
+  ui.port.value = 8388
+  assert.equal(ui.validationMessage.value, '')
+  await ui.submit()
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0].id, 9)
+  assert.equal(updates[0].payload.name, 'hk-edge')
+  assert.equal(updates[0].payload.address, 'hk01.example.com')
+  assert.equal(updates[0].payload.port, 8388)
+  assert.deepEqual(ui.emitted, [['saved'], ['close']])
+})
+
+function loadModule(relPath) {
+  // Loads a real src module (e.g. 'utils/clipboard' or
+  // 'components/node-form/validation') so tests can inject production logic
+  // where a component's sandboxed body expects an import. The module's own
+  // local `@/` imports are resolved recursively; packages and .vue files
+  // cannot be loaded here and must be mocked by the test instead.
+  const source = readFileSync(new URL(`../src/${relPath}.ts`, import.meta.url), 'utf8')
   const js = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText
   const exports = {}
-  new Function('exports', js)(exports)
+  const requireFromSrc = specifier => {
+    if (!specifier.startsWith('@/')) {
+      throw new Error(`regression sandbox: cannot resolve import '${specifier}' in ${relPath}.ts — mock it instead`)
+    }
+    return loadModule(specifier.slice(2))
+  }
+  new Function('exports', 'require', js)(exports, requireFromSrc)
   return exports
+}
+
+function loadUtil(name) {
+  return loadModule(`utils/${name}`)
 }
 
 function tick() {
@@ -650,8 +702,8 @@ function nodeFormDialog(t, node, server, mocks = {}) {
       listCustomNodes: async () => ({ items: [] }),
       getCustomNodeEntries: async () => ({ entries: [] }),
       SHADOWSOCKS_METHODS: ['aes-128-gcm'],
-      SNELL_MODES: ['default'],
       protocolLabel: label => label,
+      ...loadModule('components/node-form/validation'),
       ...mocks,
     },
     ['address', 'ipv6Enabled', 'ipv6Address', 'serverChoice', 'isEdit'],
