@@ -96,6 +96,7 @@ dir=$(dirname "$0")
 lock_dir="$dir/state.lock"
 active_file="$dir/active"
 peak_file="$dir/peak"
+release_file="$dir/release"
 lock_state() {
 	while ! mkdir "$lock_dir" 2>/dev/null; do sleep 0.01; done
 }
@@ -107,8 +108,19 @@ peak=$(cat "$peak_file")
 if [ "$active" -gt "$peak" ]; then
 	printf '%s\n' "$active" > "$peak_file"
 fi
+if [ "$active" -eq 9 ]; then
+	# Last probe is up: open the barrier so the overlap is deterministic.
+	touch "$release_file"
+fi
 rmdir "$lock_dir"
-sleep 0.2
+# Hold the active slot until every probe has started (bounded, well inside
+# the group budget, so a serialized detector fails on peak instead of
+# hanging; scheduler delays on loaded runners cannot shrink the peak).
+waited=0
+while [ ! -f "$release_file" ] && [ "$waited" -lt 100 ]; do
+	sleep 0.1
+	waited=$((waited + 1))
+done
 lock_state
 active=$(cat "$active_file")
 active=$((active - 1))
