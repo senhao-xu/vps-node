@@ -168,6 +168,7 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"device_seq":                 deviceSeq,
 		"visit_seq":                  visitSeq,
 		"detection_epoch":            detectionEpoch,
+		"panel_version":              h.panelVersion,
 	}
 	if h.publicIPRefresh.deliver(serverID) {
 		resp["refresh_public_ip"] = true

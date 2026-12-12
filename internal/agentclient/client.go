@@ -100,6 +100,10 @@ type HeartbeatResponse struct {
 	DeviceSeq                int64 `json:"device_seq"`
 	VisitSeq                 int64 `json:"visit_seq"`
 	DetectionEpoch           int64 `json:"detection_epoch"`
+	// PanelVersion is the panel build version (optional extension field;
+	// empty or "dev" on builds without injection means unknown). Agents use
+	// it to warn about agent/panel version drift.
+	PanelVersion string `json:"panel_version,omitempty"`
 	// RefreshPublicIP asks the agent to drop its cached public IP probe
 	// results, re-probe both address families and report them back.
 	RefreshPublicIP bool `json:"refresh_public_ip,omitempty"`

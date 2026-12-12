@@ -392,6 +392,7 @@ Response `200`: paginated list of:
   "disk_percent": 41.0,
   "uptime_seconds": 123456,
   "agent_version": "1.0.0",
+  "panel_version": "v1.2.3",
   "last_seen_at": "...",
   "last_apply_error": "",
   "node_count": 4,
@@ -399,6 +400,8 @@ Response `200`: paginated list of:
   "created_at": "..."
 }
 ```
+
+`panel_version` is the serving panel's build version (injected at build time); `"dev"` or an empty string means the version is unknown. It is present on every server DTO (list, detail, create, update) so clients can flag agent/panel version drift.
 
 ### POST /api/servers
 
@@ -416,7 +419,7 @@ Body: `{ "ids": [2, 1, 3] }`, containing every current server id exactly once in
 
 ### GET /api/servers/:id
 
-Response `200`: server DTO plus `revision`, `agent: { id, version, last_seen_at, connected_at }`, `nodes: [node DTO]` and `public_ip_refreshed_at`.
+Response `200`: server DTO plus `revision`, `agent: { id, version, last_seen_at, connected_at }`, `nodes: [node DTO]` and `public_ip_refreshed_at`. The DTO also carries `panel_version` (see [GET /api/servers](#get-apiservers)).
 
 `public_ip_refreshed_at` is an RFC3339 UTC timestamp with nanosecond precision (e.g. `2026-09-20T10:00:00.123456789Z`), or `null` until the agent reports a completed on-demand refresh (see [POST /api/servers/:id/public-ip/refresh](#post-apiserversidpublic-iprefresh)) in the current panel process. It is kept in panel memory and returns to `null` after a panel restart. Detail only: the list endpoint does not include it.
 
@@ -945,7 +948,7 @@ An empty `public_ipv6` without `public_ipv6_probe_failed` is a definitive report
 Response `200`:
 
 ```json
-{ "ok": true, "server_id": 1, "server_revision": 1024, "heartbeat_interval_seconds": 30, "traffic_seq": 12, "device_seq": 4, "visit_seq": 30, "detection_epoch": 7, "refresh_public_ip": true }
+{ "ok": true, "server_id": 1, "server_revision": 1024, "heartbeat_interval_seconds": 30, "traffic_seq": 12, "device_seq": 4, "visit_seq": 30, "detection_epoch": 7, "panel_version": "v1.2.3", "refresh_public_ip": true }
 ```
 
 `server_id` is the credential-derived server id: the agent asserts it equals its configured `server_id` and refuses to bind on mismatch. `traffic_seq` / `device_seq` / `visit_seq` are the panel's `MAX(seq)` per batch stream for this agent; the agent adopts `max(local, resume)` so a restarted (memory-only) agent resumes above every sequence already recorded and idempotency is preserved.
@@ -953,6 +956,8 @@ Response `200`:
 `refresh_public_ip` is an optional extension field: it is present (as `true`) only while an administrator has queued an on-demand public IP refresh for this server (see [POST /api/servers/:id/public-ip/refresh](#post-apiserversidpublic-iprefresh)). The agent drops its cached public IPv4 / IPv6 probe results, re-probes both families and sends an immediate heartbeat carrying the new addresses and `public_ip_refreshed: true`. Each queued request is delivered exactly once and removed with this response. Agents that do not know the field ignore it, and their heartbeat is unaffected.
 
 `detection_epoch` is the per-server detection request counter (bumped whenever a detection run is queued for this server). It is an optional extension field: agents without detection capability ignore it (a missing value means `0`), and older panels simply omit it. When the reported epoch exceeds the agent's applied detection epoch, the agent pulls `GET /api/agent/detections/pending` within one heartbeat cycle.
+
+`panel_version` is an optional extension field carrying the panel's build version (`"dev"`/empty means unknown). Agents compare it with their own version and log a single warning whenever it differs and has changed since the previous heartbeat; the field is informational and never gates any behavior.
 
 Panel stores `last_seen_at`, metrics and version, and marks the server online. A server is `offline` when `now - last_seen_at > server_offline_after_seconds` (configurable, default 60s).
 

@@ -228,19 +228,21 @@ type serverDTO struct {
 	DiskPercent          float64 `json:"disk_percent"`
 	UptimeSeconds        int64   `json:"uptime_seconds"`
 	AgentVersion         string  `json:"agent_version"`
-	LastSeenAt           *string `json:"last_seen_at"`
-	LastApplyError       string  `json:"last_apply_error"`
-	NodeCount            int64   `json:"node_count"`
-	OnlineUsers          int64   `json:"online_users"`
-	CreatedAt            string  `json:"created_at"`
-	IP                   string  `json:"ip"`
-	Region               string  `json:"region"`
-	PriceCents           int64   `json:"price_cents"`
-	PriceCurrency        string  `json:"price_currency"`
-	TrafficLimitBytes    int64   `json:"traffic_limit_bytes"`
-	TrafficUsedBytes     int64   `json:"traffic_used_bytes"`
-	ExpiresAt            *string `json:"expires_at"`
-	SortOrder            int64   `json:"sort_order"`
+	// PanelVersion is the serving panel's build version; "dev"/empty means unknown.
+	PanelVersion      string  `json:"panel_version"`
+	LastSeenAt        *string `json:"last_seen_at"`
+	LastApplyError    string  `json:"last_apply_error"`
+	NodeCount         int64   `json:"node_count"`
+	OnlineUsers       int64   `json:"online_users"`
+	CreatedAt         string  `json:"created_at"`
+	IP                string  `json:"ip"`
+	Region            string  `json:"region"`
+	PriceCents        int64   `json:"price_cents"`
+	PriceCurrency     string  `json:"price_currency"`
+	TrafficLimitBytes int64   `json:"traffic_limit_bytes"`
+	TrafficUsedBytes  int64   `json:"traffic_used_bytes"`
+	ExpiresAt         *string `json:"expires_at"`
+	SortOrder         int64   `json:"sort_order"`
 }
 
 type serverCreateDTO struct {

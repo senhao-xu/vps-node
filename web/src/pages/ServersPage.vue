@@ -30,7 +30,7 @@ import { useToastStore } from '@/stores/toast'
 import { regionCode } from '@/utils/avatar'
 import { copyText } from '@/utils/clipboard'
 import { formatBytes, formatDate, formatRelative } from '@/utils/format'
-import { serverStatusInfo } from '@/utils/labels'
+import { serverStatusInfo, agentPanelVersionMismatch, VERSION_MISMATCH_HINT } from '@/utils/labels'
 
 const router = useRouter()
 const overview = useOverviewStore()
@@ -54,6 +54,7 @@ function readSavedViewMode(): 'table' | 'grid' {
 
 const query = ref('')
 const statusFilter = ref<'all' | ServerStatus>('all')
+const onlyVersionMismatch = ref(false)
 const viewMode = ref<'grid' | 'table'>(readSavedViewMode())
 
 function setViewMode(mode: 'grid' | 'table') {
@@ -99,10 +100,17 @@ function statusCount(key: 'all' | ServerStatus): number {
   return items.value.filter((s) => s.status === key).length
 }
 
+function versionMismatch(row: ServerItem): boolean {
+  return agentPanelVersionMismatch(row.agent_version, row.panel_version)
+}
+
+const versionMismatchCount = computed(() => items.value.filter((s) => versionMismatch(s)).length)
+
 const filteredItems = computed(() => {
   const q = query.value.trim().toLowerCase()
   return items.value.filter((s) => {
     if (statusFilter.value !== 'all' && s.status !== statusFilter.value) return false
+    if (onlyVersionMismatch.value && !versionMismatch(s)) return false
     if (!q) return true
     const hay = `${s.name} ${s.region} ${s.notes} ${s.ip} ${s.observed_ip} ${s.ipv6}`.toLowerCase()
     return hay.includes(q)
@@ -283,6 +291,22 @@ onBeforeUnmount(() => {
           <span class="pill-count">{{ statusCount(f.value) }}</span>
         </button>
       </div>
+      <div
+        class="pill-group"
+        role="group"
+        aria-label="版本一致性筛选"
+      >
+        <button
+          type="button"
+          class="pill-btn"
+          :class="{ active: onlyVersionMismatch }"
+          :title="VERSION_MISMATCH_HINT"
+          @click="onlyVersionMismatch = !onlyVersionMismatch"
+        >
+          <span>版本不一致</span>
+          <span class="pill-count">{{ versionMismatchCount }}</span>
+        </button>
+      </div>
       <div class="toolbar-spacer" />
       <div
         class="view-switch"
@@ -351,10 +375,22 @@ onBeforeUnmount(() => {
               <h3>{{ srv.name }}</h3>
               <p>{{ srv.region || srv.notes || `Server #${srv.id}` }}</p>
             </div>
-            <StatusBadge
-              class="srv-st"
-              v-bind="serverStatusInfo(srv.status)"
-            />
+            <div class="srv-st">
+              <StatusBadge
+                v-bind="serverStatusInfo(srv.status)"
+              />
+              <span
+                v-if="versionMismatch(srv)"
+                class="ver-warn-wrap"
+                :title="VERSION_MISMATCH_HINT"
+              >
+                <StatusBadge
+                  variant="tag"
+                  tone="warning"
+                  label="版本不一致"
+                />
+              </span>
+            </div>
           </div>
 
           <div class="srv-gauges">
@@ -509,7 +545,20 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <template #cell-status="{ row }">
-          <StatusBadge v-bind="serverStatusInfo(row.status)" />
+          <div class="status-cell">
+            <StatusBadge v-bind="serverStatusInfo(row.status)" />
+            <span
+              v-if="versionMismatch(row)"
+              class="ver-warn-wrap"
+              :title="VERSION_MISMATCH_HINT"
+            >
+              <StatusBadge
+                variant="tag"
+                tone="warning"
+                label="版本不一致"
+              />
+            </span>
+          </div>
         </template>
         <template #cell-ip="{ row }">
           <div
@@ -772,6 +821,22 @@ onBeforeUnmount(() => {
 .srv-st {
   margin-left: auto;
   flex: none;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.ver-warn-wrap {
+  display: inline-flex;
+  cursor: help;
+}
+
+.status-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
 }
 
 .srv-gauges {

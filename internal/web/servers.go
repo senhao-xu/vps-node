@@ -61,6 +61,7 @@ func (h *Handler) handleServerList(w http.ResponseWriter, r *http.Request) {
 		dto.MonthlyDownloadBytes = usage[s.ID].DownloadBytes
 		dto.MonthlyUsedBytes = usage[s.ID].UsedBytes
 		dto.Status = effectiveServerStatus(s, offlineAfter, now)
+		dto.PanelVersion = h.panelVersion
 		items = append(items, dto)
 	}
 	writePage(w, items, total, page)
@@ -127,7 +128,9 @@ func (h *Handler) handleServerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusCreated, serverCreateDTO{serverDTO: toServerDTO(s, 0, 0), AgentKey: key})
+	createDTO := serverCreateDTO{serverDTO: toServerDTO(s, 0, 0), AgentKey: key}
+	createDTO.PanelVersion = h.panelVersion
+	httpx.WriteJSON(w, http.StatusCreated, createDTO)
 }
 
 func validateServerName(name string) error {
@@ -190,6 +193,7 @@ func (h *Handler) handleServerGet(w http.ResponseWriter, r *http.Request) {
 		Agent:     agent,
 		Nodes:     toNodeDTOs(nodes),
 	}
+	dto.PanelVersion = h.panelVersion
 	if at, ok := h.publicIPRefresh.refreshedAt(id); ok {
 		refreshedAt := at.UTC().Format(time.RFC3339Nano)
 		dto.PublicIPRefreshedAt = &refreshedAt
@@ -390,6 +394,7 @@ func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto.Status = effectiveServerStatus(s, h.offlineAfter(r.Context()), time.Now())
+	dto.PanelVersion = h.panelVersion
 	httpx.WriteJSON(w, http.StatusOK, dto)
 }
 

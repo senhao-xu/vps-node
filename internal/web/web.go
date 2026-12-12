@@ -45,6 +45,11 @@ type Options struct {
 	AdminUsername string
 	AdminPassword string
 
+	// PanelVersion is the panel build version ("dev" when unknown); it is
+	// echoed on server DTOs and in agent heartbeat responses so version
+	// drift between agent and panel can be detected.
+	PanelVersion string
+
 	AgentHeartbeatInterval time.Duration
 	AgentSyncInterval      time.Duration
 	AgentTrafficInterval   time.Duration
@@ -67,6 +72,7 @@ type Handler struct {
 	agentHeartbeatIntervalSeconds int
 	agentSyncIntervalSeconds      int
 	agentTrafficIntervalSeconds   int
+	panelVersion                  string
 
 	publicIPRefresh publicIPRefreshTracker
 	subCache        *subscriptionCache
@@ -108,6 +114,7 @@ func New(o Options) (http.Handler, error) {
 		agentHeartbeatIntervalSeconds: intervalSeconds(o.AgentHeartbeatInterval, defaultHeartbeatIntervalSeconds),
 		agentSyncIntervalSeconds:      intervalSeconds(o.AgentSyncInterval, defaultSyncIntervalSeconds),
 		agentTrafficIntervalSeconds:   intervalSeconds(o.AgentTrafficInterval, defaultTrafficIntervalSeconds),
+		panelVersion:                  o.PanelVersion,
 	}
 	if err := h.ensureAdmin(context.Background()); err != nil {
 		return nil, err

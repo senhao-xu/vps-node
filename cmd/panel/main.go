@@ -24,6 +24,12 @@ import (
 	"vps-node/internal/webui"
 )
 
+// panelVersion is overridden at build time via
+// -ldflags "-X main.panelVersion=<version>" (Makefile / Dockerfile.panel);
+// the APP_VERSION env var is a fallback for builds without injection, and
+// "dev" only applies to bare `go build` with neither.
+var panelVersion = "dev"
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "panel:", err)
@@ -33,7 +39,18 @@ func main() {
 
 func run() error {
 	configPath := flag.String("config", "panel.yaml", "path to panel config file")
+	showVersion := flag.Bool("version", false, "print panel version and exit")
 	flag.Parse()
+
+	if panelVersion == "dev" {
+		if v := os.Getenv("APP_VERSION"); v != "" {
+			panelVersion = v
+		}
+	}
+	if *showVersion {
+		fmt.Println("panel " + panelVersion)
+		return nil
+	}
 
 	if _, err := os.Stat(*configPath); err != nil {
 		if flagPassed("config") {
@@ -96,6 +113,7 @@ func run() error {
 		Logger:        logger,
 		AdminUsername: cfg.Admin.Username,
 		AdminPassword: cfg.Admin.Password,
+		PanelVersion:  panelVersion,
 	})
 	if err != nil {
 		return err

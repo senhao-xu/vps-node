@@ -3,6 +3,7 @@ BINARY_AGENT ?= panel-agent
 GO ?= go
 VERSION ?= $(shell git describe --tags --always 2>/dev/null || date -u +%Y%m%d)
 AGENT_LDFLAGS = -s -w -X main.agentVersion=$(VERSION)
+PANEL_LDFLAGS = -s -w -X main.panelVersion=$(VERSION)
 DOWNLOAD_BASE ?= https://github.com/senhao-xu/vps-node/releases/latest/download
 PANEL_IMAGE ?= vps-node-panel:latest
 AGENT_IMAGE ?= vps-node-agent:latest
@@ -19,7 +20,7 @@ agent:
 	$(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" -o $(BINARY_AGENT) ./cmd/agent
 
 panel:
-	$(GO) build -trimpath -ldflags "-s -w" -o $(BINARY_PANEL) ./cmd/panel
+	$(GO) build -trimpath -ldflags "$(PANEL_LDFLAGS)" -o $(BINARY_PANEL) ./cmd/panel
 
 ui:
 	cd web && npm ci && npm run build
@@ -27,7 +28,7 @@ ui:
 build-embed: ui
 	rm -rf internal/webui/dist
 	cp -r web/dist internal/webui/dist
-	$(GO) build -trimpath -tags embed_ui -ldflags "-s -w" -o $(BINARY_PANEL) ./cmd/panel
+	$(GO) build -trimpath -tags embed_ui -ldflags "$(PANEL_LDFLAGS)" -o $(BINARY_PANEL) ./cmd/panel
 
 test:
 	$(GO) test ./...

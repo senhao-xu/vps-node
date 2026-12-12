@@ -54,6 +54,17 @@ export function serverStatusInfo(status: ServerStatus): StatusInfo {
   }
 }
 
+export const VERSION_MISMATCH_HINT = 'Agent 版本与面板不一致，建议重装/升级 Agent'
+
+/** True when the reported agent build differs from the panel build; unknown versions (empty agent, or panel "dev"/empty) never count as a mismatch. */
+export function agentPanelVersionMismatch(
+  agentVersion: string | null | undefined,
+  panelVersion: string | null | undefined,
+): boolean {
+  if (!agentVersion || !panelVersion || panelVersion === 'dev') return false
+  return agentVersion !== panelVersion
+}
+
 export function nodeStatusInfo(status: NodeStatus): StatusInfo {
   return status === 'active'
     ? { label: '启用', tone: 'success' }

@@ -68,8 +68,11 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # APP_VERSION feeds the panel UI footer AND the agent's heartbeat
-          # version (injected via -X main.agentVersion in Dockerfile.agent).
+          # APP_VERSION feeds the panel UI build, the panel's panel_version
+          # (injected via -X main.panelVersion in Dockerfile.panel; it flows
+          # into server DTOs and agent heartbeat responses) and the agent's
+          # heartbeat version (injected via -X main.agentVersion in
+          # Dockerfile.agent).
           build-args: APP_VERSION=${{ steps.app_version.outputs.value }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}

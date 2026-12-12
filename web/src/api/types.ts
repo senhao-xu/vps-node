@@ -247,6 +247,8 @@ export type Server = {
   disk_percent: number
   uptime_seconds: number
   agent_version: string
+  /** Serving panel's build version; "dev" or empty means unknown (mismatch check skips it). */
+  panel_version: string
   /** Last config-apply error reported via Agent heartbeat; empty string = no error. */
   last_apply_error: string
   last_seen_at: string | null

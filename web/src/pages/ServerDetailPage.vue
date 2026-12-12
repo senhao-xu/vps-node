@@ -55,7 +55,7 @@ import {
   formatRelative,
 } from '@/utils/format'
 import { binaryInstallCommand, dockerInstallCommand } from '@/utils/installCommands'
-import { serverStatusInfo } from '@/utils/labels'
+import { serverStatusInfo, agentPanelVersionMismatch, VERSION_MISMATCH_HINT } from '@/utils/labels'
 
 type ServerTab = 'overview' | 'nodes' | 'agent' | 'detect' | 'activity'
 type InstallTab = 'binary' | 'docker'
@@ -132,6 +132,10 @@ const activeInstallCommand = computed(() =>
   installTab.value === 'docker'
     ? dockerInstallCommand(panelOrigin, server.value?.id ?? 0, agentKey.value)
     : binaryInstallCommand(panelOrigin, server.value?.id ?? 0, agentKey.value),
+)
+
+const agentVersionMismatch = computed(() =>
+  agentPanelVersionMismatch(server.value?.agent_version, server.value?.panel_version),
 )
 
 const nodeColumns: Column[] = [
@@ -934,7 +938,20 @@ onMounted(() => {
             </dd>
             <dt>版本</dt>
             <dd class="mono">
-              v{{ server.agent.version || '—' }}
+              <span class="ver-inline">
+                v{{ server.agent.version || '—' }}
+                <span
+                  v-if="agentVersionMismatch"
+                  class="ver-warn-wrap"
+                  :title="VERSION_MISMATCH_HINT"
+                >
+                  <StatusBadge
+                    variant="tag"
+                    tone="warning"
+                    label="版本不一致"
+                  />
+                </span>
+              </span>
             </dd>
             <dt>最后心跳</dt>
             <dd>
@@ -1442,6 +1459,17 @@ onMounted(() => {
 }
 
 /* Agent tab */
+.ver-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ver-warn-wrap {
+  display: inline-flex;
+  cursor: help;
+}
+
 .agent-grid {
   display: grid;
   grid-template-columns: minmax(280px, 1fr) minmax(0, 1.6fr);

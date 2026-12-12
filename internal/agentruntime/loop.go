@@ -68,6 +68,8 @@ type Loop struct {
 	seenDetectionEpoch int64
 	nudgeDetect        func()
 
+	lastPanelVersion string
+
 	publicIPRefreshPending    bool
 	publicIPRefreshAckPending bool
 	lastPublicIPRefresh       time.Time
@@ -340,6 +342,7 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	}
 	l.reconcileSeq(resp)
 	l.observeDetectionEpoch(resp.DetectionEpoch)
+	l.observePanelVersion(resp.PanelVersion)
 	l.mu.Lock()
 	l.publicIPRefreshAckPending = false
 	l.mu.Unlock()
@@ -353,6 +356,24 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		return time.Duration(resp.HeartbeatIntervalSeconds) * time.Second, nil
 	}
 	return 0, nil
+}
+
+// observePanelVersion warns once whenever the panel reports a build version
+// that differs from the agent's own: the warning repeats only when the panel
+// version value changes, so steady heartbeats stay quiet. Empty reports (and
+// unknown "dev" panels per the admin UI) are ignored.
+func (l *Loop) observePanelVersion(panelVersion string) {
+	if panelVersion == "" || panelVersion == l.version {
+		return
+	}
+	l.mu.Lock()
+	changed := panelVersion != l.lastPanelVersion
+	l.lastPanelVersion = panelVersion
+	l.mu.Unlock()
+	if changed {
+		l.logger.Warn("agent version differs from panel version",
+			"agent_version", l.version, "panel_version", panelVersion)
+	}
 }
 
 // requestPublicIPRefresh remembers a refresh command from the heartbeat
