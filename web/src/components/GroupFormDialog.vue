@@ -7,8 +7,13 @@ import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import NodeChecklist from '@/components/NodeChecklist.vue'
 import CustomNodeEntryPickerDialog from '@/components/user/CustomNodeEntryPickerDialog.vue'
+import AppSelect from '@/components/ui/AppSelect.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
+import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { customNodeSourceLabel } from '@/utils/labels'
+import type { QuotaUnit } from '@/utils/format'
+import { quotaFromInput, splitQuota } from '@/utils/format'
+import { QUOTA_UNIT_OPTIONS, TRAFFIC_RESET_MODE_OPTIONS } from '@/utils/labels'
 
 const props = withDefaults(
   defineProps<{
@@ -31,8 +36,24 @@ const description = ref('')
 const selectedNodeIds = ref<number[]>([])
 const selectedCustomNodeIds = ref<number[]>([])
 const selectedCustomEntries = ref<Record<number, string[]>>({})
+const unlimited = ref(true)
+const quotaValue = ref<number | null>(null)
+const quotaUnit = ref<QuotaUnit>('GB')
+const resetMode = ref<Group['traffic_reset_mode']>('none')
+const speedLimit = ref<number>(0)
+const deviceLimit = ref<number>(0)
 const submitting = ref(false)
 const error = ref('')
+
+const UNIT_OPTIONS = [...QUOTA_UNIT_OPTIONS]
+const RESET_MODE_OPTIONS = [...TRAFFIC_RESET_MODE_OPTIONS]
+
+const quotaBytes = computed(() => {
+  if (unlimited.value) return 0
+  const value = quotaValue.value
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  return quotaFromInput(value, quotaUnit.value)
+})
 
 const pickerOpen = ref(false)
 const pickerSource = ref<CustomNode | null>(null)
@@ -41,8 +62,8 @@ const isEdit = computed(() => props.group !== null)
 const title = computed(() => (isEdit.value ? '编辑权限组' : '新建权限组'))
 const subtitle = computed(() =>
   isEdit.value
-    ? '修改节点授权后，组内全部成员将立即同步变更（自定义节点仅影响订阅输出）。'
-    : '将节点与自定义节点归入权限组，分配给用户即可批量授权。',
+    ? '修改节点授权后，组内全部成员将立即同步变更（自定义节点仅影响订阅输出）；流量模板变更会同步到「跟随权限组」的成员。'
+    : '将节点与自定义节点归入权限组，分配给用户即可批量授权；流量模板由未自定义的成员继承。',
 )
 
 function entryMap(entries: CustomNodeEntrySelection[]): Record<number, string[]> {
@@ -64,12 +85,25 @@ watch(
       selectedNodeIds.value = [...group.node_ids]
       selectedCustomNodeIds.value = [...group.custom_node_ids]
       selectedCustomEntries.value = entryMap(group.custom_node_entries)
+      unlimited.value = group.transfer_enable <= 0
+      const split = splitQuota(group.transfer_enable)
+      quotaValue.value = group.transfer_enable <= 0 ? 200 : split.value
+      quotaUnit.value = group.transfer_enable <= 0 ? 'GB' : split.unit
+      resetMode.value = group.traffic_reset_mode
+      speedLimit.value = group.speed_limit
+      deviceLimit.value = group.device_limit
     } else {
       name.value = ''
       description.value = ''
       selectedNodeIds.value = []
       selectedCustomNodeIds.value = []
       selectedCustomEntries.value = {}
+      unlimited.value = true
+      quotaValue.value = null
+      quotaUnit.value = 'GB'
+      resetMode.value = 'none'
+      speedLimit.value = 0
+      deviceLimit.value = 0
     }
   },
 )
@@ -133,6 +167,18 @@ async function submit() {
     error.value = '描述不能超过 256 个字符'
     return
   }
+  if (!unlimited.value && quotaBytes.value === null) {
+    error.value = '请输入有效的流量额度'
+    return
+  }
+  if (!Number.isInteger(speedLimit.value) || speedLimit.value < 0) {
+    error.value = '限速必须是不小于 0 的整数（0 表示不限速）'
+    return
+  }
+  if (!Number.isInteger(deviceLimit.value) || deviceLimit.value < 0) {
+    error.value = '设备数限制必须是不小于 0 的整数（0 表示不限制）'
+    return
+  }
 
   submitting.value = true
   error.value = ''
@@ -146,6 +192,10 @@ async function submit() {
       node_ids: selectedNodeIds.value,
       custom_node_ids: selectedCustomNodeIds.value,
       custom_node_entries,
+      transfer_enable: quotaBytes.value ?? 0,
+      traffic_reset_mode: resetMode.value,
+      speed_limit: speedLimit.value,
+      device_limit: deviceLimit.value,
     }
     const saved = props.group
       ? await updateGroup(props.group.id, payload)
@@ -193,6 +243,66 @@ async function submit() {
           placeholder="描述该权限组包含的节点范围或适用用户"
           @keyup.enter="submit"
         >
+      </div>
+
+      <div class="field template-field">
+        <label>流量模板 <span class="template-hint">「跟随权限组」的成员继承以下配置</span></label>
+        <div class="toggle-row">
+          <div class="toggle-row-text">
+            <span class="toggle-row-label">不限流量</span>
+            <span class="toggle-row-desc">关闭后可设置模板流量配额</span>
+          </div>
+          <ToggleSwitch
+            v-model="unlimited"
+            label="不限流量"
+          />
+        </div>
+        <div
+          v-if="!unlimited"
+          class="quota-row"
+        >
+          <input
+            v-model.number="quotaValue"
+            type="number"
+            min="0"
+            step="any"
+            placeholder="额度"
+          >
+          <div class="unit-cell">
+            <AppSelect
+              v-model="quotaUnit"
+              :options="UNIT_OPTIONS"
+              label="额度单位"
+            />
+          </div>
+        </div>
+        <div class="template-row">
+          <div class="reset-cell">
+            <AppSelect
+              v-model="resetMode"
+              :options="RESET_MODE_OPTIONS"
+              label="流量重置周期"
+            />
+          </div>
+          <div class="num-cell">
+            <label>限速（Mbps，0 = 不限）</label>
+            <input
+              v-model.number="speedLimit"
+              type="number"
+              min="0"
+              step="1"
+            >
+          </div>
+          <div class="num-cell">
+            <label>设备数（0 = 不限）</label>
+            <input
+              v-model.number="deviceLimit"
+              type="number"
+              min="0"
+              step="1"
+            >
+          </div>
+        </div>
       </div>
 
       <div class="field">
@@ -335,6 +445,62 @@ async function submit() {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-md);
+}
+
+.template-field label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.template-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
+.quota-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.quota-row input {
+  width: 140px;
+}
+
+.unit-cell {
+  width: 86px;
+  flex: none;
+}
+
+.template-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+  margin-top: 8px;
+}
+
+.reset-cell {
+  width: 210px;
+  flex: none;
+}
+
+.num-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.num-cell label {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.num-cell input {
+  width: 120px;
 }
 
 .field-head {

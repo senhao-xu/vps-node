@@ -24,6 +24,8 @@ const emit = defineEmits<{
 
 const toast = useToastStore()
 const unlimited = computed(() => props.user.transfer_enable <= 0)
+const followsGroup = computed(() => props.user.traffic_source === 'group')
+const hasGroup = computed(() => (props.user.group_ids?.length ?? 0) > 0)
 
 const editing = ref(false)
 const editUnlimited = ref(false)
@@ -101,6 +103,21 @@ async function saveQuota() {
     const updated = await updateUser(props.user.id, input)
     editing.value = false
     toast.show('流量设置已更新', 'success')
+    emit('updated', updated)
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function followGroup() {
+  saving.value = true
+  error.value = ''
+  try {
+    const updated = await updateUser(props.user.id, { traffic_source: 'group' })
+    editing.value = false
+    toast.show('已切换为跟随权限组模板', 'success')
     emit('updated', updated)
   } catch (err) {
     error.value = errorMessage(err)
@@ -196,6 +213,13 @@ async function resetTraffic() {
 
       <div class="stat-list">
         <div class="stat-row">
+          <span>参数来源</span>
+          <strong
+            class="source-badge"
+            :class="{ group: followsGroup }"
+          >{{ followsGroup ? '跟随权限组' : '自定义' }}</strong>
+        </div>
+        <div class="stat-row">
           <span>总额度</span>
           <strong class="num">{{ unlimited ? '不限' : formatBytes(props.user.transfer_enable) }}</strong>
         </div>
@@ -243,6 +267,13 @@ async function resetTraffic() {
       v-else
       class="quota-editor"
     >
+      <div
+        v-if="followsGroup"
+        class="follow-banner"
+      >
+        该用户当前跟随权限组流量模板；修改下方任一项将自动转为自定义配置。
+      </div>
+
       <label class="toggle-row panel">
         <span class="toggle-row-text">
           <span class="toggle-row-label">不限流量</span>
@@ -319,6 +350,16 @@ async function resetTraffic() {
       </div>
 
       <div class="editor-acts">
+        <button
+          v-if="!followsGroup && hasGroup"
+          type="button"
+          class="btn small secondary"
+          :disabled="saving"
+          title="放弃自定义配置，重新继承所属权限组的流量模板"
+          @click="followGroup"
+        >
+          跟随权限组
+        </button>
         <button
           type="button"
           class="btn small"
@@ -412,6 +453,27 @@ async function resetTraffic() {
 
 .stat-row strong {
   font-weight: 600;
+}
+
+.source-badge {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+.source-badge.group {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.follow-banner {
+  padding: 8px 10px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  color: var(--color-text-secondary);
 }
 
 .quota-editor {

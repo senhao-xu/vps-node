@@ -141,7 +141,7 @@ watch(
   <ModalDialog
     :open="props.open"
     :title="`成员管理 · ${props.group?.name ?? ''}`"
-    subtitle="勾选加入该权限组的用户；成员将自动获得组内所有节点与自定义节点，保存后立即生效。"
+    subtitle="勾选加入该权限组的用户；每个用户只能属于一个权限组，成员将自动获得组内所有节点与自定义节点（跟随模板的成员同时继承流量配置），保存后立即生效。"
     :width="560"
     @close="emit('close')"
   >

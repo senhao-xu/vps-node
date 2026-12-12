@@ -20,6 +20,9 @@ export type Paged<T> = {
 
 export type TrafficResetMode = 'none' | 'monthly_calendar' | 'monthly_anniversary' | 'yearly'
 
+/** Where a user's traffic params come from: own values or the group template. */
+export type TrafficSource = 'custom' | 'group'
+
 export type User = {
   id: number
   uuid: string
@@ -40,8 +43,10 @@ export type User = {
   last_reset_at: string | null
   reset_count: number
   node_count: number
-  /** Permission groups the user belongs to. */
+  /** Permission groups the user belongs to (at most one). */
   group_ids: number[]
+  /** custom = own traffic fields; group = materialized from the group template. */
+  traffic_source: TrafficSource
   created_at: string
 }
 
@@ -136,6 +141,11 @@ export type Group = {
   custom_node_ids: number[]
   /** Per-source entry whitelists; only non-empty whitelists are echoed (absent = all entries). */
   custom_node_entries: CustomNodeEntrySelection[]
+  /** Traffic template; group-source members materialize these four values. */
+  transfer_enable: number
+  traffic_reset_mode: TrafficResetMode
+  speed_limit: number
+  device_limit: number
   user_count: number
   created_at: string
   updated_at: string
@@ -413,6 +423,7 @@ export type CreateUserInput = {
   speed_limit?: number
   device_limit?: number
   traffic_reset_mode?: TrafficResetMode
+  traffic_source?: TrafficSource
   started_at?: string | null
   expires_at?: string | null
   node_ids?: number[]
@@ -426,6 +437,7 @@ export type UpdateUserInput = {
   speed_limit?: number
   device_limit?: number
   traffic_reset_mode?: TrafficResetMode
+  traffic_source?: TrafficSource
   started_at?: string | null
   expires_at?: string | null
 }

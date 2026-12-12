@@ -6,7 +6,7 @@ import { listNodes } from '@/api/nodes'
 import { listServers } from '@/api/servers'
 import { listGroups } from '@/api/groups'
 import { errorMessage } from '@/api/http'
-import type { Group, NodeBrief, Server, TrafficResetMode, UserCreated } from '@/api/types'
+import type { CreateUserInput, Group, NodeBrief, Server, TrafficResetMode, UserCreated } from '@/api/types'
 import type { QuotaUnit } from '@/utils/format'
 import { localInputToIso, quotaFromInput } from '@/utils/format'
 import { QUOTA_UNIT_OPTIONS, TRAFFIC_RESET_MODE_OPTIONS } from '@/utils/labels'
@@ -97,10 +97,10 @@ const inheritedNodeIds = computed(() => {
 })
 
 function toggleGroup(id: number, checked: boolean) {
-  selectedGroupIds.value = checked
-    ? [...selectedGroupIds.value, id]
-    : selectedGroupIds.value.filter((v) => v !== id)
+  selectedGroupIds.value = checked ? [id] : []
 }
+
+const followGroupTemplate = computed(() => selectedGroupIds.value.length > 0)
 
 const quotaBytes = computed(() => {
   if (unlimited.value) return 0
@@ -117,9 +117,9 @@ const validationMessage = computed(() => {
   const name = username.value.trim()
   if (!name) return '请输入用户名'
   if (!usernamePattern.test(name)) return '用户名需为 1-64 个字符，仅限字母、数字、下划线、中划线或点'
-  if (!unlimited.value && quotaBytes.value === null) return '请输入有效的流量额度'
-  if (!validLimit(speedLimit.value)) return '限速必须是不小于 0 的整数（0 表示不限速）'
-  if (!validLimit(deviceLimit.value)) return '设备数限制必须是不小于 0 的整数（0 表示不限制）'
+  if (!followGroupTemplate.value && !unlimited.value && quotaBytes.value === null) return '请输入有效的流量额度'
+  if (!followGroupTemplate.value && !validLimit(speedLimit.value)) return '限速必须是不小于 0 的整数（0 表示不限速）'
+  if (!followGroupTemplate.value && !validLimit(deviceLimit.value)) return '设备数限制必须是不小于 0 的整数（0 表示不限制）'
   const start = localInputToIso(startedAt.value)
   const expire = localInputToIso(expiresAt.value)
   if (start && expire && expire <= start) return '到期时间必须晚于开始时间'
@@ -135,17 +135,23 @@ async function submit() {
   error.value = ''
   submitting.value = true
   try {
-    const user = await createUser({
+    const input: CreateUserInput = {
       username: username.value.trim(),
-      transfer_enable: quotaBytes.value ?? 0,
-      speed_limit: speedLimit.value ?? 0,
-      device_limit: deviceLimit.value ?? 0,
-      traffic_reset_mode: trafficResetMode.value,
       started_at: localInputToIso(startedAt.value),
       expires_at: localInputToIso(expiresAt.value),
       node_ids: selectedNodeIds.value,
       group_ids: selectedGroupIds.value,
-    })
+    }
+    if (followGroupTemplate.value) {
+      input.traffic_source = 'group'
+    } else {
+      input.traffic_source = 'custom'
+      input.transfer_enable = quotaBytes.value ?? 0
+      input.speed_limit = speedLimit.value ?? 0
+      input.device_limit = deviceLimit.value ?? 0
+      input.traffic_reset_mode = trafficResetMode.value
+    }
+    const user = await createUser(input)
     created.value = user
     emit('created', user)
   } catch (err) {
@@ -203,7 +209,10 @@ async function submit() {
             @keyup.enter="submit"
           >
         </div>
-        <div class="field">
+        <div
+          v-if="!followGroupTemplate"
+          class="field"
+        >
           <label>流量额度</label>
           <div class="toggle-row">
             <div class="toggle-row-text">
@@ -236,7 +245,10 @@ async function submit() {
           </div>
         </div>
         <div class="form-row">
-          <div class="field">
+          <div
+            v-if="!followGroupTemplate"
+            class="field"
+          >
             <label>限速（Mbps，0 = 不限速）</label>
             <input
               v-model.number="speedLimit"
@@ -245,7 +257,10 @@ async function submit() {
               step="1"
             >
           </div>
-          <div class="field">
+          <div
+            v-if="!followGroupTemplate"
+            class="field"
+          >
             <label>设备数限制（0 = 不限制）</label>
             <input
               v-model.number="deviceLimit"
@@ -253,6 +268,14 @@ async function submit() {
               min="0"
               step="1"
             >
+          </div>
+        </div>
+        <div
+          v-if="followGroupTemplate"
+          class="field"
+        >
+          <div class="follow-hint">
+            流量额度、限速、设备数与重置策略将跟随所选权限组的流量模板；创建后可在用户详情中改为自定义。
           </div>
         </div>
         <div class="form-row">
@@ -283,7 +306,7 @@ async function submit() {
           v-if="groups.length > 0"
           class="field"
         >
-          <label>权限组（可多选）</label>
+          <label>权限组（单选，成员继承组流量模板）</label>
           <div class="group-chips">
             <label
               v-for="group in groups"
@@ -293,7 +316,8 @@ async function submit() {
               :title="group.description || group.name"
             >
               <input
-                type="checkbox"
+                type="radio"
+                name="create-user-group"
                 :checked="selectedGroupIds.includes(group.id)"
                 @change="toggleGroup(group.id, ($event.target as HTMLInputElement).checked)"
               >
@@ -376,6 +400,14 @@ async function submit() {
   display: flex;
   flex-wrap: wrap;
   gap: var(--spacing-sm);
+}
+
+.follow-hint {
+  padding: 8px 10px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  color: var(--color-text-secondary);
 }
 
 .group-chip {

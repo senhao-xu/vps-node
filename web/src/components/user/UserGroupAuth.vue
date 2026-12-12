@@ -6,6 +6,8 @@ import { errorMessage } from '@/api/http'
 import type { Group } from '@/api/types'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
+import { trafficResetModeLabel } from '@/utils/labels'
+import { formatBytes } from '@/utils/format'
 
 const props = defineProps<{
   userId: number
@@ -35,9 +37,16 @@ const dirty = computed(
 )
 
 function toggle(id: number, checked: boolean) {
-  selected.value = checked
-    ? [...selected.value, id]
-    : selected.value.filter((v) => v !== id)
+  selected.value = checked ? [id] : []
+}
+
+function trafficSummary(group: Group): string {
+  const parts: string[] = []
+  parts.push(group.transfer_enable > 0 ? formatBytes(group.transfer_enable) : '不限流量')
+  if (group.traffic_reset_mode !== 'none') parts.push(trafficResetModeLabel(group.traffic_reset_mode))
+  if (group.speed_limit > 0) parts.push(`${group.speed_limit} Mbps`)
+  if (group.device_limit > 0) parts.push(`${group.device_limit} 设备`)
+  return parts.join(' · ')
 }
 
 async function save() {
@@ -84,7 +93,7 @@ async function save() {
       </div>
     </div>
     <p class="text-secondary tip">
-      用户自动获得所属权限组的全部节点与自定义节点，并与下方的单独授权取并集。
+      用户最多属于一个权限组；选择「跟随权限组」的成员自动继承组内节点与流量模板，并与下方的单独授权取并集。
     </p>
     <ErrorBanner
       :message="error"
@@ -109,7 +118,8 @@ async function save() {
         :class="{ checked: selected.includes(group.id) }"
       >
         <input
-          type="checkbox"
+          type="radio"
+          name="user-group"
           :checked="selected.includes(group.id)"
           @change="toggle(group.id, ($event.target as HTMLInputElement).checked)"
         >
@@ -122,6 +132,10 @@ async function save() {
           v-if="group.custom_node_ids.length > 0"
           class="meta chip"
         >{{ group.custom_node_ids.length }} 自定义</span>
+        <span
+          class="meta chip template-chip"
+          :title="trafficSummary(group)"
+        >{{ trafficSummary(group) }}</span>
       </label>
     </div>
   </div>
@@ -187,5 +201,11 @@ async function save() {
 
 .group-item .meta {
   white-space: nowrap;
+}
+
+.template-chip {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>
