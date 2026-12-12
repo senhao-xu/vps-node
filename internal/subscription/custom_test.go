@@ -17,7 +17,7 @@ func TestRenderGeneralLinksMergedAppendsCustomVerbatim(t *testing.T) {
 	custom := []CustomSource{
 		{ID: 1, Name: "ext", Links: []string{"ss://ZXh0ZXJuYWw@ext.example.com:8388#ext", "garbage line"}},
 	}
-	encoded := RenderGeneralLinksMerged(appKey, User{UUID: "user-uuid"}, []Node{node}, custom, nil)
+	encoded := RenderGeneralLinksMerged(appKey, User{UUID: "user-uuid"}, []Node{node}, custom, nil, nil)
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestRenderClashFilteredWithoutCustomMatchesLegacy(t *testing.T) {
 		t.Fatal("empty custom slice must render byte-identical output")
 	}
 	generalLegacy := RenderGeneralLinks(appKey, User{UUID: "user-uuid"}, nodes, nil)
-	generalMerged := RenderGeneralLinksMerged(appKey, User{UUID: "user-uuid"}, nodes, nil, nil)
+	generalMerged := RenderGeneralLinksMerged(appKey, User{UUID: "user-uuid"}, nodes, nil, nil, nil)
 	if generalLegacy != generalMerged {
 		t.Fatal("empty custom slice must render byte-identical general output")
 	}

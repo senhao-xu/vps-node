@@ -859,8 +859,10 @@ under `flag=clash-meta`. A `snell` node renders `snell://<psk>@host:port?version
 current user.
 
 After all managed nodes, the output appends the user's authorized active custom nodes in
-`custom_nodes.id` order. `flag=general` passes `links`-type lines through verbatim;
-`flag=clash-meta` converts them to proxies and drops the ones that cannot be parsed. Names that
+`custom_nodes.id` order. `flag=general` passes `links`-type lines through verbatim and re-encodes
+subscription-sourced Clash proxies as share links (inverting the parse rules below; unsupported
+types such as snell/tuic/wireguard are skipped); `flag=clash-meta` converts links to proxies and
+drops the ones that cannot be parsed, while upstream proxies are merged verbatim. Names that
 collide with a managed node or an earlier custom node get a ` <id>` suffix so Clash proxy names
 stay unique.
 

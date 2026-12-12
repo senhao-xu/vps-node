@@ -241,13 +241,15 @@ type CustomSource struct {
 // cannot be rendered (reported via onSkip) so a single broken node does not
 // break the whole subscription.
 func RenderGeneralLinks(appKey []byte, user User, nodes []Node, onSkip func(Node, error)) string {
-	return RenderGeneralLinksMerged(appKey, user, nodes, nil, onSkip)
+	return RenderGeneralLinksMerged(appKey, user, nodes, nil, onSkip, nil)
 }
 
 // RenderGeneralLinksMerged behaves like RenderGeneralLinks and then appends
-// the custom sources' share links verbatim (including lines that would not
-// parse — general clients ignore them).
-func RenderGeneralLinksMerged(appKey []byte, user User, nodes []Node, custom []CustomSource, onSkip func(Node, error)) string {
+// the custom sources: share links verbatim (including lines that would not
+// parse — general clients ignore them), and Clash proxies re-encoded as share
+// links so link-only clients see every entry. Proxies that cannot be encoded
+// (unsupported type or missing fields) are reported via onSkipCustom.
+func RenderGeneralLinksMerged(appKey []byte, user User, nodes []Node, custom []CustomSource, onSkip func(Node, error), onSkipCustom func(sourceID int64, item string, err error)) string {
 	links := make([]string, 0, len(nodes))
 	for _, node := range expandNodes(nodes) {
 		link, err := renderURI(appKey, user, node)
@@ -261,6 +263,16 @@ func RenderGeneralLinksMerged(appKey []byte, user User, nodes []Node, custom []C
 	}
 	for _, source := range custom {
 		links = append(links, source.Links...)
+		for i, proxy := range source.Proxies {
+			link, err := RenderProxyShareLink(proxy)
+			if err != nil {
+				if onSkipCustom != nil {
+					onSkipCustom(source.ID, proxyLabel(proxy, i), err)
+				}
+				continue
+			}
+			links = append(links, link)
+		}
 	}
 	return base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n")))
 }

@@ -586,3 +586,75 @@ func TestCustomNodeUpstreamFetchAndCache(t *testing.T) {
 		t.Fatalf("broken upstream must not fail the subscription: %d %s", resp.StatusCode, body)
 	}
 }
+
+func TestCustomNodeClashUpstreamAppearsInGeneral(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+
+	const clashYAML = `proxies:
+  - {name: up-trojan, type: trojan, server: up.example.com, port: 443, password: up-pass, sni: up.example.com}
+  - {name: up-snell, type: snell, server: sn.example.com, port: 6160, psk: snell-psk, version: 6}
+proxy-groups: []
+`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(clashYAML))
+	}))
+	defer upstream.Close()
+
+	resp, body := e.do(t, "POST", "/api/custom-nodes", map[string]any{
+		"name": "clash-up", "source_type": "subscription", "content": upstream.URL,
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %s", resp.StatusCode, body)
+	}
+	customID := int64(jsonMap(t, body)["id"].(float64))
+
+	resp, body = e.do(t, "POST", "/api/users", map[string]any{"username": "clash-up-user"}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create user: %d %s", resp.StatusCode, body)
+	}
+	userID := int64(jsonMap(t, body)["id"].(float64))
+	subURL := jsonMap(t, body)["subscription_url"].(string)
+	subPath := subURL[strings.Index(subURL, "/s/"):]
+	resp, _ = e.do(t, "PUT", "/api/users/"+formatID(userID)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{customID}}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal(body)
+	}
+
+	resp, body = e.do(t, "GET", subPath+"?flag=general", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("general: %d %s", resp.StatusCode, body)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(body)
+	if err != nil {
+		t.Fatalf("decode general: %v", err)
+	}
+	general := string(decoded)
+	if !strings.Contains(general, "trojan://up-pass@up.example.com:443?sni=up.example.com&type=tcp#up-trojan") {
+		t.Fatalf("clash upstream proxy must be re-encoded as a share link: %q", general)
+	}
+	if strings.Contains(general, "snell") {
+		t.Fatalf("unsupported proxy type must be skipped in general output: %q", general)
+	}
+
+	resp, body = e.do(t, "GET", subPath+"?flag=clash-meta", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("clash: %d %s", resp.StatusCode, body)
+	}
+	var clash struct {
+		Proxies []struct {
+			Name string `yaml:"name"`
+			Type string `yaml:"type"`
+		} `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal([]byte(body), &clash); err != nil {
+		t.Fatalf("clash yaml: %v", err)
+	}
+	types := map[string]bool{}
+	for _, p := range clash.Proxies {
+		types[p.Type] = true
+	}
+	if !types["trojan"] || !types["snell"] {
+		t.Fatalf("clash output must still carry every upstream proxy verbatim: %s", body)
+	}
+}
