@@ -176,6 +176,36 @@ Response `200`: user DTO with `u = 0`, `d = 0`, `reset_count` incremented and `l
 
 Response `200`: user DTO with `expires_at = now` (status becomes `expired`).
 
+### POST /api/users/batch-status
+
+Admin endpoint. Body:
+
+```json
+{ "ids": [1001, 1002], "status": "active" }
+```
+
+`ids` is required, deduplicated, and capped at 500 distinct entries per request (empty → `422 validation`, more than 500 → `422 validation`); `status` must be `active` or `disabled` (other values, including `expired`, → `400 invalid_request`). In one transaction every listed existing user gets `status` + `updated_at` updated, and the revision of every server holding an effective grant (direct `user_nodes` ∪ permission group) to any affected user is bumped exactly once per server, so agents resync on the next poll. Ids that match no user are ignored and reported. Response `200`:
+
+```json
+{ "updated": 2, "missing_ids": [1003] }
+```
+
+`missing_ids` is `[]` when every id existed. Eligibility is computed at read time, so disabled users drop out of agent payloads and subscriptions (`403`) with no extra step.
+
+### POST /api/users/batch-delete
+
+Admin endpoint. Body:
+
+```json
+{ "ids": [1001, 1002] }
+```
+
+Same `ids` validation as batch-status (required, deduplicated, ≤ 500, else `422 validation`). In one transaction this performs exactly what `DELETE /api/users/:id` does per user: effective grants are read first, the users row is deleted (cascading `user_nodes`, `user_groups`, `user_subscriptions`, `online_devices`, `user_custom_nodes`, `user_custom_node_entries`; `traffic_records` are retained), and each affected server's revision is bumped exactly once. Ids that match no user are reported. Response `200`:
+
+```json
+{ "deleted": 2, "missing_ids": [1003] }
+```
+
 ## User ↔ Node Authorization
 
 ### GET /api/users/:id/nodes

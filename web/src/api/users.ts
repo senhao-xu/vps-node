@@ -1,5 +1,7 @@
 import { request } from './http'
 import type {
+  BatchUserDeleteResult,
+  BatchUserStatusResult,
   CreateUserInput,
   OnlineDevices,
   Paged,
@@ -63,6 +65,20 @@ export function updateUser(userId: number, input: UpdateUserInput): Promise<User
 
 export async function deleteUser(userId: number): Promise<void> {
   await request<unknown>(`/api/users/${userId}`, { method: 'DELETE' })
+}
+
+export function batchSetStatus(ids: number[], status: UserStatus): Promise<BatchUserStatusResult> {
+  return request<BatchUserStatusResult>('/api/users/batch-status', {
+    method: 'POST',
+    body: { ids, status },
+  })
+}
+
+export function batchDeleteUsers(ids: number[]): Promise<BatchUserDeleteResult> {
+  return request<BatchUserDeleteResult>('/api/users/batch-delete', {
+    method: 'POST',
+    body: { ids },
+  })
 }
 
 export function resetUserToken(userId: number): Promise<{ token: string }> {

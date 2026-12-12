@@ -164,6 +164,8 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/users", h.requireAdmin(h.handleUserList))
 	mux.HandleFunc("POST /api/users", h.requireAdmin(h.handleUserCreate))
+	mux.HandleFunc("POST /api/users/batch-status", h.requireAdmin(h.handleUsersBatchStatus))
+	mux.HandleFunc("POST /api/users/batch-delete", h.requireAdmin(h.handleUsersBatchDelete))
 	mux.HandleFunc("GET /api/users/{id}", h.requireAdmin(h.handleUserGet))
 	mux.HandleFunc("PUT /api/users/{id}", h.requireAdmin(h.handleUserUpdate))
 	mux.HandleFunc("DELETE /api/users/{id}", h.requireAdmin(h.handleUserDelete))

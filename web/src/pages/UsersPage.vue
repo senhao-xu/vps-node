@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, X } from 'lucide-vue-next'
-import { deleteUser, listUsers, updateUser } from '@/api/users'
+import { batchDeleteUsers, batchSetStatus as batchSetStatusApi, deleteUser, listUsers, updateUser } from '@/api/users'
 import { fetchAllPages } from '@/api/pagination'
 import { listGroups } from '@/api/groups'
 import { errorMessage } from '@/api/http'
@@ -43,6 +43,8 @@ const deleteTarget = ref<User | null>(null)
 const deleting = ref(false)
 const selectedIds = ref<number[]>([])
 const batchBusy = ref(false)
+const showBatchDelete = ref(false)
+const batchDeleting = ref(false)
 
 const sortKey = ref('')
 const sortDir = ref<'asc' | 'desc'>('asc')
@@ -284,17 +286,40 @@ async function batchSetStatus(status: UserStatus) {
   if (selectedIds.value.length === 0 || batchBusy.value) return
   batchBusy.value = true
   error.value = ''
-  const count = selectedIds.value.length
-  const results = await Promise.allSettled(
-    selectedIds.value.map((id) => updateUser(id, { status })),
-  )
-  const failed = results.filter((r) => r.status === 'rejected').length
-  batchBusy.value = false
-  await load()
-  if (failed > 0) {
-    error.value = `${failed} 位用户操作失败，请重试`
-  } else {
-    toast.show(`已${status === 'active' ? '启用' : '禁用'} ${count} 位用户`, 'success')
+  try {
+    const result = await batchSetStatusApi(selectedIds.value, status)
+    const missing = result.missing_ids.length
+    if (missing > 0) {
+      toast.show(`已${status === 'active' ? '启用' : '禁用'} ${result.updated} 位用户，${missing} 位用户不存在`, 'success')
+    } else {
+      toast.show(`已${status === 'active' ? '启用' : '禁用'} ${result.updated} 位用户`, 'success')
+    }
+    await load()
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+async function confirmBatchDelete() {
+  if (selectedIds.value.length === 0 || batchDeleting.value) return
+  batchDeleting.value = true
+  error.value = ''
+  try {
+    const result = await batchDeleteUsers(selectedIds.value)
+    showBatchDelete.value = false
+    const missing = result.missing_ids.length
+    if (missing > 0) {
+      toast.show(`已删除 ${result.deleted} 位用户，${missing} 位用户不存在`, 'success')
+    } else {
+      toast.show(`已删除 ${result.deleted} 位用户`, 'success')
+    }
+    await load()
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    batchDeleting.value = false
   }
 }
 
@@ -547,6 +572,14 @@ onMounted(() => {
         </button>
         <button
           type="button"
+          class="batch-btn danger"
+          :disabled="batchBusy"
+          @click="showBatchDelete = true"
+        >
+          批量删除
+        </button>
+        <button
+          type="button"
           class="batch-close"
           aria-label="清除选择"
           @click="selectedIds = []"
@@ -571,6 +604,17 @@ onMounted(() => {
       :loading="deleting"
       @cancel="deleteTarget = null"
       @confirm="confirmDelete"
+    />
+
+    <ConfirmDialog
+      :open="showBatchDelete"
+      title="批量删除用户"
+      :message="`确定删除已选的 ${selectedIds.length} 位用户吗？\n将同时移除其节点授权和当前连接，Agent 下一次同步后删除本地配置。`"
+      danger
+      confirm-text="删除"
+      :loading="batchDeleting"
+      @cancel="showBatchDelete = false"
+      @confirm="confirmBatchDelete"
     />
   </section>
 </template>
@@ -688,6 +732,15 @@ onMounted(() => {
 .batch-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.batch-btn.danger {
+  border-color: color-mix(in srgb, var(--color-danger) 55%, transparent);
+  color: var(--color-danger);
+}
+
+.batch-btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 18%, transparent);
 }
 
 .batch-close {

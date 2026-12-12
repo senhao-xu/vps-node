@@ -428,6 +428,16 @@ export type UpdateUserInput = {
   expires_at?: string | null
 }
 
+export type BatchUserStatusResult = {
+  updated: number
+  missing_ids: number[]
+}
+
+export type BatchUserDeleteResult = {
+  deleted: number
+  missing_ids: number[]
+}
+
 export type ServerInventoryInput = {
   notes?: string
   public_visible?: boolean
