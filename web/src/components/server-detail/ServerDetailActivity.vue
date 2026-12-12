@@ -50,7 +50,7 @@ function onPageChange(nextPage: number, nextSize: number) {
   <div>
     <ErrorBanner
       :message="error"
-      @dismiss="$emit('dismiss-error')"
+      @dismiss="emit('dismiss-error')"
     />
     <DataTable
       :columns="visitColumns"

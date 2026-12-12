@@ -6,12 +6,11 @@ import ErrorBanner from '@/components/ErrorBanner.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { useToastStore } from '@/stores/toast'
+import type { InstallTab } from '@/components/server-detail/types'
 import { useCopyFeedback } from '@/utils/clipboard'
 import { formatDateTime, formatRelative } from '@/utils/format'
 import { binaryInstallCommand, dockerInstallCommand } from '@/utils/installCommands'
 import { agentPanelVersionMismatch, serverStatusInfo, VERSION_MISMATCH_HINT } from '@/utils/labels'
-
-type InstallTab = 'binary' | 'docker'
 
 const props = defineProps<{
   server: ServerDetail

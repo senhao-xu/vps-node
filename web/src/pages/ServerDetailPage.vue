@@ -31,7 +31,8 @@ import ServerDetailActivity from '@/components/server-detail/ServerDetailActivit
 import ServerDetailAgent from '@/components/server-detail/ServerDetailAgent.vue'
 import ServerDetailNodes from '@/components/server-detail/ServerDetailNodes.vue'
 import ServerDetailOverview from '@/components/server-detail/ServerDetailOverview.vue'
-import { useServerDetailData } from '@/components/server-detail/useServerDetailData'
+import type { InstallTab } from '@/components/server-detail/types'
+import { useServerDetailData } from '@/composables/useServerDetailData'
 import { useToastStore } from '@/stores/toast'
 import { regionCode } from '@/utils/avatar'
 import { formatRelative } from '@/utils/format'
@@ -84,7 +85,6 @@ const generatingAgentKey = ref(false)
 const showResetKeyConfirm = ref(false)
 const resettingAgentKey = ref(false)
 
-type InstallTab = 'binary' | 'docker'
 const installTab = ref<InstallTab>('docker')
 
 const showNodeDialog = ref(false)
