@@ -61,7 +61,7 @@ const serverOptions = computed<Array<{ value: number; label: string }>>(() => [
 
 <template>
   <div
-    v-if="!isEdit && props.serverId === undefined"
+    v-if="!isEdit && serverId === undefined"
     class="form-row"
   >
     <div class="field">
@@ -143,7 +143,7 @@ const serverOptions = computed<Array<{ value: number; label: string }>>(() => [
         @update:model-value="emit('protocolChange', $event)"
       />
       <p
-        v-if="isEdit && protocol !== props.nodeProtocol"
+        v-if="isEdit && protocol !== nodeProtocol"
         class="field-hint"
       >
         切换协议后请重新配置协议参数；保存时会清除旧协议的参数和密钥。
