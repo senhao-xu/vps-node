@@ -322,7 +322,6 @@ async function submit() {
                 @change="toggleGroup(group.id, ($event.target as HTMLInputElement).checked)"
               >
               <span>{{ group.name }}</span>
-              <span class="text-secondary">{{ group.node_ids.length }} 节点</span>
             </label>
           </div>
         </div>

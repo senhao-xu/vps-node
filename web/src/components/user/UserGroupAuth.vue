@@ -46,7 +46,14 @@ function trafficSummary(group: Group): string {
   if (group.traffic_reset_mode !== 'none') parts.push(trafficResetModeLabel(group.traffic_reset_mode))
   if (group.speed_limit > 0) parts.push(`${group.speed_limit} Mbps`)
   if (group.device_limit > 0) parts.push(`${group.device_limit} 设备`)
+  if (group.node_ids.length > 0) parts.push(`${group.node_ids.length} 节点`)
+  if (group.custom_node_ids.length > 0) parts.push(`${group.custom_node_ids.length} 自定义`)
   return parts.join(' · ')
+}
+
+function groupTooltip(group: Group): string {
+  const summary = trafficSummary(group)
+  return group.description ? `${group.description}（${summary}）` : summary
 }
 
 async function save() {
@@ -125,17 +132,8 @@ async function save() {
         >
         <span
           class="name"
-          :title="group.description || group.name"
+          :title="groupTooltip(group)"
         >{{ group.name }}</span>
-        <span class="meta chip">{{ group.node_ids.length }} 节点</span>
-        <span
-          v-if="group.custom_node_ids.length > 0"
-          class="meta chip"
-        >{{ group.custom_node_ids.length }} 自定义</span>
-        <span
-          class="meta chip template-chip"
-          :title="trafficSummary(group)"
-        >{{ trafficSummary(group) }}</span>
       </label>
     </div>
   </div>
@@ -197,15 +195,5 @@ async function save() {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
-}
-
-.group-item .meta {
-  white-space: nowrap;
-}
-
-.template-chip {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 </style>
