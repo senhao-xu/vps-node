@@ -47,7 +47,8 @@ func TestCountNodesByUserIncludesGroupGrants(t *testing.T) {
 
 // SetUserGroupsAndBump writes only the membership diff: unchanged members
 // keep their created_at, no-op saves never bump, and only the changed groups'
-// managed nodes bump their servers (custom-node-only groups never do).
+// managed nodes bump their servers (custom-node-only groups never do). A user
+// belongs to at most one group.
 func TestSetUserGroupsAndBumpDiffAndTargetedBumps(t *testing.T) {
 	r := newTestRepo(t)
 	ctx := context.Background()
@@ -62,25 +63,36 @@ func TestSetUserGroupsAndBumpDiffAndTargetedBumps(t *testing.T) {
 	gCustom := mustCreateGroup(t, r, "g-custom", nil, []int64{customID})
 	gNodeS2 := mustCreateGroup(t, r, "g-node-s2", []int64{nodeS2}, nil)
 
-	// Joining the s1 group bumps only s1; the custom-only group bumps nothing.
+	// Joining the custom-only group bumps nothing anywhere.
 	rev1, rev2 := revisionOrZero(t, r, s1), revisionOrZero(t, r, s2)
-	if _, err := r.SetUserGroupsAndBump(ctx, userID, []int64{gNodeS1, gCustom}); err != nil {
-		t.Fatalf("join groups: %v", err)
+	if _, err := r.SetUserGroupsAndBump(ctx, userID, []int64{gCustom}); err != nil {
+		t.Fatalf("join custom group: %v", err)
 	}
-	if got := revisionOrZero(t, r, s1); got != rev1+1 {
-		t.Fatalf("joining a node group must bump its server once: %d -> %d", rev1, got)
+	if got := revisionOrZero(t, r, s1); got != rev1 {
+		t.Fatalf("custom-node-only group must not bump any server: %d -> %d", rev1, got)
 	}
 	if got := revisionOrZero(t, r, s2); got != rev2 {
 		t.Fatalf("custom-node-only group must not bump any server: %d -> %d", rev2, got)
 	}
 
-	// Preserve created_at of the unchanged member across a later diff write.
+	// Switching to the s1 node group bumps only s1.
+	if _, err := r.SetUserGroupsAndBump(ctx, userID, []int64{gNodeS1}); err != nil {
+		t.Fatalf("join node group: %v", err)
+	}
+	if got := revisionOrZero(t, r, s1); got != rev1+1 {
+		t.Fatalf("joining a node group must bump its server once: %d -> %d", rev1, got)
+	}
+	if got := revisionOrZero(t, r, s2); got != rev2 {
+		t.Fatalf("switching groups must not touch unrelated servers: %d -> %d", rev2, got)
+	}
+
+	// Preserve created_at of the unchanged member across a later no-op write.
 	if _, err := r.DB.ExecContext(ctx,
 		`UPDATE user_groups SET created_at = 12345 WHERE user_id = ? AND group_id = ?`, userID, gNodeS1); err != nil {
 		t.Fatalf("backdate membership: %v", err)
 	}
-	if _, err := r.SetUserGroupsAndBump(ctx, userID, []int64{gNodeS1, gCustom, gNodeS2}); err != nil {
-		t.Fatalf("join another group: %v", err)
+	if _, err := r.SetUserGroupsAndBump(ctx, userID, []int64{gNodeS1}); err != nil {
+		t.Fatalf("no-op save: %v", err)
 	}
 	var createdAt int64
 	if err := r.DB.QueryRowContext(ctx,
@@ -93,7 +105,7 @@ func TestSetUserGroupsAndBumpDiffAndTargetedBumps(t *testing.T) {
 
 	// No-op save must not write or bump.
 	rev1, rev2 = revisionOrZero(t, r, s1), revisionOrZero(t, r, s2)
-	if _, err := r.SetUserGroupsAndBump(ctx, userID, []int64{gCustom, gNodeS1, gNodeS2}); err != nil {
+	if _, err := r.SetUserGroupsAndBump(ctx, userID, []int64{gNodeS1}); err != nil {
 		t.Fatalf("no-op save: %v", err)
 	}
 	if got := revisionOrZero(t, r, s1); got != rev1 {
@@ -103,15 +115,24 @@ func TestSetUserGroupsAndBumpDiffAndTargetedBumps(t *testing.T) {
 		t.Fatalf("no-op save must not bump s2: %d -> %d", rev2, got)
 	}
 
-	// Leaving every group bumps only the servers of the abandoned node groups.
-	if _, err := r.SetUserGroupsAndBump(ctx, userID, nil); err != nil {
-		t.Fatalf("leave groups: %v", err)
+	// Switching to the s2 node group bumps both the abandoned and the new
+	// group's servers.
+	if _, err := r.SetUserGroupsAndBump(ctx, userID, []int64{gNodeS2}); err != nil {
+		t.Fatalf("switch group: %v", err)
 	}
 	if got := revisionOrZero(t, r, s1); got != rev1+1 {
 		t.Fatalf("leaving a node group must bump its server: %d -> %d", rev1, got)
 	}
 	if got := revisionOrZero(t, r, s2); got != rev2+1 {
-		t.Fatalf("leaving a node group must bump its server: %d -> %d", rev2, got)
+		t.Fatalf("joining a node group must bump its server: %d -> %d", rev2, got)
+	}
+
+	// Leaving every group bumps the abandoned group's servers.
+	if _, err := r.SetUserGroupsAndBump(ctx, userID, nil); err != nil {
+		t.Fatalf("leave groups: %v", err)
+	}
+	if got := revisionOrZero(t, r, s2); got != rev2+2 {
+		t.Fatalf("leaving a node group must bump its server: %d -> %d", rev2+1, got)
 	}
 	ids, err := r.ListGroupIDsByUser(ctx, userID)
 	if err != nil || len(ids) != 0 {

@@ -49,6 +49,7 @@ type userDTO struct {
 	ResetCount       int64   `json:"reset_count"`
 	NodeCount        int64   `json:"node_count"`
 	GroupIDs         []int64 `json:"group_ids"`
+	TrafficSource    string  `json:"traffic_source"`
 	CreatedAt        string  `json:"created_at"`
 }
 
@@ -80,6 +81,7 @@ func toUserDTO(u repo.User, nodeCount int64) userDTO {
 		ResetCount:       u.ResetCount,
 		NodeCount:        nodeCount,
 		GroupIDs:         []int64{},
+		TrafficSource:    u.TrafficSource,
 		CreatedAt:        rfc3339(u.CreatedAt),
 	}
 }

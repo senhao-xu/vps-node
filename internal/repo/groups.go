@@ -38,6 +38,10 @@ type Group struct {
 	NodeIDs           []int64
 	CustomNodeIDs     []int64
 	CustomNodeEntries map[int64][]string
+	TransferEnable    int64
+	TrafficResetMode  string
+	SpeedLimit        int64
+	DeviceLimit       int64
 	UserCount         int64
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
@@ -49,6 +53,10 @@ type GroupParams struct {
 	NodeIDs           []int64
 	CustomNodeIDs     []int64
 	CustomNodeEntries map[int64][]string
+	TransferEnable    int64
+	TrafficResetMode  string
+	SpeedLimit        int64
+	DeviceLimit       int64
 }
 
 func queryInt64s(ctx context.Context, q execer, query string, args ...any) ([]int64, error) {
@@ -112,7 +120,7 @@ func queryGroupEntrySelections(ctx context.Context, q execer, query string, args
 
 func (r *Repo) ListGroups(ctx context.Context) ([]Group, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT g.id, g.name, g.description, g.created_at, g.updated_at,
+		`SELECT g.id, g.name, g.description, g.transfer_enable, g.traffic_reset_mode, g.speed_limit, g.device_limit, g.created_at, g.updated_at,
 		        (SELECT COUNT(*) FROM user_groups ug WHERE ug.group_id = g.id)
 		 FROM permission_groups g ORDER BY g.id`)
 	if err != nil {
@@ -160,7 +168,7 @@ func (r *Repo) GetGroup(ctx context.Context, id int64) (Group, error) {
 
 func getGroupExec(ctx context.Context, q execer, id int64) (Group, error) {
 	row := q.QueryRowContext(ctx,
-		`SELECT g.id, g.name, g.description, g.created_at, g.updated_at,
+		`SELECT g.id, g.name, g.description, g.transfer_enable, g.traffic_reset_mode, g.speed_limit, g.device_limit, g.created_at, g.updated_at,
 		        (SELECT COUNT(*) FROM user_groups ug WHERE ug.group_id = g.id)
 		 FROM permission_groups g WHERE g.id = ?`, id)
 	g, err := scanGroup(row.Scan)
@@ -185,7 +193,7 @@ func getGroupExec(ctx context.Context, q execer, id int64) (Group, error) {
 func scanGroup(scan func(...any) error) (Group, error) {
 	var g Group
 	var created, updated int64
-	if err := scan(&g.ID, &g.Name, &g.Description, &created, &updated, &g.UserCount); err != nil {
+	if err := scan(&g.ID, &g.Name, &g.Description, &g.TransferEnable, &g.TrafficResetMode, &g.SpeedLimit, &g.DeviceLimit, &created, &updated, &g.UserCount); err != nil {
 		return Group{}, mapErr(err)
 	}
 	g.CreatedAt, g.UpdatedAt = toTime(created), toTime(updated)
@@ -198,9 +206,14 @@ func (r *Repo) CreateGroup(ctx context.Context, p GroupParams) (int64, error) {
 	var id int64
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		now := nowUnix()
+		mode := p.TrafficResetMode
+		if mode == "" {
+			mode = TrafficResetNone
+		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO permission_groups (name, description, created_at, updated_at) VALUES (?, ?, ?, ?)`,
-			p.Name, p.Description, now, now)
+			`INSERT INTO permission_groups (name, description, transfer_enable, traffic_reset_mode, speed_limit, device_limit, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			p.Name, p.Description, p.TransferEnable, mode, p.SpeedLimit, p.DeviceLimit, now, now)
 		if err != nil {
 			return mapErr(err)
 		}
@@ -245,11 +258,13 @@ func insertGroupGrantsExec(ctx context.Context, q execer, groupID int64, nodeIDs
 	return nil
 }
 
-// UpdateGroupAndBump replaces a group's name/description and full grant sets.
-// When the group has members, every server owning an added or removed node
-// gets its revision bumped in the same tx (revocation must be atomic) and the
-// subscription content epoch is bumped (grant and whitelist changes are
-// subscription-visible even when no managed node is involved).
+// UpdateGroupAndBump replaces a group's name/description, traffic template
+// and full grant sets. When the group has members, every server owning an
+// added or removed node gets its revision bumped in the same tx (revocation
+// must be atomic) and the subscription content epoch is bumped (grant,
+// whitelist and template changes are subscription-visible even when no
+// managed node is involved). Template-following members re-materialize the
+// template in the same tx.
 func (r *Repo) UpdateGroupAndBump(ctx context.Context, id int64, p GroupParams) error {
 	nodeIDs := dedupeInt64(p.NodeIDs)
 	customNodeIDs := dedupeInt64(p.CustomNodeIDs)
@@ -261,9 +276,13 @@ func (r *Repo) UpdateGroupAndBump(ctx context.Context, id int64, p GroupParams) 
 		}
 		hasMembers = current.UserCount > 0
 		now := nowUnix()
+		mode := p.TrafficResetMode
+		if mode == "" {
+			mode = TrafficResetNone
+		}
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE permission_groups SET name = ?, description = ?, updated_at = ? WHERE id = ?`,
-			p.Name, p.Description, now, id); err != nil {
+			`UPDATE permission_groups SET name = ?, description = ?, transfer_enable = ?, traffic_reset_mode = ?, speed_limit = ?, device_limit = ?, updated_at = ? WHERE id = ?`,
+			p.Name, p.Description, p.TransferEnable, mode, p.SpeedLimit, p.DeviceLimit, now, id); err != nil {
 			return mapErr(err)
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM group_nodes WHERE group_id = ?`, id); err != nil {
@@ -281,6 +300,12 @@ func (r *Repo) UpdateGroupAndBump(ctx context.Context, id int64, p GroupParams) 
 		if current.UserCount == 0 {
 			return nil
 		}
+		if current.TransferEnable != p.TransferEnable || current.TrafficResetMode != mode ||
+			current.SpeedLimit != p.SpeedLimit || current.DeviceLimit != p.DeviceLimit {
+			if err := syncGroupTemplateToMembersExec(ctx, tx, id, time.Unix(now, 0)); err != nil {
+				return err
+			}
+		}
 		changed := symmetricDiff(current.NodeIDs, nodeIDs)
 		return bumpServersOfNodesExec(ctx, tx, changed)
 	})
@@ -295,7 +320,9 @@ func (r *Repo) UpdateGroupAndBump(ctx context.Context, id int64, p GroupParams) 
 
 // DeleteGroupAndBump removes a group; members lose its grants, so servers of
 // its nodes are bumped and the subscription content epoch advances when it
-// had members.
+// had members. Template-following members are rolled back to the system
+// defaults before the delete (their user_groups rows are still needed to
+// find them; CASCADE removes the membership afterwards).
 func (r *Repo) DeleteGroupAndBump(ctx context.Context, id int64) error {
 	hasMembers := false
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
@@ -304,6 +331,9 @@ func (r *Repo) DeleteGroupAndBump(ctx context.Context, id int64) error {
 			return err
 		}
 		hasMembers = current.UserCount > 0
+		if err := rollbackGroupMembersExec(ctx, tx, id, time.Now()); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM permission_groups WHERE id = ?`, id); err != nil {
 			return mapErr(err)
 		}
@@ -389,7 +419,7 @@ func (r *Repo) ListGroupsByIDs(ctx context.Context, ids []int64) ([]Group, error
 		return []Group{}, nil
 	}
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT g.id, g.name, g.description, g.created_at, g.updated_at,
+		`SELECT g.id, g.name, g.description, g.transfer_enable, g.traffic_reset_mode, g.speed_limit, g.device_limit, g.created_at, g.updated_at,
 		        (SELECT COUNT(*) FROM user_groups ug WHERE ug.group_id = g.id)
 		 FROM permission_groups g WHERE g.id IN (`+inPlaceholders(len(unique))+`) ORDER BY g.id`,
 		int64Args(unique)...)
@@ -439,6 +469,9 @@ func (r *Repo) ListGroupsByIDs(ctx context.Context, ids []int64) ([]Group, error
 
 // SetGroupUsersAndBump is the group-dimension diff update of user_groups.
 // Servers of the group's nodes are bumped only when membership changed.
+// Removed members that followed the group template are rolled back to the
+// system defaults in the same tx (added members keep their own params; the
+// template follows the user's traffic_source, not the membership).
 func (r *Repo) SetGroupUsersAndBump(ctx context.Context, groupID int64, userIDs []int64) ([]int64, error) {
 	unique := dedupeInt64(userIDs)
 	mutated := false
@@ -461,6 +494,7 @@ func (r *Repo) SetGroupUsersAndBump(ctx context.Context, groupID int64, userIDs 
 			next[id] = true
 		}
 		now := nowUnix()
+		removed := []int64{}
 		for _, id := range changed {
 			if next[id] {
 				if _, err := tx.ExecContext(ctx,
@@ -472,6 +506,12 @@ func (r *Repo) SetGroupUsersAndBump(ctx context.Context, groupID int64, userIDs 
 			if _, err := tx.ExecContext(ctx,
 				`DELETE FROM user_groups WHERE user_id = ? AND group_id = ?`, id, groupID); err != nil {
 				return mapErr(err)
+			}
+			removed = append(removed, id)
+		}
+		if len(removed) > 0 {
+			if err := applyTemplateToUsersExec(ctx, tx, removed, groupTemplate{}, time.Unix(now, 0), true); err != nil {
+				return err
 			}
 		}
 		return bumpServersOfNodesExec(ctx, tx, group.NodeIDs)
@@ -490,11 +530,14 @@ func (r *Repo) SetGroupUsersAndBump(ctx context.Context, groupID int64, userIDs 
 // their created_at) and bumps only the servers owning nodes of groups whose
 // membership actually changed — a group carrying only custom-node grants
 // never touches an agent, but any membership change refreshes subscriptions.
+// A template-following user re-materializes the new group's template on
+// switch, or rolls back to the defaults when it leaves without a replacement.
 func (r *Repo) SetUserGroupsAndBump(ctx context.Context, userID int64, groupIDs []int64) ([]int64, error) {
 	unique := dedupeInt64(groupIDs)
 	mutated := false
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		if _, err := getUserExec(ctx, tx, userID); err != nil {
+		user, err := getUserExec(ctx, tx, userID)
+		if err != nil {
 			return err
 		}
 		current, err := queryInt64s(ctx, tx, `SELECT group_id FROM user_groups WHERE user_id = ?`, userID)
@@ -522,6 +565,22 @@ func (r *Repo) SetUserGroupsAndBump(ctx context.Context, userID int64, groupIDs 
 			if _, err := tx.ExecContext(ctx,
 				`DELETE FROM user_groups WHERE user_id = ? AND group_id = ?`, userID, groupID); err != nil {
 				return mapErr(err)
+			}
+		}
+		if user.TrafficSource == TrafficSourceGroup {
+			nowTime := time.Unix(now, 0)
+			if len(unique) == 1 {
+				t, err := groupTemplateExec(ctx, tx, unique[0])
+				if err != nil {
+					return err
+				}
+				if _, err := applyGroupTemplateToUserExec(ctx, tx, userID, t, user, nowTime); err != nil {
+					return err
+				}
+			} else {
+				if _, err := rollbackUserTemplateExec(ctx, tx, userID, user, nowTime); err != nil {
+					return err
+				}
 			}
 		}
 		return bumpServersOfGroupsExec(ctx, tx, changed)

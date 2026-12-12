@@ -120,11 +120,14 @@ Response `200`: paginated list of:
   "reset_count": 5,
   "node_count": 3,
   "group_ids": [1],
+  "traffic_source": "custom",
   "created_at": "2026-01-01T00:00:00Z"
 }
 ```
 
-`username` is required, globally unique, 1–64 chars from `[A-Za-z0-9_.-]`. `token` is never listed. `transfer_enable = 0` means unlimited. `used_bytes` is a derived convenience equal to `u + d`. `speed_limit` is in Mbps (`0` = unlimited). `device_limit` bounds distinct concurrent source IPs per user (`0` = unlimited). `online_count` reflects the current distinct source IPs reported by agents; `last_online_at` is the most recent report time. `node_count` is the count of effective authorized nodes (`direct ∪ group`). `group_ids` lists the permission group IDs the user belongs to.
+`username` is required, globally unique, 1–64 chars from `[A-Za-z0-9_.-]`. `token` is never listed. `transfer_enable = 0` means unlimited. `used_bytes` is a derived convenience equal to `u + d`. `speed_limit` is in Mbps (`0` = unlimited). `device_limit` bounds distinct concurrent source IPs per user (`0` = unlimited). `online_count` reflects the current distinct source IPs reported by agents; `last_online_at` is the most recent report time. `node_count` is the count of effective authorized nodes (`direct ∪ group`). `group_ids` lists the permission group IDs the user belongs to (at most one).
+
+`traffic_source` is `custom` (default; the four traffic fields are the user's own values) or `group` (the four traffic fields are a materialized copy of the owning permission group's template and are refreshed whenever that template changes or the membership moves). Editing any of `transfer_enable`, `speed_limit`, `device_limit` or `traffic_reset_mode` on the user switches the source back to `custom`.
 
 `traffic_reset_mode` schedules automatic traffic resets: `none` (default), `monthly_calendar` (1st of the month 00:00 UTC), `monthly_anniversary` (the `started_at` day-of-month, clamped to shorter months; falls back to the creation day when `started_at` is empty), or `yearly` (January 1st 00:00 UTC). When `next_reset_at` falls due, the panel clears `u`/`d` within about a minute and pushes `next_reset_at` forward (from the sweep instant, so missed periods are not replayed), and increments `reset_count`/`last_reset_at`. The reset bumps the revisions of the user's servers only when it brings a quota-exhausted user back (`transfer_enable > 0` and `u + d >= transfer_enable` before the reset), because that is the only case where the agent user list changes. `reset_count` and `last_reset_at` cover automatic and manual resets alike. Only `active` users are reset automatically; a user reactivated with an overdue schedule is reset on the next sweep. Traffic history (`traffic_records`) is never touched. Agents report traffic in batches, so traffic generated just before a boundary but applied after the reset is counted against the new window (about a minute at most).
 
@@ -144,7 +147,7 @@ Response `200`: paginated list of:
 }
 ```
 
-`username` is required: missing/empty or invalid format → `422 validation`; already taken → `409 conflict`. `transfer_enable`, `speed_limit` and `device_limit` default to `0` and must be `>= 0`. `traffic_reset_mode` defaults to `none` (`null` or empty also means `none`); unknown values → `422 validation`. Panel generates `uuid` and `token`. Response `201`: full user DTO plus `token` (the only time the plaintext token is returned).
+`username` is required: missing/empty or invalid format → `422 validation`; already taken → `409 conflict`. `transfer_enable`, `speed_limit` and `device_limit` default to `0` and must be `>= 0`. `traffic_reset_mode` defaults to `none` (`null` or empty also means `none`); unknown values → `422 validation`. `traffic_source` defaults to `group` when `group_ids` is non-empty and `custom` otherwise; `group` requires exactly one group and cannot be combined with explicit `transfer_enable`/`speed_limit`/`device_limit`/`traffic_reset_mode` (`422 validation`) — a `group`-source user is materialized from the group template in the same transaction. Panel generates `uuid` and `token`. Response `201`: full user DTO plus `token` (the only time the plaintext token is returned).
 
 ### GET /api/users/:id
 
@@ -158,7 +161,7 @@ Partial update; included fields are applied:
 { "username": "alice2", "status": "active", "transfer_enable": 214748364800, "speed_limit": 100, "device_limit": 5, "traffic_reset_mode": "none", "started_at": "...", "expires_at": "..." }
 ```
 
-Optional `username` change follows the same validation as create (format → `422 validation`, taken by another user → `409 conflict`; keeping the user's own value is allowed). Changing `username` does not bump server revisions. `expires_at: null` clears expiry. Setting `expires_at` in the past or `status: "expired"` marks the user expired. Setting `traffic_reset_mode` (same enum as create; `null` resets it to `none`; unknown values → `422 validation`) or changing `started_at` recomputes `next_reset_at` from now — `none` clears it. Re-sending an unchanged mode or `started_at` leaves the schedule untouched, so a due-but-unswept reset is never skipped. Response `200`: updated DTO.
+Optional `username` change follows the same validation as create (format → `422 validation`, taken by another user → `409 conflict`; keeping the user's own value is allowed). Changing `username` does not bump server revisions. `expires_at: null` clears expiry. Setting `expires_at` in the past or `status: "expired"` marks the user expired. Setting `traffic_reset_mode` (same enum as create; `null` resets it to `none`; unknown values → `422 validation`) or changing `started_at` recomputes `next_reset_at` from now — `none` clears it. Re-sending an unchanged mode or `started_at` leaves the schedule untouched, so a due-but-unswept reset is never skipped. Setting `traffic_source` to `"group"` re-materializes the owning group's template immediately (requires exactly one group; combining it with explicit quota/speed/device/reset fields → `422 validation`, switching to it bumps the user's server revisions); setting `"custom"` detaches the user from the template, and so does editing any template-covered field. Response `200`: updated DTO.
 
 ### DELETE /api/users/:id
 
@@ -254,6 +257,10 @@ Response `200`: `{ "items": [ GroupDTO, ... ] }`, where `GroupDTO` is:
   "node_ids": [1, 2],
   "custom_node_ids": [3],
   "custom_node_entries": [ { "custom_node_id": 3, "entry_keys": ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] } ],
+  "transfer_enable": 1099511627776,
+  "traffic_reset_mode": "monthly_calendar",
+  "speed_limit": 100,
+  "device_limit": 3,
   "user_count": 5,
   "created_at": "2026-01-01T00:00:00Z",
   "updated_at": "2026-01-01T00:00:00Z"
@@ -262,13 +269,15 @@ Response `200`: `{ "items": [ GroupDTO, ... ] }`, where `GroupDTO` is:
 
 `custom_node_entries` echoes the per-source entry whitelist; only sources with a **non-empty** whitelist are listed (`entry_keys` sorted), so an absent source means "all entries".
 
+`transfer_enable` / `traffic_reset_mode` / `speed_limit` / `device_limit` are the group's **traffic template** (`0` = unlimited, `none` = no reset). Members whose user `traffic_source` is `group` follow this template: changing any of the four fields re-materializes them in the same transaction (members whose quota-depletion state flipped get their server revisions bumped), and joining/leaving/deleting materializes or rolls them back to the defaults. Members with `traffic_source=custom` are never touched.
+
 ### POST /api/groups
 
 ```json
-{ "name": "VIP", "description": "...", "node_ids": [1, 2], "custom_node_ids": [3], "custom_node_entries": [ { "custom_node_id": 3, "entry_keys": ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] } ] }
+{ "name": "VIP", "description": "...", "node_ids": [1, 2], "custom_node_ids": [3], "custom_node_entries": [ { "custom_node_id": 3, "entry_keys": ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] } ], "transfer_enable": 1099511627776, "traffic_reset_mode": "monthly_calendar", "speed_limit": 100, "device_limit": 3 }
 ```
 
-`name` is required (1–64 chars, unique → `409 conflict`); `description` optional (max 256 chars). Unknown `node_id` or `custom_node_id` → `422 validation`; disabled nodes/sources are allowed for pre-provisioning (runtime read paths filter them). `custom_node_entries` is optional and mirrors the user-side validation: every `custom_node_id` it references must also appear in `custom_node_ids` and every `entry_key` must be a 64-char lowercase hex digest, otherwise `422 validation`; duplicates and blank keys are dropped, and an empty `entry_keys` array means "all entries". Response `201`: `GroupDTO`.
+`name` is required (1–64 chars, unique → `409 conflict`); `description` optional (max 256 chars). Unknown `node_id` or `custom_node_id` → `422 validation`; disabled nodes/sources are allowed for pre-provisioning (runtime read paths filter them). `custom_node_entries` is optional and mirrors the user-side validation: every `custom_node_id` it references must also appear in `custom_node_ids` and every `entry_key` must be a 64-char lowercase hex digest, otherwise `422 validation`; duplicates and blank keys are dropped, and an empty `entry_keys` array means "all entries". The four traffic-template fields default to `0`/`none` and must be `>= 0` with the same reset-mode enum as users; unknown reset modes → `422 validation`. Response `201`: `GroupDTO`.
 
 ### GET /api/groups/:id
 
@@ -276,7 +285,7 @@ Response `200`: `GroupDTO`.
 
 ### PUT /api/groups/:id
 
-Full update with the same body as create. `node_ids` and `custom_node_ids` must be present in the body (pass `[]` to clear); an omitted field is `400 invalid_request`, matching the other full-set authorization PUTs. `custom_node_entries` stays optional: omitting it clears every entry whitelist (each granted source then means "all entries"), while the grant sets themselves are replaced as usual. If the group has members, every server owning an added or removed **node** gets its revision bumped atomically — entry whitelist changes never bump. Response `200`: `GroupDTO`.
+Full update with the same body as create. `node_ids` and `custom_node_ids` must be present in the body (pass `[]` to clear); an omitted field is `400 invalid_request`, matching the other full-set authorization PUTs. `custom_node_entries` stays optional: omitting it clears every entry whitelist (each granted source then means "all entries"), while the grant sets themselves are replaced as usual. The traffic-template fields are part of the full body (`0`/`none` when omitted). If the group has members, every server owning an added or removed **node** gets its revision bumped atomically — entry whitelist changes never bump, while a **traffic-template change** re-materializes every `traffic_source=group` member in the same transaction and bumps the servers of members whose quota-depletion state flipped. Response `200`: `GroupDTO`.
 
 ### DELETE /api/groups/:id
 
@@ -288,15 +297,15 @@ Response `200`: `{ "user_ids": [1, 2], "users": [ UserDTO, ... ] }`.
 
 ### PUT /api/groups/:id/users
 
-Group-dimension diff update: `{ "user_ids": [1, 2] }`. Unknown `user_id` → `422 validation`. If membership changed, bumps revisions of servers owning the group's nodes. Response `200`: same shape as GET.
+Group-dimension diff update: `{ "user_ids": [1, 2] }`. Unknown `user_id` → `422 validation`. A user that still belongs to another group cannot be added here (one group per user) → `409 conflict`. Removed members following the group template (`traffic_source=group`) roll back to the defaults in the same transaction. If membership changed, bumps revisions of servers owning the group's nodes. Response `200`: same shape as GET.
 
 ### GET /api/users/:id/groups
 
-Response `200`: `{ "group_ids": [1], "groups": [ GroupDTO, ... ] }`.
+Response `200`: `{ "group_ids": [1], "groups": [ GroupDTO, ... ] }` (at most one entry since a user belongs to at most one group).
 
 ### PUT /api/users/:id/groups
 
-User-dimension full replacement: `{ "group_ids": [1, 2] }`. Unknown `group_id` → `422 validation`; unknown user → `404 not_found` (checked first). Bumps revisions of the servers owning nodes granted by the groups whose membership actually changed (custom-node-only groups never bump). No-op saves write nothing. Response `200`: same shape as GET.
+User-dimension full replacement: `{ "group_ids": [1] }` — a user belongs to **at most one** permission group; more than one entry → `422 validation`. Unknown `group_id` → `422 validation`; unknown user → `404 not_found` (checked first). Bumps revisions of the servers owning nodes granted by the groups whose membership actually changed (custom-node-only groups never bump). No-op saves write nothing. A `traffic_source=group` user re-materializes the new group's template on switch, or rolls back to the defaults (`0`/`none`/`custom`) when leaving without a replacement. Response `200`: same shape as GET.
 
 ## User Devices / Traffic / Visits
 

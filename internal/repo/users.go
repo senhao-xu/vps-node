@@ -28,6 +28,7 @@ type User struct {
 	ResetCount       int64
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	TrafficSource    string
 }
 
 func (u User) UsedBytes() int64 {
@@ -45,6 +46,7 @@ type NewUser struct {
 	TrafficResetMode string
 	StartedAt        *time.Time
 	ExpiresAt        *time.Time
+	TrafficSource    string
 }
 
 type UserFilter struct {
@@ -77,7 +79,20 @@ func ValidTrafficResetMode(mode string) bool {
 	return false
 }
 
-const userSelect = `SELECT id, uuid, username, token_hash, status, transfer_enable, u, d, speed_limit, device_limit, online_count, last_online_at, started_at, expires_at, traffic_reset_mode, next_reset_at, last_reset_at, reset_count, created_at, updated_at FROM users`
+const (
+	TrafficSourceCustom = "custom"
+	TrafficSourceGroup  = "group"
+)
+
+func ValidTrafficSource(source string) bool {
+	switch source {
+	case TrafficSourceCustom, TrafficSourceGroup:
+		return true
+	}
+	return false
+}
+
+const userSelect = `SELECT id, uuid, username, token_hash, status, transfer_enable, u, d, speed_limit, device_limit, online_count, last_online_at, started_at, expires_at, traffic_reset_mode, next_reset_at, last_reset_at, reset_count, created_at, updated_at, traffic_source FROM users`
 
 type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
@@ -93,13 +108,17 @@ func insertUserExec(ctx context.Context, q execer, n NewUser) (int64, error) {
 	if mode == "" {
 		mode = TrafficResetNone
 	}
+	source := n.TrafficSource
+	if source == "" {
+		source = TrafficSourceCustom
+	}
 	now := nowUnix()
 	nextReset := ComputeNextTrafficReset(mode, n.StartedAt, time.Unix(now, 0))
 	res, err := q.ExecContext(ctx,
-		`INSERT INTO users (uuid, username, token_hash, status, transfer_enable, u, d, speed_limit, device_limit, traffic_reset_mode, next_reset_at, started_at, expires_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO users (uuid, username, token_hash, status, transfer_enable, u, d, speed_limit, device_limit, traffic_reset_mode, next_reset_at, started_at, expires_at, created_at, updated_at, traffic_source)
+		 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		n.UUID, n.Username, n.TokenHash, n.Status, n.TransferEnable, n.SpeedLimit, n.DeviceLimit,
-		mode, timeArg(nextReset), timeArg(n.StartedAt), timeArg(n.ExpiresAt), now, now)
+		mode, timeArg(nextReset), timeArg(n.StartedAt), timeArg(n.ExpiresAt), now, now, source)
 	if err != nil {
 		return 0, mapErr(err)
 	}
@@ -205,7 +224,7 @@ func (r *Repo) CountUsers(ctx context.Context) (int64, error) {
 
 func (r *Repo) ListEligibleUsersByServer(ctx context.Context, serverID int64, now time.Time) ([]User, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT u.id, u.uuid, u.username, u.token_hash, u.status, u.transfer_enable, u.u, u.d, u.speed_limit, u.device_limit, u.online_count, u.last_online_at, u.started_at, u.expires_at, u.traffic_reset_mode, u.next_reset_at, u.last_reset_at, u.reset_count, u.created_at, u.updated_at
+		`SELECT u.id, u.uuid, u.username, u.token_hash, u.status, u.transfer_enable, u.u, u.d, u.speed_limit, u.device_limit, u.online_count, u.last_online_at, u.started_at, u.expires_at, u.traffic_reset_mode, u.next_reset_at, u.last_reset_at, u.reset_count, u.created_at, u.updated_at, u.traffic_source
 		 FROM users u
 		 JOIN `+effectiveUserNodesByServerSQL()+` un ON un.user_id = u.id
 		 WHERE u.status = 'active'
@@ -275,7 +294,7 @@ func scanUser(scan func(dest ...any) error) (User, error) {
 	err := scan(&u.ID, &u.UUID, &u.Username, &u.TokenHash, &u.Status, &u.TransferEnable, &u.U, &u.D,
 		&u.SpeedLimit, &u.DeviceLimit, &u.OnlineCount, &lastOnlineAt,
 		&startedAt, &expiresAt, &u.TrafficResetMode, &nextResetAt, &lastResetAt, &u.ResetCount,
-		&createdAt, &updatedAt)
+		&createdAt, &updatedAt, &u.TrafficSource)
 	if err != nil {
 		return User{}, mapErr(err)
 	}

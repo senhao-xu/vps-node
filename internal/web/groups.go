@@ -23,6 +23,10 @@ type groupDTO struct {
 	NodeIDs           []int64                       `json:"node_ids"`
 	CustomNodeIDs     []int64                       `json:"custom_node_ids"`
 	CustomNodeEntries []customNodeEntrySelectionDTO `json:"custom_node_entries"`
+	TransferEnable    int64                         `json:"transfer_enable"`
+	TrafficResetMode  string                        `json:"traffic_reset_mode"`
+	SpeedLimit        int64                         `json:"speed_limit"`
+	DeviceLimit       int64                         `json:"device_limit"`
 	UserCount         int64                         `json:"user_count"`
 	CreatedAt         string                        `json:"created_at"`
 	UpdatedAt         string                        `json:"updated_at"`
@@ -58,6 +62,10 @@ func toGroupDTO(g repo.Group) groupDTO {
 		NodeIDs:           nodeIDs,
 		CustomNodeIDs:     customNodeIDs,
 		CustomNodeEntries: toEntrySelectionDTOs(g.CustomNodeEntries),
+		TransferEnable:    g.TransferEnable,
+		TrafficResetMode:  g.TrafficResetMode,
+		SpeedLimit:        g.SpeedLimit,
+		DeviceLimit:       g.DeviceLimit,
 		UserCount:         g.UserCount,
 		CreatedAt:         rfc3339(g.CreatedAt),
 		UpdatedAt:         rfc3339(g.UpdatedAt),
@@ -78,6 +86,10 @@ type groupRequest struct {
 	NodeIDs           []int64                       `json:"node_ids"`
 	CustomNodeIDs     []int64                       `json:"custom_node_ids"`
 	CustomNodeEntries []customNodeEntrySelectionDTO `json:"custom_node_entries"`
+	TransferEnable    int64                         `json:"transfer_enable"`
+	TrafficResetMode  string                        `json:"traffic_reset_mode"`
+	SpeedLimit        int64                         `json:"speed_limit"`
+	DeviceLimit       int64                         `json:"device_limit"`
 }
 
 func (h *Handler) parseGroupRequest(ctx context.Context, req groupRequest) (repo.GroupParams, error) {
@@ -106,7 +118,33 @@ func (h *Handler) parseGroupRequest(ctx context.Context, req groupRequest) (repo
 	if err != nil {
 		return repo.GroupParams{}, err
 	}
-	return repo.GroupParams{Name: name, Description: description, NodeIDs: nodeIDs, CustomNodeIDs: customNodeIDs, CustomNodeEntries: customNodeEntries}, nil
+	if req.TransferEnable < 0 {
+		return repo.GroupParams{}, errValidation("transfer_enable must be >= 0")
+	}
+	if req.SpeedLimit < 0 {
+		return repo.GroupParams{}, errValidation("speed_limit must be >= 0")
+	}
+	if req.DeviceLimit < 0 {
+		return repo.GroupParams{}, errValidation("device_limit must be >= 0")
+	}
+	resetMode := req.TrafficResetMode
+	if resetMode == "" {
+		resetMode = repo.TrafficResetNone
+	}
+	if !repo.ValidTrafficResetMode(resetMode) {
+		return repo.GroupParams{}, errValidation("traffic_reset_mode must be one of none, monthly_calendar, monthly_anniversary, yearly")
+	}
+	return repo.GroupParams{
+		Name:              name,
+		Description:       description,
+		NodeIDs:           nodeIDs,
+		CustomNodeIDs:     customNodeIDs,
+		CustomNodeEntries: customNodeEntries,
+		TransferEnable:    req.TransferEnable,
+		TrafficResetMode:  resetMode,
+		SpeedLimit:        req.SpeedLimit,
+		DeviceLimit:       req.DeviceLimit,
+	}, nil
 }
 
 // validateGroupNodeIDs only requires existence: disabled nodes may be
@@ -392,6 +430,10 @@ func (h *Handler) handleUserGroupsPut(w http.ResponseWriter, r *http.Request) {
 	groupIDs, err := h.validateGroupIDs(r.Context(), req.GroupIDs)
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if len(groupIDs) > 1 {
+		writeErr(w, errValidation("a user may belong to at most one permission group"))
 		return
 	}
 	if _, err := h.repo.SetUserGroupsAndBump(r.Context(), id, groupIDs); err != nil {

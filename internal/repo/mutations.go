@@ -24,6 +24,8 @@ type UserPatch struct {
 	ExpiresAt           *time.Time
 	SetTrafficResetMode bool
 	TrafficResetMode    string
+	SetTrafficSource    bool
+	TrafficSource       string
 }
 
 func bumpRevisionExec(ctx context.Context, q execer, serverID int64) error {
@@ -140,18 +142,6 @@ func (r *Repo) UpdateUserAndBump(ctx context.Context, userID int64, p UserPatch)
 				status = UserStatusActive
 			}
 		}
-		quota := existing.TransferEnable
-		if p.SetTransferEnable {
-			quota = p.TransferEnable
-		}
-		speedLimit := existing.SpeedLimit
-		if p.SetSpeedLimit {
-			speedLimit = p.SpeedLimit
-		}
-		deviceLimit := existing.DeviceLimit
-		if p.SetDeviceLimit {
-			deviceLimit = p.DeviceLimit
-		}
 		startedAt := existing.StartedAt
 		if p.SetStartedAt {
 			startedAt = p.StartedAt
@@ -170,14 +160,56 @@ func (r *Repo) UpdateUserAndBump(ctx context.Context, userID int64, p UserPatch)
 			resetMode = p.TrafficResetMode
 			recomputeReset = true
 		}
+		source := existing.TrafficSource
+		if p.SetTrafficSource {
+			source = p.TrafficSource
+		}
+		// Editing any template-covered field detaches the user from the
+		// group template; explicit per-field patches win over a source flip.
+		if p.SetTransferEnable || p.SetSpeedLimit || p.SetDeviceLimit || p.SetTrafficResetMode {
+			source = TrafficSourceCustom
+		}
+		quota := existing.TransferEnable
+		if p.SetTransferEnable {
+			quota = p.TransferEnable
+		}
+		speedLimit := existing.SpeedLimit
+		if p.SetSpeedLimit {
+			speedLimit = p.SpeedLimit
+		}
+		deviceLimit := existing.DeviceLimit
+		if p.SetDeviceLimit {
+			deviceLimit = p.DeviceLimit
+		}
 		nextReset := existing.NextResetAt
+		if source == TrafficSourceGroup {
+			// Materialize the owning group's template over the fields.
+			groupIDs, err := queryInt64s(ctx, tx, `SELECT group_id FROM user_groups WHERE user_id = ?`, userID)
+			if err != nil {
+				return err
+			}
+			if len(groupIDs) == 1 {
+				t, err := groupTemplateExec(ctx, tx, groupIDs[0])
+				if err != nil {
+					return err
+				}
+				quota = t.TransferEnable
+				speedLimit = t.SpeedLimit
+				deviceLimit = t.DeviceLimit
+				resetMode = t.TrafficResetMode
+				nextReset = ComputeNextTrafficReset(resetMode, resetAnchor(startedAt, existing.CreatedAt), now)
+				recomputeReset = false
+			} else {
+				source = TrafficSourceCustom
+			}
+		}
 		if recomputeReset {
 			nextReset = ComputeNextTrafficReset(resetMode, resetAnchor(startedAt, existing.CreatedAt), now)
 		}
 
 		res, err := tx.ExecContext(ctx,
-			`UPDATE users SET username = ?, status = ?, transfer_enable = ?, speed_limit = ?, device_limit = ?, traffic_reset_mode = ?, next_reset_at = ?, started_at = ?, expires_at = ?, updated_at = ? WHERE id = ?`,
-			username, status, quota, speedLimit, deviceLimit, resetMode, timeArg(nextReset), timeArg(startedAt), timeArg(expiresAt), nowUnix(), userID)
+			`UPDATE users SET username = ?, status = ?, transfer_enable = ?, speed_limit = ?, device_limit = ?, traffic_reset_mode = ?, next_reset_at = ?, started_at = ?, expires_at = ?, updated_at = ?, traffic_source = ? WHERE id = ?`,
+			username, status, quota, speedLimit, deviceLimit, resetMode, timeArg(nextReset), timeArg(startedAt), timeArg(expiresAt), nowUnix(), source, userID)
 		if err != nil {
 			return mapErr(err)
 		}
@@ -186,7 +218,7 @@ func (r *Repo) UpdateUserAndBump(ctx context.Context, userID int64, p UserPatch)
 		}
 
 		affectsAgentConfig := p.SetStatus || p.SetTransferEnable || p.SetStartedAt || p.SetExpiresAt ||
-			p.SetDeviceLimit || p.SetSpeedLimit
+			p.SetDeviceLimit || p.SetSpeedLimit || p.SetTrafficSource
 		if !affectsAgentConfig {
 			u, err = getUserExec(ctx, tx, userID)
 			return err

@@ -626,47 +626,52 @@ func TestGroupCustomNodeEntryScopeMatrix(t *testing.T) {
 	g3 := int64(jsonMap(t, body)["id"].(float64))
 
 	u3 := e.seedUser(t, "u-groups-only")
+	// A user may belong to at most one group: a multi-group save is 422.
 	resp, body = e.do(t, "PUT", "/api/users/"+formatID(u1)+"/groups", map[string]any{"group_ids": []int64{g1, g2, g3}}, cookie)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("join groups: %d %s", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("multi-group save must be 422: %d %s", resp.StatusCode, body)
 	}
-	resp, body = e.do(t, "PUT", "/api/users/"+formatID(u3)+"/groups", map[string]any{"group_ids": []int64{g1, g3}}, cookie)
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(u1)+"/groups", map[string]any{"group_ids": []int64{g1}}, cookie)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("join groups (u3): %d %s", resp.StatusCode, body)
+		t.Fatalf("join group: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(u3)+"/groups", map[string]any{"group_ids": []int64{g2}}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("join group (u3): %d %s", resp.StatusCode, body)
 	}
 
-	// Effective render scope: c1 = {A,B} (group union wins over direct {A,C}),
-	// c2 unrestricted (g2 wins over g1's restriction), c3 direct-only {A}.
+	// Effective render scope: c1 = {A} (the group scope wins over the direct
+	// {A,C}), c2 = {A,B} (restricting whitelist), c3 direct-only {A}.
 	wl, err := e.repo.ListEffectiveCustomNodeEntryKeysByUser(ctx, u1)
 	if err != nil {
 		t.Fatalf("effective: %v", err)
 	}
-	if len(wl[c1]) != 2 || wl[c1][keyA] != struct{}{} || wl[c1][keyB] != struct{}{} {
-		t.Fatalf("c1 must be the union of the restricting groups: %v", wl[c1])
+	if len(wl[c1]) != 1 || wl[c1][keyA] != struct{}{} {
+		t.Fatalf("c1 must follow the group whitelist: %v", wl[c1])
 	}
 	if _, ok := wl[c1][keyC]; ok {
 		t.Fatalf("group scope must win over the direct whitelist: %v", wl[c1])
 	}
-	if _, ok := wl[c2]; ok {
-		t.Fatalf("c2 must be fully allowed by the unrestricted group: %v", wl)
+	if len(wl[c2]) != 2 || wl[c2][keyA] != struct{}{} || wl[c2][keyB] != struct{}{} {
+		t.Fatalf("c2 must use the group restricting whitelist: %v", wl[c2])
 	}
 	if len(wl[c3]) != 1 || wl[c3][keyA] != struct{}{} {
 		t.Fatalf("direct-only c3 must keep its whitelist: %v", wl[c3])
 	}
-	if len(wl) != 2 {
+	if len(wl) != 3 {
 		t.Fatalf("unexpected effective entries: %v", wl)
 	}
 
-	// The group scope the user custom-nodes API exposes: c1 restricted, c2 absent.
+	// The group scope the user custom-nodes API exposes: c1 and c2 restricted.
 	scope, err := e.repo.ListGroupCustomNodeEntryScopeByUser(ctx, u1)
 	if err != nil {
 		t.Fatalf("scope: %v", err)
 	}
-	if len(scope[c1]) != 2 {
+	if len(scope[c1]) != 1 || scope[c1][keyA] != struct{}{} {
 		t.Fatalf("scope c1 = %v", scope[c1])
 	}
-	if _, ok := scope[c2]; ok {
-		t.Fatalf("unrestricted c2 must be absent from the scope: %v", scope)
+	if len(scope[c2]) != 2 {
+		t.Fatalf("scope c2 = %v", scope[c2])
 	}
 
 	resp, body = e.do(t, "GET", "/api/users/"+formatID(u1)+"/custom-nodes", nil, cookie)
@@ -675,7 +680,7 @@ func TestGroupCustomNodeEntryScopeMatrix(t *testing.T) {
 	}
 	m := jsonMap(t, body)
 	groupEntries := m["group_custom_node_entries"].([]any)
-	if len(groupEntries) != 1 {
+	if len(groupEntries) != 2 {
 		t.Fatalf("group_custom_node_entries echo: %s", body)
 	}
 	echo := groupEntries[0].(map[string]any)
@@ -683,7 +688,7 @@ func TestGroupCustomNodeEntryScopeMatrix(t *testing.T) {
 		t.Fatalf("group echo source: %s", body)
 	}
 	keys := asStrings(t, echo["entry_keys"])
-	if len(keys) != 2 || keys[0] != keyA || keys[1] != keyB {
+	if len(keys) != 1 || keys[0] != keyA {
 		t.Fatalf("group echo keys: %s", body)
 	}
 	directEntries := m["custom_node_entries"].([]any)
@@ -709,17 +714,14 @@ func TestGroupCustomNodeEntryScopeMatrix(t *testing.T) {
 		t.Fatalf("direct-only whitelist must be unchanged: %v %v", wl2, err)
 	}
 
-	// Groups-only user u3 (no direct grants): every granting group restricted →
-	// c1 is the union of g1+g3, c2 the single restricting g1 whitelist.
+	// Groups-only user u3 (no direct grants): g2 grants c2 without a
+	// whitelist, so c2 is fully allowed and absent from the effective map.
 	wl3, err := e.repo.ListEffectiveCustomNodeEntryKeysByUser(ctx, u3)
 	if err != nil {
 		t.Fatalf("effective (u3): %v", err)
 	}
-	if len(wl3) != 2 || len(wl3[c1]) != 2 || wl3[c1][keyA] != struct{}{} || wl3[c1][keyB] != struct{}{} {
-		t.Fatalf("groups-only union must apply to c1: %v %v", wl3, err)
-	}
-	if len(wl3[c2]) != 2 || wl3[c2][keyA] != struct{}{} || wl3[c2][keyB] != struct{}{} {
-		t.Fatalf("single restricting group must apply to c2: %v", wl3[c2])
+	if len(wl3) != 0 {
+		t.Fatalf("unrestricted group grant must leave no entry whitelist: %v %v", wl3, err)
 	}
 }
 

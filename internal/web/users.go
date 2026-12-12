@@ -146,6 +146,7 @@ type createUserRequest struct {
 	SpeedLimit       *int64  `json:"speed_limit"`
 	DeviceLimit      *int64  `json:"device_limit"`
 	TrafficResetMode string  `json:"traffic_reset_mode"`
+	TrafficSource    string  `json:"traffic_source"`
 	StartedAt        *string `json:"started_at"`
 	ExpiresAt        *string `json:"expires_at"`
 	NodeIDs          []int64 `json:"node_ids"`
@@ -212,6 +213,16 @@ func (h *Handler) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if len(groupIDs) > 1 {
+		writeErr(w, errValidation("a user may belong to at most one permission group"))
+		return
+	}
+	trafficSource, err := resolveTrafficSource(req.TrafficSource, len(groupIDs) > 0,
+		req.TransferEnable != nil, req.SpeedLimit != nil, req.DeviceLimit != nil, req.TrafficResetMode != "")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 
 	uuid, err := newUUIDv4()
 	if err != nil {
@@ -238,6 +249,7 @@ func (h *Handler) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		SpeedLimit:       speedLimit,
 		DeviceLimit:      deviceLimit,
 		TrafficResetMode: req.TrafficResetMode,
+		TrafficSource:    trafficSource,
 		StartedAt:        startedAt,
 		ExpiresAt:        expiresAt,
 	}, nodeIDs, groupIDs, subHash, subEnc)
@@ -267,6 +279,30 @@ func nonNegativeLimit(v *int64, field string) (int64, error) {
 		return 0, errValidation(field + " must be >= 0")
 	}
 	return *v, nil
+}
+
+// resolveTrafficSource validates an explicit traffic_source ("" = default:
+// group when the user has a group, custom otherwise) and rejects combining
+// the group source with explicit template-covered fields.
+func resolveTrafficSource(raw string, hasGroup, hasTransfer, hasSpeed, hasDevice, hasResetMode bool) (string, error) {
+	if raw == "" {
+		if hasGroup {
+			return repo.TrafficSourceGroup, nil
+		}
+		return repo.TrafficSourceCustom, nil
+	}
+	if !repo.ValidTrafficSource(raw) {
+		return "", errValidation("traffic_source must be one of custom, group")
+	}
+	if raw == repo.TrafficSourceGroup {
+		if !hasGroup {
+			return "", errValidation("traffic_source=group requires a permission group")
+		}
+		if hasTransfer || hasSpeed || hasDevice || hasResetMode {
+			return "", errValidation("traffic_source=group cannot be combined with explicit quota, speed, device or reset fields")
+		}
+	}
+	return raw, nil
 }
 
 func (h *Handler) userDetail(ctx context.Context, id int64) (userDetailDTO, error) {
@@ -308,6 +344,7 @@ type updateUserRequest struct {
 	SpeedLimit       optInt64  `json:"speed_limit"`
 	DeviceLimit      optInt64  `json:"device_limit"`
 	TrafficResetMode optString `json:"traffic_reset_mode"`
+	TrafficSource    *string   `json:"traffic_source"`
 	StartedAt        optString `json:"started_at"`
 	ExpiresAt        optString `json:"expires_at"`
 }
@@ -381,6 +418,21 @@ func (h *Handler) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		patch.SetTrafficResetMode = true
 		patch.TrafficResetMode = mode
+	}
+	if req.TrafficSource != nil {
+		groupIDs, err := h.repo.ListGroupIDsByUser(r.Context(), id)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		source, err := resolveTrafficSource(*req.TrafficSource, len(groupIDs) == 1,
+			req.TransferEnable.Set, req.SpeedLimit.Set, req.DeviceLimit.Set, req.TrafficResetMode.Set)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		patch.SetTrafficSource = true
+		patch.TrafficSource = source
 	}
 	if req.StartedAt.Set {
 		t, err := parseTimeBody(req.StartedAt.Value, "started_at")

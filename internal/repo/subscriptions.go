@@ -30,7 +30,9 @@ func (r *Repo) CreateUserWithNodesAndSubscription(ctx context.Context, n NewUser
 
 // CreateUserWithGrantsAndSubscription creates a user with direct node grants,
 // permission-group memberships and a subscription credential in one tx, and
-// bumps every server the user can reach (direct ∪ group).
+// bumps every server the user can reach (direct ∪ group). A user created with
+// the group traffic source materializes the owning group's template in the
+// same tx.
 func (r *Repo) CreateUserWithGrantsAndSubscription(ctx context.Context, n NewUser, nodeIDs, groupIDs []int64, tokenHash string, tokenEnc []byte) (int64, error) {
 	unique := dedupeInt64(nodeIDs)
 	groups := dedupeInt64(groupIDs)
@@ -52,6 +54,19 @@ func (r *Repo) CreateUserWithGrantsAndSubscription(ctx context.Context, n NewUse
 		}
 		if err := insertUserGroupsExec(ctx, tx, id, groups, now); err != nil {
 			return err
+		}
+		if n.TrafficSource == TrafficSourceGroup && len(groups) == 1 {
+			user, err := getUserExec(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			t, err := groupTemplateExec(ctx, tx, groups[0])
+			if err != nil {
+				return err
+			}
+			if _, err := applyGroupTemplateToUserExec(ctx, tx, id, t, user, time.Unix(now, 0)); err != nil {
+				return err
+			}
 		}
 		serverIDs, err := listServerIDsByUserExec(ctx, tx, id)
 		if err != nil {
@@ -92,7 +107,7 @@ func (r *Repo) RotateUserSubscription(ctx context.Context, userID int64, tokenHa
 }
 
 func (r *Repo) ResolveSubscription(ctx context.Context, tokenHash string) (User, error) {
-	row := r.DB.QueryRowContext(ctx, `SELECT users.id, users.uuid, users.username, users.token_hash, users.status, users.transfer_enable, users.u, users.d, users.speed_limit, users.device_limit, users.online_count, users.last_online_at, users.started_at, users.expires_at, users.traffic_reset_mode, users.next_reset_at, users.last_reset_at, users.reset_count, users.created_at, users.updated_at
+	row := r.DB.QueryRowContext(ctx, `SELECT users.id, users.uuid, users.username, users.token_hash, users.status, users.transfer_enable, users.u, users.d, users.speed_limit, users.device_limit, users.online_count, users.last_online_at, users.started_at, users.expires_at, users.traffic_reset_mode, users.next_reset_at, users.last_reset_at, users.reset_count, users.created_at, users.updated_at, users.traffic_source
 		FROM users JOIN user_subscriptions us ON us.user_id = users.id WHERE us.token_hash = ?`, tokenHash)
 	return scanUser(row.Scan)
 }
