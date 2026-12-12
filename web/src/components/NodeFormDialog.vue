@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ChevronDown, SlidersHorizontal } from 'lucide-vue-next'
-import { createNode, generateRealityKeypair, getNode, listNodes, updateNode } from '@/api/nodes'
+import { createNode, getNode, listNodes, updateNode } from '@/api/nodes'
 import { getCustomNodeEntries, listCustomNodes } from '@/api/customNodes'
 import { fetchAllPages } from '@/api/pagination'
 import { listServers } from '@/api/servers'
@@ -9,7 +8,6 @@ import { errorMessage } from '@/api/http'
 import type {
   CustomNode,
   CustomNodeEntries,
-  CustomNodeEntry,
   Hysteria2BandwidthInput,
   Hysteria2ObfsInput,
   NodeBrief,
@@ -24,13 +22,32 @@ import type {
 } from '@/api/types'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
-import CopyText from '@/components/CopyText.vue'
-import AppSelect from '@/components/ui/AppSelect.vue'
-import EmptyState from '@/components/ui/EmptyState.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
-import SegmentedControl from '@/components/ui/SegmentedControl.vue'
-import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
-import { SHADOWSOCKS_METHODS, SNELL_MODES, protocolLabel } from '@/utils/labels'
+import AnytlsSection from '@/components/node-form/AnytlsSection.vue'
+import Hysteria2Section from '@/components/node-form/Hysteria2Section.vue'
+import HttpSection from '@/components/node-form/HttpSection.vue'
+import NodeBasicFields from '@/components/node-form/NodeBasicFields.vue'
+import NodeChainExitFields from '@/components/node-form/NodeChainExitFields.vue'
+import RealitySection from '@/components/node-form/RealitySection.vue'
+import ShadowsocksSection from '@/components/node-form/ShadowsocksSection.vue'
+import SnellSection from '@/components/node-form/SnellSection.vue'
+import SocksSection from '@/components/node-form/SocksSection.vue'
+import { validateNodeForm } from '@/components/node-form/validation'
+import type { ChainMode, ChainPayload } from '@/components/node-form/types'
+import { SHADOWSOCKS_METHODS, protocolLabel } from '@/utils/labels'
+
+/**
+ * Node create/edit dialog (public contract: `open` / `serverId` / `node`
+ * props, `close` / `saved` emits — keep byte-compatible; NodesPage and
+ * ServerDetailPage consume it).
+ *
+ * The form state, settings payload builder and loaders deliberately stay in
+ * this file: protocol sections and the basic/chain field groups in
+ * `components/node-form/` are pure UI bound via v-model. The regression
+ * sandbox (tests/regressions.test.mjs) executes this script body directly
+ * with imports stripped, so anything the sandbox evaluates must be defined
+ * locally rather than imported from a helper module.
+ */
 
 const props = withDefaults(
   defineProps<{
@@ -85,7 +102,6 @@ const tlsPrivateKey = ref('')
 const httpAllowInsecure = ref(false)
 
 const submitting = ref(false)
-const generatingReality = ref(false)
 const error = ref('')
 const isEdit = ref(false)
 const loadingDetail = ref(false)
@@ -129,15 +145,7 @@ const chainNodeId = ref<number | null>(null)
 const chainCandidates = ref<NodeBrief[]>([])
 const loadingChainCandidates = ref(false)
 
-type ChainMode = 'direct' | 'managed' | 'custom'
-
 const chainMode = ref<ChainMode>('direct')
-const chainModeItems: Array<{ value: ChainMode; label: string }> = [
-  { value: 'direct', label: '直连' },
-  { value: 'managed', label: '托管节点' },
-  { value: 'custom', label: '自定义线路' },
-]
-
 const chainCustomNodeId = ref<number | null>(null)
 const chainCustomEntryKey = ref('')
 
@@ -147,6 +155,22 @@ const customSourcesLoaded = ref(false)
 
 const customEntriesResult = ref<CustomNodeEntries | null>(null)
 const loadingCustomEntries = ref(false)
+
+// Picking 自定义线路 as the exit needs its source list; the open watcher and
+// the mode switch both funnel into the same guarded loader.
+watch(chainMode, (mode) => {
+  if (mode === 'custom') void ensureCustomSources()
+})
+
+const customSourceMissing = computed(
+  () => customSourcesLoaded.value && !customSources.value.some((source) => source.id === chainCustomNodeId.value),
+)
+
+const storedEntryUnsupported = computed(() => {
+  const entries = customEntriesResult.value?.entries ?? []
+  const matched = entries.find((entry) => entry.key === chainCustomEntryKey.value)
+  return matched !== undefined && !matched.chain_supported
+})
 
 watch(
   () => props.open,
@@ -165,27 +189,7 @@ watch(
     rate.value = props.node?.rate ?? 1
     tags.value = props.node?.tags.join(', ') ?? ''
     advancedOpen.value = isEdit.value
-    ssCipher.value = SHADOWSOCKS_METHODS[0]
-    vlessPrivateKey.value = ''
-    vlessPublicKey.value = ''
-    vlessShortId.value = ''
-    vlessServerName.value = ''
-    vlessServerPort.value = isEdit.value ? null : 443
-    vlessAllowInsecure.value = false
-    hy2Up.value = null
-    hy2Down.value = null
-    hy2ObfsOpen.value = false
-    hy2ObfsPassword.value = ''
-    hy2HopInterval.value = ''
-    hy2AllowInsecure.value = false
-    anytlsPaddingScheme.value = ''
-    anytlsAllowInsecure.value = false
-    snellPSK.value = ''
-    snellMode.value = 'default'
-    tlsServerName.value = ''
-    tlsCertificate.value = ''
-    tlsPrivateKey.value = ''
-    httpAllowInsecure.value = false
+    resetProtocolFields(isEdit.value ? null : 443)
     serverChoice.value = null
     chainNodeId.value = props.node?.chain_node_id ?? null
     chainCustomNodeId.value = props.node?.chain_custom_node_id ?? null
@@ -210,6 +214,36 @@ watch(
     }
   },
 )
+
+/**
+ * Reset every protocol-scoped field to its blank/default value. Shared by the
+ * open watcher (stored edits keep blank secrets: `serverPort` null) and the
+ * protocol switch (defaults apply again: `serverPort` 443).
+ */
+function resetProtocolFields(serverPort: string | number | null) {
+  ssCipher.value = SHADOWSOCKS_METHODS[0]
+  vlessPrivateKey.value = ''
+  vlessPublicKey.value = ''
+  vlessShortId.value = ''
+  vlessServerName.value = ''
+  vlessServerPort.value = serverPort
+  vlessAllowInsecure.value = false
+  hy2Up.value = null
+  hy2Down.value = null
+  hy2ObfsOpen.value = false
+  hy2ObfsPassword.value = ''
+  hy2HopInterval.value = ''
+  hy2AllowInsecure.value = false
+  anytlsPaddingScheme.value = ''
+  anytlsAllowInsecure.value = false
+  snellPSK.value = ''
+  snellMode.value = 'default'
+  tlsServerName.value = ''
+  tlsCertificate.value = ''
+  tlsPrivateKey.value = ''
+  httpAllowInsecure.value = false
+  // SOCKS5 无协议设置状态，无需额外重置。
+}
 
 async function loadChainCandidates() {
   loadingChainCandidates.value = true
@@ -254,93 +288,14 @@ async function loadCustomEntries(customNodeId: number) {
   }
 }
 
-function onChainModeChange(mode: ChainMode) {
-  chainMode.value = mode
-  if (mode === 'custom') void ensureCustomSources()
+/** Mirrors the old `customSourceSelectValue` setter (0 = 未选择). */
+function onCustomSourceSelect(value: number) {
+  const next = value === 0 ? null : value
+  chainCustomNodeId.value = next
+  chainCustomEntryKey.value = ''
+  customEntriesResult.value = null
+  if (next !== null) void loadCustomEntries(next)
 }
-
-const customSourceSelectValue = computed<number>({
-  get: () => chainCustomNodeId.value ?? 0,
-  set: (value) => {
-    const next = value === 0 ? null : value
-    chainCustomNodeId.value = next
-    chainCustomEntryKey.value = ''
-    customEntriesResult.value = null
-    if (next !== null) void loadCustomEntries(next)
-  },
-})
-
-const customSourceOptions = computed<Array<{ value: number; label: string }>>(() => [
-  {
-    value: 0,
-    label: loadingCustomSources.value ? '加载来源列表…' : '请选择自定义来源',
-  },
-  ...customSources.value.map((source) => ({ value: source.id, label: source.name })),
-])
-
-const customEntries = computed<CustomNodeEntry[]>(
-  () => customEntriesResult.value?.entries ?? [],
-)
-
-function customEntryOption(entry: CustomNodeEntry): {
-  value: string
-  label: string
-  disabled?: boolean
-} {
-  const base = `${entry.name} · ${entry.type} :${entry.port}`
-  if (!entry.chain_supported) {
-    return { value: entry.key, label: `${base}（${entry.type} 不支持作为出口）`, disabled: true }
-  }
-  return { value: entry.key, label: base }
-}
-
-const customEntryOptions = computed<Array<{ value: string; label: string; disabled?: boolean }>>(
-  () => {
-    const options = customEntries.value.map(customEntryOption)
-    // Keep echoing a stored key that no longer resolves so the admin can see
-    // which line used to be selected (the renderer falls back to direct).
-    const stored = chainCustomEntryKey.value
-    if (stored && !customEntries.value.some((entry) => entry.key === stored)) {
-      return [{ value: stored, label: '已保存的线路（当前不可用，将回退直连）' }, ...options]
-    }
-    return options
-  },
-)
-
-const customEntrySelectValue = computed<string>({
-  get: () => chainCustomEntryKey.value,
-  set: (value) => {
-    chainCustomEntryKey.value = value
-  },
-})
-
-const storedEntryMissing = computed(
-  () =>
-    chainCustomEntryKey.value !== '' &&
-    customEntriesResult.value !== null &&
-    !customEntries.value.some((entry) => entry.key === chainCustomEntryKey.value),
-)
-
-const storedEntryUnsupported = computed(() => {
-  const matched = customEntries.value.find((entry) => entry.key === chainCustomEntryKey.value)
-  return matched !== undefined && !matched.chain_supported
-})
-
-const customEntriesEmptyTitle = computed(() => {
-  const result = customEntriesResult.value
-  if (result?.source_type === 'subscription' && !result.has_cache) {
-    return '未拉取，请先更新订阅'
-  }
-  return '该来源暂无可选线路'
-})
-
-const customEntriesEmptyHint = computed(() => {
-  const result = customEntriesResult.value
-  if (result?.source_type === 'subscription' && !result.has_cache) {
-    return '查看节点不会触发上游请求；请前往自定义节点页点击“更新订阅”生成缓存后再作为出口。'
-  }
-  return '该来源未解析出任何线路。'
-})
 
 function applyNodeSettings(settings: NodeSettings) {
   if (protocol.value === 'shadowsocks') {
@@ -413,79 +368,6 @@ async function loadServers() {
 
 const title = computed(() => (isEdit.value ? '编辑节点' : '添加节点'))
 const needsNewSettings = computed(() => !isEdit.value || protocol.value !== props.node?.protocol)
-
-const protocolOptions: Array<{ value: Protocol; label: string; dot: string }> = [
-  { value: 'shadowsocks', label: protocolLabel('shadowsocks'), dot: 'success' },
-  { value: 'vless', label: protocolLabel('vless'), dot: 'primary' },
-  { value: 'hysteria2', label: protocolLabel('hysteria2'), dot: 'warning' },
-  { value: 'anytls', label: protocolLabel('anytls'), dot: 'danger' },
-  { value: 'socks', label: protocolLabel('socks'), dot: 'purple' },
-  { value: 'http', label: protocolLabel('http'), dot: 'info' },
-  { value: 'snell', label: protocolLabel('snell'), dot: 'purple' },
-]
-
-const snellModeOptions: Array<{ value: SnellMode; label: string }> = SNELL_MODES.map(
-  (mode) => ({ value: mode, label: mode }),
-)
-
-const serverSelectValue = computed<number>({
-  get: () => serverChoice.value ?? 0,
-  set: (value) => {
-    serverChoice.value = value === 0 ? null : value
-  },
-})
-
-const serverOptions = computed<Array<{ value: number; label: string }>>(() => [
-  {
-    value: 0,
-    label: loadingServers.value ? '加载服务器列表…' : '请选择服务器',
-  },
-  ...servers.value.map((server) => ({ value: server.id, label: server.name })),
-])
-
-const chainSelectValue = computed<number>({
-  get: () => chainNodeId.value ?? 0,
-  set: (value) => {
-    chainNodeId.value = value === 0 ? null : value
-  },
-})
-
-/**
- * Chain exit candidates: active managed nodes, excluding the node itself and
- * any node whose own chain would loop back to it. Grouped by server in the
- * label; the backend re-validates the cycle check authoritatively.
- */
-const chainOptions = computed<Array<{ value: number; label: string }>>(() => {
-  const selfId = props.node?.id ?? null
-  const linkById = new Map<number, number | null>()
-  for (const node of chainCandidates.value) linkById.set(node.id, node.chain_node_id)
-  const formsCycle = (candidateId: number): boolean => {
-    if (selfId === null) return false
-    let current: number | null = candidateId
-    let steps = 0
-    while (current !== null && steps <= linkById.size) {
-      if (current === selfId) return true
-      current = linkById.get(current) ?? null
-      steps++
-    }
-    return false
-  }
-  const options: Array<{ value: number; label: string }> = [
-    { value: 0, label: loadingChainCandidates.value ? '加载节点列表…' : '直连（不使用出站节点）' },
-  ]
-  for (const node of chainCandidates.value) {
-    if (node.id === selfId || formsCycle(node.id)) continue
-    options.push({
-      value: node.id,
-      label: `${node.server.name} / ${node.name} · ${protocolLabel(node.protocol)} :${node.port}`,
-    })
-  }
-  return options
-})
-
-const cipherOptions: Array<{ value: string; label: string }> = SHADOWSOCKS_METHODS.map(
-  (method) => ({ value: method, label: method }),
-)
 
 function parseList(raw: string): string[] {
   return raw
@@ -591,185 +473,51 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
   return payload
 })
 
-const validationMessage = computed(() => {
-  if (isEdit.value && !detailLoaded.value) return '节点详情尚未加载完成，请稍后重试'
-  if (!isEdit.value && props.serverId === undefined && serverChoice.value === null) {
-    return '请选择服务器'
-  }
-  if (!name.value.trim()) return '请填写节点名称'
-  if (!address.value.trim()) return '请填写节点地址'
-  if (address.value.trim().length > 255) return '节点地址最长 255 个字符'
-  const ipv6 = ipv6Address.value.trim()
-  if (ipv6Enabled.value && !ipv6) return '启用 IPv6 入口后请填写 IPv6 地址'
-  if (ipv6.length > 255) return 'IPv6 地址最长 255 个字符'
-  const portValue = port.value
-  if (portValue === null || !Number.isInteger(portValue) || portValue < 1 || portValue > 65535) {
-    return '端口必须是 1-65535 的整数'
-  }
-  const rateValue = rate.value
-  if (rateValue === null || Number.isNaN(rateValue) || rateValue <= 0) {
-    return '流量倍率必须是大于 0 的数字'
-  }
-  const tagList = tagsPayload.value
-  if (tagList.length > 20) return '标签最多 20 个'
-  if (tagList.some((tag) => tag.length > 32)) return '每个标签最长 32 个字符'
-
-  if (protocol.value === 'shadowsocks') {
-    if (!SHADOWSOCKS_METHODS.some((method) => method === ssCipher.value)) {
-      return '请选择受支持的加密方式'
-    }
-  } else if (protocol.value === 'vless') {
-    if (needsNewSettings.value && !vlessPrivateKey.value) return '请生成或填写 Reality 私钥'
-    if (needsNewSettings.value && !vlessServerName.value.trim()) return '请填写 Reality Server Name'
-    if (vlessPrivateKey.value && !/^[A-Za-z0-9_-]{43}$/.test(vlessPrivateKey.value)) {
-      return 'Reality 私钥格式不正确'
-    }
-    const serverPort = normaliseServerPort(vlessServerPort.value)
-    if (
-      serverPort.present &&
-      (serverPort.value === null || serverPort.value < 1 || serverPort.value > 65535)
-    ) {
-      return 'Reality 端口必须是 1-65535 的整数'
-    }
-    if (vlessShortId.value && !/^(?:[0-9a-fA-F]{2}){0,8}$/.test(vlessShortId.value)) {
-      return 'Short ID 必须是偶数长度且不超过 16 位的十六进制字符'
-    }
-  } else if (protocol.value === 'hysteria2') {
-    for (const raw of [hy2Up.value, hy2Down.value]) {
-      const parsed = normaliseOptionalNonNegativeInt(raw)
-      if (parsed.present && parsed.value === null) {
-        return '带宽必须是非负整数'
-      }
-    }
-    if (hy2ObfsPassword.value.length > 64) return 'obfs 混淆密码最长 64 个字符'
-    const hop = hy2HopInterval.value.trim()
-    if (hop) {
-      const match = /^(\d+)-(\d+)$/.exec(hop)
-      if (!match) return '端口跳跃格式应为 start-end，例如 30000-40000'
-      const start = Number(match[1])
-      const end = Number(match[2])
-      if (start < 1 || end > 65535 || start > end) {
-        return '端口跳跃范围必须在 1-65535 之间且起始端口不大于结束端口'
-      }
-    }
-    if (needsNewSettings.value && !tlsServerName.value.trim()) return '请填写 Hysteria2 Server Name'
-    if (needsNewSettings.value && (!tlsCertificate.value || !tlsPrivateKey.value)) {
-      return '请填写 Hysteria2 PEM 证书链和私钥'
-    }
-    if ((tlsCertificate.value && !tlsPrivateKey.value) || (!tlsCertificate.value && tlsPrivateKey.value)) {
-      return '证书链和私钥必须成对提交'
-    }
-    if (tlsServerName.value.trim() && !/^[A-Za-z0-9.-]+$/.test(tlsServerName.value.trim())) {
-      return 'Server Name 格式不正确'
-    }
-  } else if (protocol.value === 'anytls') {
-    if (needsNewSettings.value && !tlsServerName.value.trim()) return '请填写 AnyTLS Server Name'
-    if (needsNewSettings.value && (!tlsCertificate.value || !tlsPrivateKey.value)) {
-      return '请填写 AnyTLS PEM 证书链和私钥'
-    }
-    if ((tlsCertificate.value && !tlsPrivateKey.value) || (!tlsCertificate.value && tlsPrivateKey.value)) {
-      return '证书链和私钥必须成对提交'
-    }
-    if (tlsServerName.value.trim() && !/^[A-Za-z0-9.-]+$/.test(tlsServerName.value.trim())) {
-      return 'Server Name 格式不正确'
-    }
-  } else if (protocol.value === 'snell') {
-    if (needsNewSettings.value && !snellPSK.value) return '请填写 Snell PSK'
-    if (snellPSK.value && (snellPSK.value.length < 12 || snellPSK.value.length > 255)) {
-      return 'PSK 长度必须为 12-255 个字符'
-    }
-  } else if (protocol.value === 'http') {
-    // Optional TLS: all fields empty means a plaintext HTTP proxy; otherwise
-    // the server name must be well-formed and certificate/private key paired.
-    if (needsNewSettings.value && tlsServerName.value.trim() && (!tlsCertificate.value || !tlsPrivateKey.value)) {
-      return '请填写 HTTP PEM 证书链和私钥'
-    }
-    if (
-      needsNewSettings.value &&
-      !tlsServerName.value.trim() &&
-      (tlsCertificate.value || tlsPrivateKey.value)
-    ) {
-      return '请填写 HTTP TLS Server Name'
-    }
-    if (
-      (tlsCertificate.value && !tlsPrivateKey.value) ||
-      (!tlsCertificate.value && tlsPrivateKey.value)
-    ) {
-      return '证书链和私钥必须成对提交'
-    }
-    if (tlsServerName.value.trim() && !/^[A-Za-z0-9.-]+$/.test(tlsServerName.value.trim())) {
-      return 'Server Name 格式不正确'
-    }
-  } else if (protocol.value === 'socks') {
-    // SOCKS5 无协议设置，端口/地址等通用校验已在上方处理。
-  }
-
-  if (chainMode.value === 'managed') {
-    if (chainNodeId.value === null) return '请选择出站节点'
-  } else if (chainMode.value === 'custom') {
-    if (chainCustomNodeId.value === null) return '请选择自定义线路来源'
-    if (
-      customSourcesLoaded.value &&
-      !customSources.value.some((source) => source.id === chainCustomNodeId.value)
-    ) {
-      return '所选自定义来源不可用，请重新选择'
-    }
-    if (!chainCustomEntryKey.value) return '请选择自定义线路'
-    if (storedEntryUnsupported.value) return '该线路类型不支持作为出口，请重新选择'
-  }
-  return ''
-})
+const validationMessage = computed(() =>
+  validateNodeForm({
+    isEdit: isEdit.value,
+    detailLoaded: detailLoaded.value,
+    serverId: props.serverId,
+    serverChoice: serverChoice.value,
+    name: name.value,
+    address: address.value,
+    ipv6Enabled: ipv6Enabled.value,
+    ipv6Address: ipv6Address.value,
+    port: port.value,
+    rate: rate.value,
+    tags: tagsPayload.value,
+    protocol: protocol.value,
+    ssCipher: ssCipher.value,
+    needsNewSettings: needsNewSettings.value,
+    vlessPrivateKey: vlessPrivateKey.value,
+    vlessServerName: vlessServerName.value,
+    vlessServerPort: vlessServerPort.value,
+    vlessShortId: vlessShortId.value,
+    hy2Up: hy2Up.value,
+    hy2Down: hy2Down.value,
+    hy2ObfsPassword: hy2ObfsPassword.value,
+    hy2HopInterval: hy2HopInterval.value,
+    tlsServerName: tlsServerName.value,
+    tlsCertificate: tlsCertificate.value,
+    tlsPrivateKey: tlsPrivateKey.value,
+    snellPSK: snellPSK.value,
+    chainMode: chainMode.value,
+    chainNodeId: chainNodeId.value,
+    chainCustomNodeId: chainCustomNodeId.value,
+    chainCustomEntryKey: chainCustomEntryKey.value,
+    customSourceMissing: customSourceMissing.value,
+    storedEntryUnsupported: storedEntryUnsupported.value,
+  }),
+)
 
 function changeProtocol(next: Protocol) {
   if (next === protocol.value) return
   protocol.value = next
-  ssCipher.value = SHADOWSOCKS_METHODS[0]
-  vlessPrivateKey.value = ''
-  vlessPublicKey.value = ''
-  vlessShortId.value = ''
-  vlessServerName.value = ''
-  vlessServerPort.value = 443
-  vlessAllowInsecure.value = false
-  hy2Up.value = null
-  hy2Down.value = null
-  hy2ObfsOpen.value = false
-  hy2ObfsPassword.value = ''
-  hy2HopInterval.value = ''
-  hy2AllowInsecure.value = false
-  anytlsPaddingScheme.value = ''
-  anytlsAllowInsecure.value = false
-  snellPSK.value = ''
-  snellMode.value = 'default'
-  tlsServerName.value = ''
-  tlsCertificate.value = ''
-  tlsPrivateKey.value = ''
-  httpAllowInsecure.value = false
-  // SOCKS5 无协议设置状态，无需额外重置。
+  resetProtocolFields(443)
   if (protocol.value === props.node?.protocol && originalSettings.value) {
     applyNodeSettings(originalSettings.value)
   }
   error.value = ''
-}
-
-async function generateReality() {
-  generatingReality.value = true
-  error.value = ''
-  try {
-    const generated = await generateRealityKeypair()
-    vlessPrivateKey.value = generated.private_key
-    vlessPublicKey.value = generated.public_key
-    vlessShortId.value = generated.short_id
-  } catch (err) {
-    error.value = errorMessage(err)
-  } finally {
-    generatingReality.value = false
-  }
-}
-
-type ChainPayload = {
-  chain_node_id: number | null
-  chain_custom_node_id?: number | null
-  chain_custom_entry_key?: string
 }
 
 /**
@@ -860,255 +608,42 @@ async function submit() {
             <span>节点名称、地址、端口与协议</span>
           </div>
         </div>
-        <div
-          v-if="!isEdit && props.serverId === undefined"
-          class="form-row"
+        <NodeBasicFields
+          v-model:address="address"
+          v-model:advanced-open="advancedOpen"
+          v-model:ipv6-address="ipv6Address"
+          v-model:ipv6-enabled="ipv6Enabled"
+          v-model:name="name"
+          v-model:port="port"
+          v-model:rate="rate"
+          v-model:server-choice="serverChoice"
+          v-model:status="status"
+          v-model:tags="tags"
+          :detail-loaded="detailLoaded"
+          :is-edit="isEdit"
+          :loading-servers="loadingServers"
+          :node-protocol="props.node?.protocol"
+          :protocol="protocol"
+          :server-id="props.serverId"
+          :servers="servers"
+          @protocol-change="changeProtocol"
         >
-          <div class="field">
-            <label id="node-server-label">所属服务器</label>
-            <AppSelect
-              v-model="serverSelectValue"
-              :options="serverOptions"
-              :disabled="loadingServers"
-              label="所属服务器"
-            />
-          </div>
-          <div class="field">
-            <label for="node-name">名称</label>
-            <input
-              id="node-name"
-              v-model="name"
-              type="text"
-              placeholder="例如 HK-SS"
-            >
-          </div>
-        </div>
-        <div
-          v-else
-          class="field"
-        >
-          <label for="node-name">名称</label>
-          <input
-            id="node-name"
-            v-model="name"
-            type="text"
-            placeholder="例如 HK-SS"
-          >
-        </div>
-        <div class="form-row">
-          <div class="field">
-            <label for="node-address">地址</label>
-            <input
-              id="node-address"
-              v-model="address"
-              class="mono"
-              type="text"
-              placeholder="例如 hk01.example.com 或 1.2.3.4"
-            >
-          </div>
-          <div class="field port-field">
-            <label for="node-port">端口</label>
-            <input
-              id="node-port"
-              v-model.number="port"
-              class="num"
-              type="number"
-              min="1"
-              max="65535"
-            >
-          </div>
-          <div class="field rate-field">
-            <label for="node-rate">流量倍率</label>
-            <input
-              id="node-rate"
-              v-model.number="rate"
-              class="num"
-              type="number"
-              min="0.01"
-              step="0.1"
-            >
-          </div>
-        </div>
-        <p class="field-hint">
-          用户连接使用的域名或 IP，订阅链接按该地址生成。
-        </p>
-        <div class="form-row">
-          <div class="field protocol-field">
-            <label id="node-protocol-label">协议</label>
-            <AppSelect
-              :model-value="protocol"
-              :options="protocolOptions"
-              :disabled="isEdit && !detailLoaded"
-              label="协议"
-              @update:model-value="changeProtocol"
-            />
-            <p
-              v-if="isEdit && protocol !== props.node?.protocol"
-              class="field-hint"
-            >
-              切换协议后请重新配置协议参数；保存时会清除旧协议的参数和密钥。
-            </p>
-          </div>
-          <div
-            v-if="isEdit"
-            class="field status-field"
-          >
-            <label>状态</label>
-            <div class="toggle-row status-toggle">
-              <div class="toggle-row-text">
-                <span class="toggle-row-label">启用节点</span>
-              </div>
-              <ToggleSwitch
-                :model-value="status === 'active'"
-                label="启用节点"
-                @update:model-value="status = $event ? 'active' : 'disabled'"
-              />
-            </div>
-          </div>
-        </div>
-        <button
-          type="button"
-          class="advanced-toggle"
-          :aria-expanded="advancedOpen"
-          aria-controls="node-advanced-fields"
-          @click="advancedOpen = !advancedOpen"
-        >
-          <SlidersHorizontal
-            :size="16"
-            aria-hidden="true"
+          <NodeChainExitFields
+            v-model:chain-node-id="chainNodeId"
+            v-model:entry-key="chainCustomEntryKey"
+            v-model:mode="chainMode"
+            :candidates="chainCandidates"
+            :chain-custom-node-id="chainCustomNodeId"
+            :custom-sources="customSources"
+            :entries-result="customEntriesResult"
+            :loading-candidates="loadingChainCandidates"
+            :loading-custom-entries="loadingCustomEntries"
+            :loading-custom-sources="loadingCustomSources"
+            :self-id="props.node?.id ?? null"
+            :stored-entry-unsupported="storedEntryUnsupported"
+            @select-source="onCustomSourceSelect"
           />
-          <span>更多设置</span>
-          <span class="advanced-summary">IPv6、标签和出口线路</span>
-          <ChevronDown
-            :size="16"
-            class="advanced-chevron"
-            :class="{ open: advancedOpen }"
-            aria-hidden="true"
-          />
-        </button>
-        <div
-          v-show="advancedOpen"
-          id="node-advanced-fields"
-          class="advanced-fields"
-        >
-          <div class="field">
-            <div class="toggle-row">
-              <div class="toggle-row-text">
-                <span class="toggle-row-label">IPv6 入口</span>
-              </div>
-              <ToggleSwitch
-                v-model="ipv6Enabled"
-                label="启用 IPv6 入口"
-              />
-            </div>
-            <input
-              v-if="ipv6Enabled"
-              id="node-ipv6-address"
-              v-model="ipv6Address"
-              type="text"
-              placeholder="例如 2001:db8::1 或 v6.example.com"
-            >
-            <p class="field-hint">
-              启用后订阅会额外生成一条使用该 IPv6 地址的节点条目，端口与协议参数不变。
-            </p>
-          </div>
-          <div class="field">
-            <label for="node-tags">标签（可选）</label>
-            <input
-              id="node-tags"
-              v-model="tags"
-              type="text"
-              placeholder="逗号分隔，最多 20 个，例如 hk, premium"
-            >
-            <p class="field-hint">
-              用于订阅分组与筛选；单个标签最长 32 个字符。
-            </p>
-          </div>
-          <div class="field">
-            <label id="node-chain-mode-label">出口模式</label>
-            <SegmentedControl
-              :model-value="chainMode"
-              :items="chainModeItems"
-              aria-label="出口模式"
-              @update:model-value="onChainModeChange"
-            />
-            <p class="field-hint">
-              选择本节点流量的出口：直连、经托管节点转发，或使用自定义来源中的单条线路。
-            </p>
-          </div>
-          <div
-            v-if="chainMode === 'managed'"
-            class="field"
-          >
-            <label id="node-chain-label">出站节点</label>
-            <AppSelect
-              v-model="chainSelectValue"
-              :options="chainOptions"
-              :disabled="loadingChainCandidates"
-              label="出站节点"
-            />
-            <p class="field-hint">
-              选择后，连接本节点的流量会经该节点转发落地（链式代理）；订阅中仍只展示本节点。
-            </p>
-          </div>
-          <div
-            v-else-if="chainMode === 'custom'"
-            class="field"
-          >
-            <label id="node-chain-source-label">自定义线路来源</label>
-            <AppSelect
-              v-model="customSourceSelectValue"
-              :options="customSourceOptions"
-              :disabled="loadingCustomSources"
-              label="自定义线路来源"
-            />
-            <p class="field-hint">
-              仅启用状态的自定义来源可选；订阅来源需先“更新订阅”产生缓存。
-            </p>
-            <div
-              v-if="chainCustomNodeId !== null"
-              class="field chain-entry-field"
-            >
-              <label id="node-chain-entry-label">线路</label>
-              <div
-                v-if="loadingCustomEntries"
-                class="detail-loading"
-              >
-                <LoadingSpinner size="sm" />
-                <span>正在加载线路…</span>
-              </div>
-              <AppSelect
-                v-else-if="customEntryOptions.length > 0"
-                v-model="customEntrySelectValue"
-                :options="customEntryOptions"
-                label="自定义线路"
-              />
-              <EmptyState
-                v-else
-                :title="customEntriesEmptyTitle"
-                :hint="customEntriesEmptyHint"
-              />
-              <p
-                v-if="storedEntryMissing"
-                class="field-hint field-warning"
-              >
-                已保存的线路在当前来源中不存在（上游可能已更改），保存后将回退直连。
-              </p>
-              <p
-                v-else-if="storedEntryUnsupported"
-                class="field-hint field-warning"
-              >
-                已保存的线路类型不支持作为出口，请重新选择其他线路。
-              </p>
-              <p
-                v-else
-                class="field-hint"
-              >
-                入口 Agent 使用该线路自带的凭据直连外部服务器；不支持的类型置灰不可选。
-              </p>
-            </div>
-          </div>
-        </div>
+        </NodeBasicFields>
       </section>
 
       <section class="form-section">
@@ -1131,393 +666,67 @@ async function submit() {
           <span>正在加载节点配置…</span>
         </div>
 
-        <div
+        <ShadowsocksSection
           v-if="protocol === 'shadowsocks'"
-          class="settings-box"
-        >
-          <div class="section-label">
-            Shadowsocks
-          </div>
-          <div class="field method-field">
-            <label id="ss-cipher-label">加密方式</label>
-            <AppSelect
-              v-model="ssCipher"
-              :options="cipherOptions"
-              label="Shadowsocks 加密方式"
-            />
-          </div>
-          <p class="protocol-note">
-            服务端与用户密钥由 Panel 安全派生，无需手工填写密码。
-          </p>
-        </div>
+          v-model:cipher="ssCipher"
+        />
 
-        <div
+        <RealitySection
           v-else-if="protocol === 'vless'"
-          class="settings-box"
-        >
-          <div class="section-label">
-            Reality
-          </div>
-          <div class="reality-actions">
-            <div>
-              <strong>Reality 密钥</strong>
-              <p>生成匹配的 X25519 密钥对和 Short ID。</p>
-            </div>
-            <button
-              type="button"
-              class="btn secondary small"
-              :disabled="generatingReality || submitting"
-              @click="generateReality"
-            >
-              {{ generatingReality ? '生成中…' : vlessPublicKey ? '重新生成' : '一键生成' }}
-            </button>
-          </div>
-          <div
-            v-if="vlessPublicKey"
-            class="public-key"
-          >
-            <span>公钥</span>
-            <CopyText
-              class="mono"
-              :text="vlessPublicKey"
-              :display="vlessPublicKey"
-            />
-          </div>
-          <div class="field secret-field">
-            <label for="vless-key">Reality 私钥{{ isEdit ? '（留空保持不变）' : '' }}</label>
-            <input
-              id="vless-key"
-              v-model="vlessPrivateKey"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="isEdit ? '留空保持不变' : '点击一键生成或手工填写'"
-            >
-          </div>
-          <div class="form-row">
-            <div class="field">
-              <label for="vless-server-name">Server Name</label>
-              <input
-                id="vless-server-name"
-                v-model="vlessServerName"
-                type="text"
-                placeholder="例如 www.example.com"
-              >
-            </div>
-            <div class="field port-field">
-              <label for="vless-server-port">握手端口</label>
-              <input
-                id="vless-server-port"
-                v-model.number="vlessServerPort"
-                type="number"
-                min="1"
-                max="65535"
-                placeholder="443"
-              >
-            </div>
-          </div>
-          <div class="field">
-            <label for="vless-short-id">Short ID</label>
-            <input
-              id="vless-short-id"
-              v-model="vlessShortId"
-              type="text"
-              placeholder="例如 0123456789abcdef（≤16 位偶数长度十六进制）"
-            >
-          </div>
-          <div class="toggle-row">
-            <div class="toggle-row-text">
-              <span class="toggle-row-label">允许不安全（allow_insecure）</span>
-              <span class="toggle-row-desc">仅测试环境使用，生产环境请保持关闭</span>
-            </div>
-            <ToggleSwitch
-              v-model="vlessAllowInsecure"
-              label="允许不安全"
-            />
-          </div>
-          <p class="field-hint">
-            Server Name 为 Reality 伪装目标；公钥由私钥自动派生，无需填写。
-          </p>
-        </div>
+          v-model:allow-insecure="vlessAllowInsecure"
+          v-model:private-key="vlessPrivateKey"
+          v-model:public-key="vlessPublicKey"
+          v-model:server-name="vlessServerName"
+          v-model:server-port="vlessServerPort"
+          v-model:short-id="vlessShortId"
+          :is-edit="isEdit"
+          :submitting="submitting"
+          @error="error = $event"
+        />
 
-        <div
+        <Hysteria2Section
           v-else-if="protocol === 'hysteria2'"
-          class="settings-box"
-        >
-          <div class="section-label">
-            Hysteria2 · TLS
-          </div>
-          <div class="form-row">
-            <div class="field">
-              <label for="hy2-server-name">TLS Server Name</label>
-              <input
-                id="hy2-server-name"
-                v-model="tlsServerName"
-                type="text"
-                placeholder="例如 tls.example.com"
-              >
-            </div>
-            <div class="field port-field">
-              <label for="hy2-version">协议版本</label>
-              <input
-                id="hy2-version"
-                :value="2"
-                type="text"
-                disabled
-              >
-            </div>
-          </div>
-          <div class="field">
-            <label for="hy2-certificate">PEM 证书链{{ isEdit ? '（留空保持不变）' : '' }}</label>
-            <textarea
-              id="hy2-certificate"
-              v-model="tlsCertificate"
-              rows="5"
-              :placeholder="isEdit ? '留空保持不变' : '-----BEGIN CERTIFICATE-----'"
-            />
-          </div>
-          <div class="field">
-            <label for="hy2-private-key">PEM 私钥{{ isEdit ? '（留空保持不变）' : '' }}</label>
-            <textarea
-              id="hy2-private-key"
-              v-model="tlsPrivateKey"
-              rows="5"
-              :placeholder="isEdit ? '留空保持不变' : '-----BEGIN PRIVATE KEY-----'"
-            />
-          </div>
-          <p class="field-hint">
-            证书和私钥会加密保存，并由 Panel 以内联 TLS 配置下发 Agent；编辑时两个字段必须一起替换。
-          </p>
+          v-model:allow-insecure="hy2AllowInsecure"
+          v-model:certificate="tlsCertificate"
+          v-model:down="hy2Down"
+          v-model:hop-interval="hy2HopInterval"
+          v-model:obfs-open="hy2ObfsOpen"
+          v-model:obfs-password="hy2ObfsPassword"
+          v-model:private-key="tlsPrivateKey"
+          v-model:server-name="tlsServerName"
+          v-model:up="hy2Up"
+          :is-edit="isEdit"
+        />
 
-          <div class="section-label">
-            Hysteria2 · 带宽与混淆
-          </div>
-          <div class="form-row">
-            <div class="field">
-              <label for="hy2-up">上行带宽（Mbps）</label>
-              <input
-                id="hy2-up"
-                v-model.number="hy2Up"
-                type="number"
-                min="0"
-                placeholder="选填，留空表示不限制"
-              >
-            </div>
-            <div class="field">
-              <label for="hy2-down">下行带宽（Mbps）</label>
-              <input
-                id="hy2-down"
-                v-model.number="hy2Down"
-                type="number"
-                min="0"
-                placeholder="选填，留空表示不限制"
-              >
-            </div>
-          </div>
-          <div class="toggle-row">
-            <div class="toggle-row-text">
-              <span class="toggle-row-label">启用 Salamander 混淆</span>
-              <span class="toggle-row-desc">客户端需同步填写相同的混淆密码</span>
-            </div>
-            <ToggleSwitch
-              v-model="hy2ObfsOpen"
-              label="启用混淆"
-            />
-          </div>
-          <div class="form-row">
-            <div class="field">
-              <label for="hy2-obfs-type">混淆类型</label>
-              <input
-                id="hy2-obfs-type"
-                :value="'salamander'"
-                type="text"
-                disabled
-              >
-            </div>
-            <div class="field">
-              <label for="hy2-obfs-password">obfs 混淆密码</label>
-              <input
-                id="hy2-obfs-password"
-                v-model="hy2ObfsPassword"
-                type="text"
-                placeholder="选填，最长 64 字符"
-              >
-            </div>
-          </div>
-          <div class="field">
-            <label for="hy2-hop-interval">端口跳跃 hop_interval</label>
-            <input
-              id="hy2-hop-interval"
-              v-model="hy2HopInterval"
-              type="text"
-              placeholder="选填，如 30000-40000"
-            >
-          </div>
-          <p class="field-hint hop-warning">
-            端口跳跃仅影响订阅客户端，需在服务器上自行配置 NAT 端口转发，否则客户端无法连通。
-          </p>
-          <div class="toggle-row">
-            <div class="toggle-row-text">
-              <span class="toggle-row-label">允许不安全（allow_insecure）</span>
-              <span class="toggle-row-desc">仅测试环境使用，生产环境请保持关闭</span>
-            </div>
-            <ToggleSwitch
-              v-model="hy2AllowInsecure"
-              label="允许不安全"
-            />
-          </div>
-        </div>
-
-        <div
+        <AnytlsSection
           v-else-if="protocol === 'anytls'"
-          class="settings-box"
-        >
-          <div class="section-label">
-            AnyTLS · TLS
-          </div>
-          <div class="field">
-            <label for="anytls-server-name">TLS Server Name</label>
-            <input
-              id="anytls-server-name"
-              v-model="tlsServerName"
-              type="text"
-              placeholder="例如 tls.example.com"
-            >
-          </div>
-          <div class="field">
-            <label for="anytls-certificate">PEM 证书链{{ isEdit ? '（留空保持不变）' : '' }}</label>
-            <textarea
-              id="anytls-certificate"
-              v-model="tlsCertificate"
-              rows="5"
-              :placeholder="isEdit ? '留空保持不变' : '-----BEGIN CERTIFICATE-----'"
-            />
-          </div>
-          <div class="field">
-            <label for="anytls-private-key">PEM 私钥{{ isEdit ? '（留空保持不变）' : '' }}</label>
-            <textarea
-              id="anytls-private-key"
-              v-model="tlsPrivateKey"
-              rows="5"
-              :placeholder="isEdit ? '留空保持不变' : '-----BEGIN PRIVATE KEY-----'"
-            />
-          </div>
-          <div class="toggle-row">
-            <div class="toggle-row-text">
-              <span class="toggle-row-label">允许不安全（allow_insecure）</span>
-              <span class="toggle-row-desc">仅测试环境使用，生产环境请保持关闭</span>
-            </div>
-            <ToggleSwitch
-              v-model="anytlsAllowInsecure"
-              label="允许不安全"
-            />
-          </div>
-          <div class="field">
-            <label for="anytls-padding">padding_scheme（可选）</label>
-            <textarea
-              id="anytls-padding"
-              v-model="anytlsPaddingScheme"
-              rows="1"
-              placeholder="每行或逗号分隔一个填充方案，留空使用默认"
-            />
-          </div>
-          <p class="field-hint">
-            用户 UUID 直接作为认证凭据；证书和私钥必须成对替换。
-          </p>
-        </div>
+          v-model:allow-insecure="anytlsAllowInsecure"
+          v-model:certificate="tlsCertificate"
+          v-model:padding-scheme="anytlsPaddingScheme"
+          v-model:private-key="tlsPrivateKey"
+          v-model:server-name="tlsServerName"
+          :is-edit="isEdit"
+        />
 
-        <div
+        <SnellSection
           v-else-if="protocol === 'snell'"
-          class="settings-box"
-        >
-          <div class="section-label">
-            Snell · v6 多用户
-          </div>
-          <div class="field">
-            <label for="snell-psk">PSK{{ isEdit ? '（留空保持不变）' : '' }}</label>
-            <input
-              id="snell-psk"
-              v-model="snellPSK"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="isEdit ? '留空保持不变' : '12-255 个字符的共享密钥'"
-            >
-          </div>
-          <div class="field">
-            <label id="snell-mode-label">mode（模式）</label>
-            <AppSelect
-              v-model="snellMode"
-              :options="snellModeOptions"
-              label="Snell 模式"
-            />
-          </div>
-          <p class="protocol-note">
-            Snell 仅支持 v6 多用户模式：每位授权用户持有独立的 userkey，流量按用户归属。订阅兼容性：mihomo 需较新内核（支持 v6 userkey）；Surge / Stash 不支持 userkey，无法使用本面板的 Snell 节点；sing-box 系客户端完全支持。
-          </p>
-        </div>
+          v-model:mode="snellMode"
+          v-model:psk="snellPSK"
+          :is-edit="isEdit"
+        />
 
-        <div
+        <HttpSection
           v-else-if="protocol === 'http'"
-          class="settings-box"
-        >
-          <div class="section-label">
-            HTTP · 可选 TLS
-          </div>
-          <p class="protocol-note">
-            明文 HTTP 代理无需任何设置；填写 TLS Server Name 与 PEM 证书/私钥后将以 HTTPS 代理运行。认证凭据由 Panel 为每个用户自动分配（u-&lt;id&gt; / UUID）。
-          </p>
-          <div class="field">
-            <label for="http-server-name">TLS Server Name（可选）</label>
-            <input
-              id="http-server-name"
-              v-model="tlsServerName"
-              type="text"
-              placeholder="留空则为明文 HTTP"
-            >
-          </div>
-          <div class="field">
-            <label for="http-certificate">PEM 证书链{{ isEdit ? '（留空保持不变）' : '' }}</label>
-            <textarea
-              id="http-certificate"
-              v-model="tlsCertificate"
-              rows="5"
-              :placeholder="isEdit ? '留空保持不变' : '-----BEGIN CERTIFICATE-----'"
-            />
-          </div>
-          <div class="field">
-            <label for="http-private-key">PEM 私钥{{ isEdit ? '（留空保持不变）' : '' }}</label>
-            <textarea
-              id="http-private-key"
-              v-model="tlsPrivateKey"
-              rows="5"
-              :placeholder="isEdit ? '留空保持不变' : '-----BEGIN PRIVATE KEY-----'"
-            />
-          </div>
-          <div class="toggle-row">
-            <div class="toggle-row-text">
-              <span class="toggle-row-label">允许不安全（allow_insecure）</span>
-              <span class="toggle-row-desc">仅测试环境使用，生产环境请保持关闭</span>
-            </div>
-            <ToggleSwitch
-              v-model="httpAllowInsecure"
-              label="允许不安全"
-            />
-          </div>
-          <p class="field-hint">
-            证书和私钥会加密保存并由 Panel 以内联 TLS 配置下发 Agent；启用 TLS 后经 UI 无法退回明文，编辑时两个字段必须一起替换。
-          </p>
-        </div>
+          v-model:allow-insecure="httpAllowInsecure"
+          v-model:certificate="tlsCertificate"
+          v-model:private-key="tlsPrivateKey"
+          v-model:server-name="tlsServerName"
+          :is-edit="isEdit"
+        />
 
-        <div
+        <SocksSection
           v-else-if="protocol === 'socks'"
-          class="settings-box"
-        >
-          <div class="section-label">
-            SOCKS5
-          </div>
-          <p class="protocol-note">
-            SOCKS5 节点无需协议设置，Panel 会为每个用户自动分配独立的用户名和密码进行鉴权，并按用户归属流量与设备。
-          </p>
-        </div>
+        />
       </section>
 
       <p class="text-secondary tip">
@@ -1557,55 +766,6 @@ async function submit() {
   gap: 18px;
 }
 
-.advanced-toggle {
-  display: flex;
-  width: 100%;
-  min-height: 38px;
-  align-items: center;
-  gap: var(--spacing-sm);
-  padding: 0 12px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-muted);
-  color: var(--color-text);
-  font-size: 13px;
-  font-weight: 580;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.14s ease;
-}
-
-.advanced-toggle:hover {
-  border-color: var(--color-border-strong);
-}
-
-.advanced-summary {
-  margin-left: auto;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.advanced-chevron {
-  flex: none;
-  color: var(--color-text-secondary);
-  transition: transform 0.15s ease;
-}
-
-.advanced-chevron.open {
-  transform: rotate(180deg);
-}
-
-.advanced-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-muted);
-}
-
 .form-section {
   display: flex;
   flex-direction: column;
@@ -1636,59 +796,12 @@ async function submit() {
   color: var(--color-text);
 }
 
-.step-title span,
-.protocol-note,
-.reality-actions p,
-.public-key > span {
+.step-title span {
   color: var(--color-text-secondary);
   font-size: 12px;
 }
 
-.section-label {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.protocol-note,
-.reality-actions p {
-  margin: 0;
-}
-
-.reality-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-md);
-  padding: 12px 14px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-}
-
-.reality-actions > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.public-key {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-xs);
-  padding: var(--spacing-sm);
-  border: 1px solid var(--color-success-border);
-  border-radius: var(--radius-md);
-  background: var(--color-success-soft);
-  min-width: 0;
-}
-
-.public-key :deep(.copy-text) {
-  justify-content: space-between;
-}
-
+/* 协议子组件根节点带本组件 scope，这里的盒模型规则继续命中。 */
 .settings-box {
   display: flex;
   flex-direction: column;
@@ -1697,61 +810,6 @@ async function submit() {
   border-radius: var(--radius-md);
   padding: 14px 16px;
   background: var(--color-surface-muted);
-}
-
-.port-field {
-  flex: 0 1 110px !important;
-}
-
-.rate-field {
-  flex: 0 1 96px !important;
-}
-
-.status-field {
-  flex: 0 1 150px !important;
-}
-
-.status-toggle {
-  padding: 0 var(--spacing-sm);
-  min-height: var(--control-height);
-  border-top: 0;
-  border-radius: var(--radius-sm);
-}
-
-.status-toggle .toggle-row-label {
-  font-weight: 400;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-}
-
-.method-field {
-  max-width: 360px;
-}
-
-.field-hint {
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-
-.hop-warning,
-.field-warning {
-  padding: var(--spacing-sm);
-  border: 1px solid var(--color-warning-border);
-  border-radius: var(--radius-md);
-  background: var(--color-warning-soft);
-  color: var(--color-warning);
-}
-
-.chain-entry-field {
-  margin-top: var(--spacing-sm);
-  padding-top: var(--spacing-sm);
-  border-top: 1px dashed var(--color-border);
-}
-
-.public-key :deep(.value) {
-  font-size: var(--font-size-sm);
 }
 
 .tip {
@@ -1768,26 +826,8 @@ async function submit() {
 }
 
 @media (max-width: 560px) {
-  .form-row,
-  .reality-actions {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .port-field,
-  .status-field,
-  .rate-field,
-  .method-field {
-    flex-basis: auto !important;
-    max-width: none;
-  }
-
   .settings-box {
     padding: 12px;
-  }
-
-  .advanced-summary {
-    display: none;
   }
 }
 </style>
