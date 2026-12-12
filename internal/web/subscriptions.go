@@ -141,7 +141,8 @@ func (h *Handler) subscriptionURL(r *http.Request, token string) (string, error)
 }
 
 func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Request, token string) {
-	u, err := h.repo.ResolveSubscription(r.Context(), adminauth.HashToken(token))
+	tokenHash := adminauth.HashToken(token)
+	u, err := h.repo.ResolveSubscription(r.Context(), tokenHash)
 	if err != nil {
 		writeErr(w, errNotFound("subscription not found"))
 		return
@@ -151,47 +152,13 @@ func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Reques
 		writeErr(w, errForbidden("subscription is unavailable"))
 		return
 	}
-	repoNodes, err := h.repo.ListSubscriptionNodes(r.Context(), u.ID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	nodes := make([]subscription.Node, 0, len(repoNodes))
-	for _, n := range repoNodes {
-		subNode, ok, err := h.renderableSubscriptionNode(n.Node)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		if !ok {
-			continue
-		}
-		nodes = append(nodes, subNode)
-	}
-	flag := r.URL.Query().Get("flag")
+	flag := subscriptionFormat(r)
 	if flag == "" {
-		ua := strings.ToLower(r.UserAgent())
-		if strings.Contains(ua, "clash") || strings.Contains(ua, "mihomo") || strings.Contains(ua, "flclash") || strings.Contains(ua, "nekobox") {
-			flag = "clash-meta"
-		} else {
-			flag = "general"
-		}
-	}
-	if flag != "general" && flag != "clash-meta" {
 		writeErr(w, errInvalid("unknown subscription format"))
 		return
 	}
-	skipNode := func(n subscription.Node, err error) {
-		h.logger.Warn("skipping unrenderable node in subscription", "user_id", u.ID, "node_id", n.ID, "error", err)
-	}
-	customSources, err := h.customSourcesForUser(r.Context(), u.ID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	skipCustom := func(sourceID int64, item string, err error) {
-		h.logger.Warn("skipping unrenderable custom node entry in subscription", "user_id", u.ID, "custom_node_id", sourceID, "error", err)
-	}
+	// Quota and naming headers are computed fresh on every request, including
+	// 304 and cache-hit responses; only the rendered body is cached.
 	w.Header().Set("Subscription-Userinfo", subscriptionUserinfo(u))
 	name, err := h.repo.GetSettingOr(r.Context(), settingSubscribeName, "")
 	if err != nil {
@@ -202,24 +169,91 @@ func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Reques
 		w.Header().Set("Profile-Title", "base64:"+base64.StdEncoding.EncodeToString([]byte(name)))
 		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
 	}
+	// The epoch is read once per request so get and put share one key; a bump
+	// landing mid-request invalidates this entry on the next request.
+	key := subscriptionCacheKey(tokenHash, flag, repo.ContentEpoch())
+	entry, ok := h.subCache.get(key)
+	if !ok {
+		body, err := h.renderSubscriptionBody(r.Context(), u, flag)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		entry = h.subCache.put(key, body)
+	}
+	w.Header().Set("Content-Type", subscriptionContentType(flag))
+	w.Header().Set("ETag", entry.etag)
+	if ifNoneMatchMatches(r.Header.Get("If-None-Match"), entry.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(entry.body)
+}
+
+// subscriptionFormat resolves the requested output format: the explicit flag
+// query parameter, or UA negotiation when absent. An empty result means the
+// requested format is unknown.
+func subscriptionFormat(r *http.Request) string {
+	flag := r.URL.Query().Get("flag")
+	if flag == "" {
+		ua := strings.ToLower(r.UserAgent())
+		if strings.Contains(ua, "clash") || strings.Contains(ua, "mihomo") || strings.Contains(ua, "flclash") || strings.Contains(ua, "nekobox") {
+			return "clash-meta"
+		}
+		return "general"
+	}
+	if flag != "general" && flag != "clash-meta" {
+		return ""
+	}
+	return flag
+}
+
+func subscriptionContentType(flag string) string {
+	if flag == "clash-meta" {
+		return "text/yaml; charset=utf-8"
+	}
+	return "text/plain; charset=utf-8"
+}
+
+// renderSubscriptionBody performs the full subscription render: authorized
+// nodes, custom sources, then the format-specific renderer. Unrenderable
+// nodes and custom entries are skipped with a warning; a returned error must
+// fail the response instead of reaching the cache.
+func (h *Handler) renderSubscriptionBody(ctx context.Context, u repo.User, flag string) ([]byte, error) {
+	repoNodes, err := h.repo.ListSubscriptionNodes(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]subscription.Node, 0, len(repoNodes))
+	for _, n := range repoNodes {
+		subNode, ok, err := h.renderableSubscriptionNode(n.Node)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		nodes = append(nodes, subNode)
+	}
+	customSources, err := h.customSourcesForUser(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	skipNode := func(n subscription.Node, err error) {
+		h.logger.Warn("skipping unrenderable node in subscription", "user_id", u.ID, "node_id", n.ID, "error", err)
+	}
+	skipCustom := func(sourceID int64, item string, err error) {
+		h.logger.Warn("skipping unrenderable custom node entry in subscription", "user_id", u.ID, "custom_node_id", sourceID, "error", err)
+	}
+	user := subscription.User{ID: u.ID, UUID: u.UUID}
 	if flag == "general" {
-		body := subscription.RenderGeneralLinksMerged(h.appKey, subscription.User{ID: u.ID, UUID: u.UUID}, nodes, customSources, skipNode, skipCustom)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte(body))
-		return
+		return []byte(subscription.RenderGeneralLinksMerged(h.appKey, user, nodes, customSources, skipNode, skipCustom)), nil
 	}
-	template, err := h.repo.GetSettingOr(r.Context(), settingClashTemplate, subscription.DefaultClashMetaTemplate)
+	template, err := h.repo.GetSettingOr(ctx, settingClashTemplate, subscription.DefaultClashMetaTemplate)
 	if err != nil {
-		writeErr(w, err)
-		return
+		return nil, err
 	}
-	body, err := subscription.RenderClashFilteredMerged(h.appKey, subscription.User{ID: u.ID, UUID: u.UUID}, template, nodes, customSources, skipNode, skipCustom)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
-	_, _ = w.Write(body)
+	return subscription.RenderClashFilteredMerged(h.appKey, user, template, nodes, customSources, skipNode, skipCustom)
 }
 
 // renderableSubscriptionNode converts a stored node into the subscription

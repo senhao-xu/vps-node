@@ -725,7 +725,8 @@ func TestGroupCustomNodeEntryScopeMatrix(t *testing.T) {
 
 // A group-only user's subscription render honors the group entry whitelist.
 func TestSubscriptionGroupWhitelistRender(t *testing.T) {
-	e := newTestEnv(t)
+	clock := newFakeClock()
+	e := newSubscriptionCacheTestEnv(t, clock)
 	cookie := e.login(t)
 	user := e.seedUser(t, "group-render")
 	resp, body := e.do(t, "POST", "/api/users/"+formatID(user)+"/subscription", nil, cookie)
@@ -793,6 +794,7 @@ func TestSubscriptionGroupWhitelistRender(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("clear group whitelist: %d %s", resp.StatusCode, body)
 	}
+	clock.advance(subscriptionCacheTestTTL)
 	resp, body = e.do(t, "GET", link+"?flag=general", nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("general after clear: %d %s", resp.StatusCode, body)

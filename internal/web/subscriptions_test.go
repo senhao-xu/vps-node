@@ -263,7 +263,8 @@ func TestSubscriptionNegotiationAndLogging(t *testing.T) {
 }
 
 func TestSubscriptionIPv6EntryRendering(t *testing.T) {
-	e := newTestEnv(t)
+	clock := newFakeClock()
+	e := newSubscriptionCacheTestEnv(t, clock)
 	cookie := e.login(t)
 	ctx := context.Background()
 	server := e.seedServer(t, "ipv6")
@@ -306,6 +307,7 @@ func TestSubscriptionIPv6EntryRendering(t *testing.T) {
 	if err := e.repo.UpdateNodeAndBump(ctx, node, server, "hk01.example.com", "hk-ss", "shadowsocks", "2001:db8::1", false, 443, `{"cipher":"2022-blake3-aes-128-gcm"}`, nil, 1, "[]", nil, nil, "", nil); err != nil {
 		t.Fatal(err)
 	}
+	clock.advance(subscriptionCacheTestTTL)
 	if text := render(); strings.Contains(text, "[2001:db8::1]:443") {
 		t.Fatalf("disabled IPv6 must not add an entry, got %q", text)
 	}

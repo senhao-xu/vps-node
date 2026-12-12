@@ -19,11 +19,15 @@ func (r *Repo) SetSetting(ctx context.Context, key, value string) error {
 		`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
 		 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
 		key, value, nowUnix())
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) SetSettings(ctx context.Context, values map[string]string) error {
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		for key, value := range values {
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
@@ -34,6 +38,11 @@ func (r *Repo) SetSettings(ctx context.Context, values map[string]string) error 
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) ListSettings(ctx context.Context) (map[string]string, error) {

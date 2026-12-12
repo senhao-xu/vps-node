@@ -271,6 +271,7 @@ func (r *Repo) ResetUserTrafficAndBump(ctx context.Context, userID int64) (User,
 
 func (r *Repo) SetUserNodesAndBump(ctx context.Context, userID int64, nodeIDs []int64) ([]int64, error) {
 	unique := dedupeInt64(nodeIDs)
+	mutated := false
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		if _, err := getUserExec(ctx, tx, userID); err != nil {
 			return err
@@ -286,6 +287,7 @@ func (r *Repo) SetUserNodesAndBump(ctx context.Context, userID int64, nodeIDs []
 			// group-inherited grants.
 			return nil
 		}
+		mutated = true
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ?`, userID); err != nil {
 			return mapErr(err)
 		}
@@ -302,11 +304,15 @@ func (r *Repo) SetUserNodesAndBump(ctx context.Context, userID int64, nodeIDs []
 	if err != nil {
 		return nil, err
 	}
+	if mutated {
+		BumpContentEpoch()
+	}
 	return unique, nil
 }
 
 func (r *Repo) SetNodeUsersAndBump(ctx context.Context, nodeID int64, userIDs []int64) ([]int64, error) {
 	unique := dedupeInt64(userIDs)
+	mutated := false
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		serverID, err := nodeServerIDExec(ctx, tx, nodeID)
 		if err != nil {
@@ -355,6 +361,7 @@ func (r *Repo) SetNodeUsersAndBump(ctx context.Context, nodeID int64, userIDs []
 		if len(removed) == 0 && len(added) == 0 {
 			return nil
 		}
+		mutated = true
 
 		if len(removed) > 0 {
 			if _, err := tx.ExecContext(ctx,
@@ -374,6 +381,9 @@ func (r *Repo) SetNodeUsersAndBump(ctx context.Context, nodeID int64, userIDs []
 	})
 	if err != nil {
 		return nil, err
+	}
+	if mutated {
+		BumpContentEpoch()
 	}
 	return unique, nil
 }
@@ -407,6 +417,7 @@ func (r *Repo) CreateNodeAndBump(ctx context.Context, n NewNode) (int64, error) 
 	if err != nil {
 		return 0, err
 	}
+	BumpContentEpoch()
 	return id, nil
 }
 
@@ -551,7 +562,7 @@ func bumpServersExec(ctx context.Context, q execer, serverIDs ...int64) error {
 }
 
 func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, address, name, protocol, ipv6Address string, ipv6Enabled bool, port int, settings string, secretEnc []byte, rate float64, tags string, chainNodeID *int64, chainCustomNodeID *int64, chainCustomEntryKey string, status *string) error {
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		// Chain exit references are re-validated inside the write transaction
 		// so a concurrent disable/delete of the target cannot slip past the
 		// handler's pre-check. Unlinking (nil) needs no validation, and an
@@ -622,10 +633,15 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 		}
 		return bumpServersExec(ctx, tx, affected...)
 	})
+	if err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) DeleteNodeAndBump(ctx context.Context, nodeID, serverID int64) error {
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		// Re-check inside the write transaction: a node that is still the
 		// chain exit of an entry node must not be deleted (409 semantics).
 		var ref int
@@ -657,6 +673,11 @@ func (r *Repo) DeleteNodeAndBump(ctx context.Context, nodeID, serverID int64) er
 		}
 		return bumpServersExec(ctx, tx, affected...)
 	})
+	if err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) UpdateServerAndBump(ctx context.Context, id int64, name, status string, inventory ServerInventory) (Server, error) {
@@ -665,6 +686,7 @@ func (r *Repo) UpdateServerAndBump(ctx context.Context, id int64, name, status s
 	if inventory.ExpiresAt != nil {
 		expiresAt = inventory.ExpiresAt.Unix()
 	}
+	statusChanged := false
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		existing, err := getServerExec(ctx, tx, id)
 		if err != nil {
@@ -680,9 +702,11 @@ func (r *Repo) UpdateServerAndBump(ctx context.Context, id int64, name, status s
 			return ErrNotFound
 		}
 		// Status is the only server field the agent config payload reads
-		// (disabled → 403 on config pull); inventory and display columns
-		// never reach the agent, so only a status change forces a resync.
+		// (disabled → 403 on config pull), and the only one the subscription
+		// render reads too (a disabled server's nodes leave every sub), so
+		// only a status change forces a resync or a content-epoch bump.
 		if existing.Status != status {
+			statusChanged = true
 			if err := bumpRevisionExec(ctx, tx, id); err != nil {
 				return err
 			}
@@ -693,11 +717,14 @@ func (r *Repo) UpdateServerAndBump(ctx context.Context, id int64, name, status s
 	if err != nil {
 		return Server{}, err
 	}
+	if statusChanged {
+		BumpContentEpoch()
+	}
 	return s, nil
 }
 
 func (r *Repo) DeleteServerCascade(ctx context.Context, id int64) error {
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		// Nodes on other servers may chain into this server's nodes; the
 		// chain_node_id FK (NO ACTION) would otherwise block the cascade.
 		// Unlink them and bump their servers so the entry agents resync.
@@ -762,4 +789,9 @@ func (r *Repo) DeleteServerCascade(ctx context.Context, id int64) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }

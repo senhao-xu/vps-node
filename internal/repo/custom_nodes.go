@@ -91,6 +91,7 @@ func (r *Repo) CreateCustomNode(ctx context.Context, n NewCustomNode) (int64, er
 	if err != nil {
 		return 0, mapErr(err)
 	}
+	BumpContentEpoch()
 	return res.LastInsertId()
 }
 
@@ -155,19 +156,28 @@ func (r *Repo) ListActiveCustomNodesByUser(ctx context.Context, userID int64) ([
 // (e.g. User-Agent or TLS verification changes), never merely for toggling
 // auto-refresh settings.
 func (r *Repo) UpdateCustomNode(ctx context.Context, id int64, p UpdateCustomNodeParams) error {
-	return updateCustomNodeExec(ctx, r.DB, id, p)
+	if err := updateCustomNodeExec(ctx, r.DB, id, p); err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 // UpdateCustomNodeAndBump applies a full edit and bumps the revision of every
 // server whose nodes chain through this source, in the SAME transaction so the
 // agent re-render is atomic with the edit. Unknown id → ErrNotFound.
 func (r *Repo) UpdateCustomNodeAndBump(ctx context.Context, id int64, p UpdateCustomNodeParams) error {
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		if err := updateCustomNodeExec(ctx, tx, id, p); err != nil {
 			return err
 		}
 		return bumpServersChainingCustomNodeExec(ctx, tx, id)
 	})
+	if err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func updateCustomNodeExec(ctx context.Context, q execer, id int64, p UpdateCustomNodeParams) error {
@@ -236,7 +246,11 @@ func (r *Repo) UpdateCustomNodeCacheAndBump(ctx context.Context, id int64, prev 
 	if !prev.FetchedAt.IsZero() {
 		prevFetchedAt = prev.FetchedAt.Unix()
 	}
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	// Only refreshed content that actually differs from the previous cache
+	// invalidates cached subscription bodies; silent no-op refreshes (the
+	// common case for the background worker) must leave the epoch untouched.
+	changed := content != prev.CachedContent
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
 			`UPDATE custom_nodes SET cached_content = ?, cached_userinfo = ?, fetched_at = ?
 			 WHERE id = ? AND source_type = ? AND updated_at = ? AND content_enc = ?
@@ -250,11 +264,18 @@ func (r *Repo) UpdateCustomNodeCacheAndBump(ctx context.Context, id int64, prev 
 		if rowsAffected(res) == 0 {
 			return ErrStaleCustomNodeCache
 		}
-		if content != prev.CachedContent {
+		if changed {
 			return bumpServersChainingCustomNodeExec(ctx, tx, id)
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if changed {
+		BumpContentEpoch()
+	}
+	return nil
 }
 
 // UpdateCustomNodeCache stores the last successful upstream fetch and its
@@ -394,7 +415,7 @@ func (r *Repo) DeleteCustomNodeEntryOverride(ctx context.Context, customNodeID i
 // parent custom node has been concurrently deleted (missing row or failed FK)
 // the write surfaces as ErrNotFound so the handler answers 404, never a 500.
 func (r *Repo) UpsertCustomNodeEntryOverrideAndBump(ctx context.Context, customNodeID int64, entryKey, nameOverride, serverOverride string) error {
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		// Deterministic existence check inside the tx: a concurrent delete must
 		// map to 404 not_found instead of a raw FOREIGN KEY constraint error.
 		var one int
@@ -409,12 +430,17 @@ func (r *Repo) UpsertCustomNodeEntryOverrideAndBump(ctx context.Context, customN
 		}
 		return bumpServersChainingCustomNodeExec(ctx, tx, customNodeID)
 	})
+	if err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 // DeleteCustomNodeEntryOverrideAndBump removes a per-entry override (idempotent)
 // and bumps the revision of every chained server in the SAME transaction.
 func (r *Repo) DeleteCustomNodeEntryOverrideAndBump(ctx context.Context, customNodeID int64, entryKey string) error {
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM custom_node_entry_overrides WHERE custom_node_id = ? AND entry_key = ?`,
 			customNodeID, entryKey); err != nil {
@@ -422,6 +448,11 @@ func (r *Repo) DeleteCustomNodeEntryOverrideAndBump(ctx context.Context, customN
 		}
 		return bumpServersChainingCustomNodeExec(ctx, tx, customNodeID)
 	})
+	if err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func upsertCustomNodeEntryOverrideExec(ctx context.Context, q execer, customNodeID int64, entryKey, nameOverride, serverOverride string) error {
@@ -443,18 +474,18 @@ func upsertCustomNodeEntryOverrideExec(ctx context.Context, q execer, customNode
 }
 
 func (r *Repo) DeleteCustomNode(ctx context.Context, id int64) error {
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		// Re-check inside the write transaction: a source that is still the
 		// external chain exit of a node must not be deleted (409 semantics).
 		var ref int
-		err := tx.QueryRowContext(ctx,
+		txErr := tx.QueryRowContext(ctx,
 			`SELECT 1 FROM nodes WHERE chain_custom_node_id = ? LIMIT 1`, id).Scan(&ref)
 		switch {
-		case err == nil:
+		case txErr == nil:
 			return ErrChainTargetReferenced
-		case errors.Is(err, sql.ErrNoRows):
+		case errors.Is(txErr, sql.ErrNoRows):
 		default:
-			return mapErr(err)
+			return mapErr(txErr)
 		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM custom_nodes WHERE id = ?`, id)
 		if err != nil {
@@ -465,13 +496,18 @@ func (r *Repo) DeleteCustomNode(ctx context.Context, id int64) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 // --- user_custom_nodes authorization (mirrors user_nodes.go semantics) ---
 
 func (r *Repo) SetUserCustomNodes(ctx context.Context, userID int64, customNodeIDs []int64) error {
 	unique := dedupeInt64(customNodeIDs)
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_custom_nodes WHERE user_id = ?`, userID); err != nil {
 			return mapErr(err)
 		}
@@ -485,6 +521,11 @@ func (r *Repo) SetUserCustomNodes(ctx context.Context, userID int64, customNodeI
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) AuthorizeUserCustomNode(ctx context.Context, userID, customNodeID int64) error {
@@ -492,12 +533,20 @@ func (r *Repo) AuthorizeUserCustomNode(ctx context.Context, userID, customNodeID
 		`INSERT INTO user_custom_nodes (user_id, custom_node_id, created_at) VALUES (?, ?, ?)
 		 ON CONFLICT (user_id, custom_node_id) DO NOTHING`,
 		userID, customNodeID, nowUnix())
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) RevokeUserCustomNode(ctx context.Context, userID, customNodeID int64) error {
 	_, err := r.DB.ExecContext(ctx, `DELETE FROM user_custom_nodes WHERE user_id = ? AND custom_node_id = ?`, userID, customNodeID)
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) ListCustomNodeIDsByUser(ctx context.Context, userID int64) ([]int64, error) {
@@ -552,7 +601,7 @@ func (r *Repo) ListCustomNodeEntryKeysByUser(ctx context.Context, userID int64) 
 // this method only drops blanks and duplicates.
 func (r *Repo) SetUserCustomNodesAndEntries(ctx context.Context, userID int64, customNodeIDs []int64, entries map[int64][]string) error {
 	unique := dedupeInt64(customNodeIDs)
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_custom_nodes WHERE user_id = ?`, userID); err != nil {
 			return mapErr(err)
 		}
@@ -583,6 +632,11 @@ func (r *Repo) SetUserCustomNodesAndEntries(ctx context.Context, userID int64, c
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func dedupeStrings(values []string) []string {

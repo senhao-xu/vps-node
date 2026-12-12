@@ -147,12 +147,20 @@ func (r *Repo) UpdateServer(ctx context.Context, id int64, name, status string) 
 	_, err := r.DB.ExecContext(ctx,
 		`UPDATE servers SET name = ?, status = ?, updated_at = ? WHERE id = ?`,
 		name, status, nowUnix(), id)
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) SetServerStatus(ctx context.Context, id int64, status string) error {
 	_, err := r.DB.ExecContext(ctx, `UPDATE servers SET status = ?, updated_at = ? WHERE id = ?`, status, nowUnix(), id)
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) UpdateServerMetrics(ctx context.Context, id int64, cpu, memory, disk float64, uptimeSeconds int64, seenAt time.Time) error {
@@ -165,7 +173,11 @@ func (r *Repo) UpdateServerMetrics(ctx context.Context, id int64, cpu, memory, d
 
 func (r *Repo) DeleteServer(ctx context.Context, id int64) error {
 	_, err := r.DB.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id)
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func scanServer(scan func(dest ...any) error) (Server, error) {

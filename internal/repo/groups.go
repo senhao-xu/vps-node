@@ -247,15 +247,19 @@ func insertGroupGrantsExec(ctx context.Context, q execer, groupID int64, nodeIDs
 
 // UpdateGroupAndBump replaces a group's name/description and full grant sets.
 // When the group has members, every server owning an added or removed node
-// gets its revision bumped in the same tx (revocation must be atomic).
+// gets its revision bumped in the same tx (revocation must be atomic) and the
+// subscription content epoch is bumped (grant and whitelist changes are
+// subscription-visible even when no managed node is involved).
 func (r *Repo) UpdateGroupAndBump(ctx context.Context, id int64, p GroupParams) error {
 	nodeIDs := dedupeInt64(p.NodeIDs)
 	customNodeIDs := dedupeInt64(p.CustomNodeIDs)
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	hasMembers := false
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		current, err := getGroupExec(ctx, tx, id)
 		if err != nil {
 			return err
 		}
+		hasMembers = current.UserCount > 0
 		now := nowUnix()
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE permission_groups SET name = ?, description = ?, updated_at = ? WHERE id = ?`,
@@ -280,16 +284,26 @@ func (r *Repo) UpdateGroupAndBump(ctx context.Context, id int64, p GroupParams) 
 		changed := symmetricDiff(current.NodeIDs, nodeIDs)
 		return bumpServersOfNodesExec(ctx, tx, changed)
 	})
+	if err != nil {
+		return err
+	}
+	if hasMembers {
+		BumpContentEpoch()
+	}
+	return nil
 }
 
 // DeleteGroupAndBump removes a group; members lose its grants, so servers of
-// its nodes are bumped when it had members.
+// its nodes are bumped and the subscription content epoch advances when it
+// had members.
 func (r *Repo) DeleteGroupAndBump(ctx context.Context, id int64) error {
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	hasMembers := false
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		current, err := getGroupExec(ctx, tx, id)
 		if err != nil {
 			return err
 		}
+		hasMembers = current.UserCount > 0
 		if _, err := tx.ExecContext(ctx, `DELETE FROM permission_groups WHERE id = ?`, id); err != nil {
 			return mapErr(err)
 		}
@@ -298,6 +312,13 @@ func (r *Repo) DeleteGroupAndBump(ctx context.Context, id int64) error {
 		}
 		return bumpServersOfNodesExec(ctx, tx, current.NodeIDs)
 	})
+	if err != nil {
+		return err
+	}
+	if hasMembers {
+		BumpContentEpoch()
+	}
+	return nil
 }
 
 func bumpServersOfNodesExec(ctx context.Context, q execer, nodeIDs []int64) error {
@@ -420,6 +441,7 @@ func (r *Repo) ListGroupsByIDs(ctx context.Context, ids []int64) ([]Group, error
 // Servers of the group's nodes are bumped only when membership changed.
 func (r *Repo) SetGroupUsersAndBump(ctx context.Context, groupID int64, userIDs []int64) ([]int64, error) {
 	unique := dedupeInt64(userIDs)
+	mutated := false
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		group, err := getGroupExec(ctx, tx, groupID)
 		if err != nil {
@@ -433,6 +455,7 @@ func (r *Repo) SetGroupUsersAndBump(ctx context.Context, groupID int64, userIDs 
 		if len(changed) == 0 {
 			return nil
 		}
+		mutated = true
 		next := make(map[int64]bool, len(unique))
 		for _, id := range unique {
 			next[id] = true
@@ -456,6 +479,9 @@ func (r *Repo) SetGroupUsersAndBump(ctx context.Context, groupID int64, userIDs 
 	if err != nil {
 		return nil, err
 	}
+	if mutated {
+		BumpContentEpoch()
+	}
 	return unique, nil
 }
 
@@ -463,9 +489,10 @@ func (r *Repo) SetGroupUsersAndBump(ctx context.Context, groupID int64, userIDs 
 // It writes only the added/removed membership rows (unchanged members keep
 // their created_at) and bumps only the servers owning nodes of groups whose
 // membership actually changed — a group carrying only custom-node grants
-// never touches an agent.
+// never touches an agent, but any membership change refreshes subscriptions.
 func (r *Repo) SetUserGroupsAndBump(ctx context.Context, userID int64, groupIDs []int64) ([]int64, error) {
 	unique := dedupeInt64(groupIDs)
+	mutated := false
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		if _, err := getUserExec(ctx, tx, userID); err != nil {
 			return err
@@ -478,6 +505,7 @@ func (r *Repo) SetUserGroupsAndBump(ctx context.Context, userID int64, groupIDs 
 		if len(changed) == 0 {
 			return nil
 		}
+		mutated = true
 		next := make(map[int64]bool, len(unique))
 		for _, id := range unique {
 			next[id] = true
@@ -500,6 +528,9 @@ func (r *Repo) SetUserGroupsAndBump(ctx context.Context, userID int64, groupIDs 
 	})
 	if err != nil {
 		return nil, err
+	}
+	if mutated {
+		BumpContentEpoch()
 	}
 	return unique, nil
 }

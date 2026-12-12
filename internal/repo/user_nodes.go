@@ -8,7 +8,7 @@ import (
 
 func (r *Repo) SetUserNodes(ctx context.Context, userID int64, nodeIDs []int64) error {
 	unique := dedupeInt64(nodeIDs)
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ?`, userID); err != nil {
 			return mapErr(err)
 		}
@@ -22,6 +22,11 @@ func (r *Repo) SetUserNodes(ctx context.Context, userID int64, nodeIDs []int64) 
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) AuthorizeUserNode(ctx context.Context, userID, nodeID int64) error {
@@ -29,12 +34,20 @@ func (r *Repo) AuthorizeUserNode(ctx context.Context, userID, nodeID int64) erro
 		`INSERT INTO user_nodes (user_id, node_id, created_at) VALUES (?, ?, ?)
 		 ON CONFLICT (user_id, node_id) DO NOTHING`,
 		userID, nodeID, nowUnix())
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) RevokeUserNode(ctx context.Context, userID, nodeID int64) error {
 	_, err := r.DB.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ? AND node_id = ?`, userID, nodeID)
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) ListNodeIDsByUser(ctx context.Context, userID int64) ([]int64, error) {

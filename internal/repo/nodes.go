@@ -134,6 +134,7 @@ func (r *Repo) CreateNode(ctx context.Context, n NewNode) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	BumpContentEpoch()
 	return id, nil
 }
 
@@ -229,17 +230,29 @@ func (r *Repo) UpdateNodeSpec(ctx context.Context, id int64, address, name, ipv6
 	_, err := r.DB.ExecContext(ctx,
 		`UPDATE nodes SET address = ?, ipv6_enabled = ?, ipv6_address = ?, name = ?, port = ?, protocol_settings = ?, secret_enc = ?, rate = ?, tags = ?, updated_at = ? WHERE id = ?`,
 		address, ipv6EnabledInt(ipv6Enabled), ipv6Address, name, port, settings, secretEnc, rate, tags, nowUnix(), id)
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) SetNodeStatus(ctx context.Context, id int64, status string) error {
 	_, err := r.DB.ExecContext(ctx, `UPDATE nodes SET status = ?, updated_at = ? WHERE id = ?`, status, nowUnix(), id)
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 func (r *Repo) DeleteNode(ctx context.Context, id int64) error {
 	_, err := r.DB.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id)
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	BumpContentEpoch()
+	return nil
 }
 
 // ErrChainCycle is returned when a requested chain_node_id would close a

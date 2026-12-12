@@ -48,6 +48,9 @@ type Options struct {
 	AgentHeartbeatInterval time.Duration
 	AgentSyncInterval      time.Duration
 	AgentTrafficInterval   time.Duration
+
+	// Now overrides time.Now for subscription cache expiry decisions (tests).
+	Now func() time.Time
 }
 
 type Handler struct {
@@ -66,6 +69,7 @@ type Handler struct {
 	agentTrafficIntervalSeconds   int
 
 	publicIPRefresh publicIPRefreshTracker
+	subCache        *subscriptionCache
 }
 
 type ctxKey int
@@ -85,6 +89,10 @@ func New(o Options) (http.Handler, error) {
 		}
 		ipLimiter = adminauth.NewLimiter(ipMax, o.Limiter.Window, o.Limiter.Lockout)
 	}
+	nowFn := o.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	h := &Handler{
 		db:            o.DB,
 		repo:          o.Repo,
@@ -95,6 +103,7 @@ func New(o Options) (http.Handler, error) {
 		logger:        logger,
 		adminUsername: o.AdminUsername,
 		adminPassword: o.AdminPassword,
+		subCache:      newSubscriptionCache(nowFn),
 
 		agentHeartbeatIntervalSeconds: intervalSeconds(o.AgentHeartbeatInterval, defaultHeartbeatIntervalSeconds),
 		agentSyncIntervalSeconds:      intervalSeconds(o.AgentSyncInterval, defaultSyncIntervalSeconds),

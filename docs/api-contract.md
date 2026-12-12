@@ -840,6 +840,22 @@ The default endpoint is `/s/:token`. It supports
 Matching Clash/Mihomo user agents select Clash Meta automatically. Invalid credentials return
 `404`; unavailable users return `403`. Responses contain only eligible authorized nodes.
 
+Successful responses carry a strong `ETag` (quoted SHA-256 of the rendered body) and honor
+`If-None-Match` (RFC 7232 weak comparison, `*` and comma lists accepted) with `304 Not
+Modified` and an empty body. `304` responses still carry the fresh `Subscription-Userinfo`
+quota header and `ETag` (Go's HTTP server additionally strips entity headers such as
+`Content-Type` from wire-level `304` responses, per RFC 7232). The rendered body is cached
+in memory per `(token, resolved format)` — general and Clash clients never share an entry.
+Every subscription-visible content change (node create/update/delete, user↔node grant or
+revoke, group grant or membership change, custom source create/update/delete or upstream
+refresh that actually changed its content, server status change or delete, Clash template
+edit) bumps a process-global content epoch that is part of the cache key, so changes appear
+in the output immediately; the ~25–30s entry TTL is only a safety net for missed paths and
+is never the reason a client waits. The `Subscription-Userinfo`
+header is always recomputed from the database on every request, including cache hits and
+`304`s, because traffic quotas change with each ingest. Error responses (`400`, `403`, `404`,
+render failures) are never cached.
+
 A node with `ipv6_enabled` and a non-empty `ipv6_address` different from `address` renders a
 second entry named `{name}-v6` whose host is `ipv6_address`; `port`, protocol parameters and
 credentials are identical to the primary entry. Both entries share the node's single inbound, so

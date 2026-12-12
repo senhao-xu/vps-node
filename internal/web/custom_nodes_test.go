@@ -94,7 +94,8 @@ func TestCustomNodeCRUDAPI(t *testing.T) {
 }
 
 func TestCustomNodeSubscriptionMerge(t *testing.T) {
-	e := newTestEnv(t)
+	clock := newFakeClock()
+	e := newSubscriptionCacheTestEnv(t, clock)
 	cookie := e.login(t)
 	user := e.seedUser(t, "cn-merge")
 	resp, body := e.do(t, "POST", "/api/users/"+formatID(user)+"/subscription", nil, cookie)
@@ -165,9 +166,11 @@ func TestCustomNodeSubscriptionMerge(t *testing.T) {
 	if ids := got["custom_node_ids"].([]any); len(ids) != 1 {
 		t.Fatalf("authorize response: %s", body)
 	}
+	clock.advance(subscriptionCacheTestTTL)
 	if !strings.Contains(fetchGeneral(), customLink) {
 		t.Fatalf("general subscription must contain the link verbatim: %s", fetchGeneral())
 	}
+	clock.advance(subscriptionCacheTestTTL)
 	if !clashHasProxy("ext-node") {
 		t.Fatal("clash subscription must contain the parsed proxy")
 	}
@@ -190,6 +193,7 @@ func TestCustomNodeSubscriptionMerge(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatal(body)
 	}
+	clock.advance(subscriptionCacheTestTTL)
 	if strings.Contains(fetchGeneral(), "ext-node") || clashHasProxy("ext-node") {
 		t.Fatal("disabled custom node must not render")
 	}
@@ -203,6 +207,7 @@ func TestCustomNodeSubscriptionMerge(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatal(body)
 	}
+	clock.advance(subscriptionCacheTestTTL)
 	if strings.Contains(fetchGeneral(), "ext-node") || clashHasProxy("ext-node") {
 		t.Fatal("revoked custom node must not render")
 	}
@@ -228,7 +233,8 @@ func TestCustomNodeSubscriptionMerge(t *testing.T) {
 }
 
 func TestUserCustomNodeEntryAuthorization(t *testing.T) {
-	e := newTestEnv(t)
+	clock := newFakeClock()
+	e := newSubscriptionCacheTestEnv(t, clock)
 	cookie := e.login(t)
 	user := e.seedUser(t, "cn-entries")
 	resp, body := e.do(t, "POST", "/api/users/"+formatID(user)+"/subscription", nil, cookie)
@@ -340,10 +346,12 @@ func TestUserCustomNodeEntryAuthorization(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("whitelist: %d %s", resp.StatusCode, body)
 	}
+	clock.advance(subscriptionCacheTestTTL)
 	general = fetchGeneral()
 	if !strings.Contains(general, linkA) || strings.Contains(general, "c.example.com") || strings.Contains(general, "bad line") {
 		t.Fatalf("whitelist general output: %s", general)
 	}
+	clock.advance(subscriptionCacheTestTTL)
 	if names := clashNames(); !hasName(names, "A") || hasName(names, "C") {
 		t.Fatalf("whitelist clash output: %v", names)
 	}
@@ -373,6 +381,7 @@ func TestUserCustomNodeEntryAuthorization(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("rename: %d %s", resp.StatusCode, body)
 	}
+	clock.advance(subscriptionCacheTestTTL)
 	general = fetchGeneral()
 	if !strings.Contains(general, "A-renamed") || strings.Contains(general, "c.example.com") {
 		t.Fatalf("renamed entry must stay authorized: %s", general)
@@ -386,6 +395,7 @@ func TestUserCustomNodeEntryAuthorization(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || len(jsonMap(t, body)["custom_node_entries"].([]any)) != 0 {
 		t.Fatalf("empty entry_keys must mean all entries: %d %s", resp.StatusCode, body)
 	}
+	clock.advance(subscriptionCacheTestTTL)
 	if general := fetchGeneral(); !strings.Contains(general, "c.example.com") {
 		t.Fatalf("empty entry_keys must restore all entries: %s", general)
 	}

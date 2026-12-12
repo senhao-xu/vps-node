@@ -74,6 +74,7 @@ func TestCustomNodeRefresherDueSkipAndContentDiffRevisionBump(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get rev: %v", err)
 	}
+	epochStart := repo.ContentEpoch()
 
 	currentTime := time.Unix(1_700_000_000, 0).UTC()
 	var payload atomic.Value
@@ -113,6 +114,10 @@ func TestCustomNodeRefresherDueSkipAndContentDiffRevisionBump(t *testing.T) {
 	if revAfterV1 != revStart+1 {
 		t.Fatalf("content change must bump chained server revision: start=%d after=%d", revStart, revAfterV1)
 	}
+	epochAfterV1 := repo.ContentEpoch()
+	if epochAfterV1 == epochStart {
+		t.Fatalf("content change must bump the content epoch: start=%d after=%d", epochStart, epochAfterV1)
+	}
 
 	// 15 minutes later (< 30m): must skip.
 	currentTime = currentTime.Add(15 * time.Minute)
@@ -135,6 +140,9 @@ func TestCustomNodeRefresherDueSkipAndContentDiffRevisionBump(t *testing.T) {
 	if revAfterSame != revAfterV1 {
 		t.Fatalf("unchanged content must not bump revision: before=%d after=%d", revAfterV1, revAfterSame)
 	}
+	if epoch := repo.ContentEpoch(); epoch != epochAfterV1 {
+		t.Fatalf("unchanged content must not bump the content epoch: before=%d after=%d", epochAfterV1, epoch)
+	}
 
 	// Another 30 minutes later, content changes: MUST bump server revision.
 	currentTime = currentTime.Add(30 * time.Minute)
@@ -145,6 +153,9 @@ func TestCustomNodeRefresherDueSkipAndContentDiffRevisionBump(t *testing.T) {
 	revAfterV2, _ := store.GetServerRevision(ctx, serverID)
 	if revAfterV2 != revAfterV1+1 {
 		t.Fatalf("changed content must bump revision: before=%d after=%d", revAfterV1, revAfterV2)
+	}
+	if epoch := repo.ContentEpoch(); epoch != epochAfterV1+1 {
+		t.Fatalf("changed content must bump the content epoch exactly once: before=%d after=%d", epochAfterV1, epoch)
 	}
 }
 
