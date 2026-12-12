@@ -32,7 +32,11 @@ import RealitySection from '@/components/node-form/RealitySection.vue'
 import ShadowsocksSection from '@/components/node-form/ShadowsocksSection.vue'
 import SnellSection from '@/components/node-form/SnellSection.vue'
 import SocksSection from '@/components/node-form/SocksSection.vue'
-import { validateNodeForm } from '@/components/node-form/validation'
+import {
+  normaliseOptionalNonNegativeInt,
+  normaliseServerPort,
+  validateNodeForm,
+} from '@/components/node-form/validation'
 import type { ChainMode, ChainPayload } from '@/components/node-form/types'
 import { SHADOWSOCKS_METHODS, protocolLabel } from '@/utils/labels'
 
@@ -45,8 +49,11 @@ import { SHADOWSOCKS_METHODS, protocolLabel } from '@/utils/labels'
  * this file: protocol sections and the basic/chain field groups in
  * `components/node-form/` are pure UI bound via v-model. The regression
  * sandbox (tests/regressions.test.mjs) executes this script body directly
- * with imports stripped, so anything the sandbox evaluates must be defined
- * locally rather than imported from a helper module.
+ * with imports stripped: any import an evaluated code path touches must be
+ * supplied per test through the harness env — API calls as stubs, and the
+ * validation helpers as the real module via
+ * `loadModule('components/node-form/validation')`. `.vue` components only
+ * appear in the template, which the sandbox never evaluates.
  */
 
 const props = withDefaults(
@@ -374,27 +381,6 @@ function parseList(raw: string): string[] {
     .split(/[,，\s]+/)
     .map((item) => item.trim())
     .filter((item) => item.length > 0)
-}
-
-/**
- * Reality handshake port. `present: false` means the field was left blank, so an
- * edit keeps the stored value and a create falls back to the panel default.
- * `value: null` with `present: true` is malformed input.
- */
-function normaliseServerPort(raw: string | number | null): { present: boolean; value: number | null } {
-  if (raw === null || raw === '') return { present: false, value: null }
-  const value = typeof raw === 'number' ? raw : Number(raw)
-  return { present: true, value: Number.isInteger(value) ? value : null }
-}
-
-function normaliseOptionalNonNegativeInt(raw: number | string | null): {
-  present: boolean
-  value: number | null
-} {
-  if (raw === null || raw === '') return { present: false, value: null }
-  if (typeof raw === 'string' && raw.trim() === '') return { present: false, value: null }
-  const value = typeof raw === 'number' ? raw : Number(raw)
-  return { present: true, value: Number.isInteger(value) && value >= 0 ? value : null }
 }
 
 const tagsPayload = computed(() => parseList(tags.value))

@@ -49,13 +49,13 @@ export type NodeFormValidationSnapshot = {
  * edit keeps the stored value and a create falls back to the panel default.
  * `value: null` with `present: true` is malformed input.
  */
-function normaliseServerPort(raw: string | number | null): { present: boolean; value: number | null } {
+export function normaliseServerPort(raw: string | number | null): { present: boolean; value: number | null } {
   if (raw === null || raw === '') return { present: false, value: null }
   const value = typeof raw === 'number' ? raw : Number(raw)
   return { present: true, value: Number.isInteger(value) ? value : null }
 }
 
-function normaliseOptionalNonNegativeInt(raw: number | string | null): {
+export function normaliseOptionalNonNegativeInt(raw: number | string | null): {
   present: boolean
   value: number | null
 } {
