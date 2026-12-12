@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"time"
@@ -10,49 +11,51 @@ import (
 )
 
 func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	dto, err := h.dashboardSnapshot(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, dto)
+}
+
+func (h *Handler) dashboardSnapshot(ctx context.Context) (dashboardDTO, error) {
 	now := time.Now()
 
 	usersTotal, err := h.repo.CountUsersTotal(ctx)
 	if err != nil {
-		writeErr(w, err)
-		return
+		return dashboardDTO{}, err
 	}
 	usersOnline, err := h.repo.CountUsersOnline(ctx)
 	if err != nil {
-		writeErr(w, err)
-		return
+		return dashboardDTO{}, err
 	}
 	devicesCurrent, err := h.repo.CountOnlineDevices(ctx)
 	if err != nil {
-		writeErr(w, err)
-		return
+		return dashboardDTO{}, err
 	}
 	serversTotal, err := h.repo.CountServersTotal(ctx)
 	if err != nil {
-		writeErr(w, err)
-		return
+		return dashboardDTO{}, err
 	}
 	serversOnline, err := h.repo.CountServersHealthy(ctx, now.Add(-h.offlineAfter(ctx)))
 	if err != nil {
-		writeErr(w, err)
-		return
+		return dashboardDTO{}, err
 	}
 	todayStart := now.UTC().Truncate(24 * time.Hour)
 	up, down, err := h.repo.SumTrafficSince(ctx, todayStart)
 	if err != nil {
-		writeErr(w, err)
-		return
+		return dashboardDTO{}, err
 	}
 
-	httpx.WriteJSON(w, http.StatusOK, dashboardDTO{
+	return dashboardDTO{
 		UsersTotal:        usersTotal,
 		UsersOnline:       usersOnline,
 		ServersTotal:      serversTotal,
 		ServersOnline:     serversOnline,
 		TrafficTodayBytes: up + down,
 		DevicesCurrent:    devicesCurrent,
-	})
+	}, nil
 }
 
 func (h *Handler) handleDashboardTraffic(w http.ResponseWriter, r *http.Request) {

@@ -1,10 +1,12 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { getDashboard } from '@/api/dashboard'
+import { openDashboardEvents, type DashboardEventsHandle } from '@/api/events'
 import { errorMessage } from '@/api/http'
 import type { Dashboard } from '@/api/types'
 
 const REFRESH_INTERVAL_MS = 30_000
+const SSE_RETRY_DELAY_MS = 60_000
 
 export const useOverviewStore = defineStore('overview', () => {
   const stats = ref<Dashboard | null>(null)
@@ -15,9 +17,18 @@ export const useOverviewStore = defineStore('overview', () => {
   let inFlight: Promise<Dashboard> | null = null
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let polling = false
+  let events: DashboardEventsHandle | null = null
+  let eventsRetryTimer: ReturnType<typeof setTimeout> | null = null
+  let eventsFailed = false
 
   const unavailable = computed(() => stats.value === null && error.value !== '')
   const stale = computed(() => stats.value !== null && error.value !== '')
+
+  function applySnapshot(result: Dashboard) {
+    stats.value = result
+    error.value = ''
+    lastUpdatedAt.value = new Date()
+  }
 
   function refresh(): Promise<Dashboard> {
     if (inFlight) return inFlight
@@ -25,9 +36,7 @@ export const useOverviewStore = defineStore('overview', () => {
     loading.value = true
     const request = getDashboard()
       .then((result) => {
-        stats.value = result
-        error.value = ''
-        lastUpdatedAt.value = new Date()
+        applySnapshot(result)
         return result
       })
       .catch((cause: unknown) => {
@@ -70,7 +79,46 @@ export const useOverviewStore = defineStore('overview', () => {
       clearPollTimer()
       return
     }
+    if (events) {
+      void refresh().catch(() => undefined)
+      return
+    }
     refreshAndSchedule()
+  }
+
+  function clearEventsRetryTimer() {
+    if (eventsRetryTimer) clearTimeout(eventsRetryTimer)
+    eventsRetryTimer = null
+  }
+
+  function closeEvents() {
+    if (!events) return
+    events.close()
+    events = null
+  }
+
+  function openEvents(isRetry = false) {
+    if (eventsFailed || events || !polling) return
+    events = openDashboardEvents({
+      snapshot: (payload) => {
+        applySnapshot(payload)
+        clearPollTimer()
+      },
+      error: () => onEventsError(isRetry),
+    })
+  }
+
+  function onEventsError(isRetry: boolean) {
+    closeEvents()
+    if (polling) refreshAndSchedule()
+    if (isRetry) {
+      eventsFailed = true
+      return
+    }
+    eventsRetryTimer = setTimeout(() => {
+      eventsRetryTimer = null
+      openEvents(true)
+    }, SSE_RETRY_DELAY_MS)
   }
 
   function startPolling() {
@@ -78,12 +126,15 @@ export const useOverviewStore = defineStore('overview', () => {
     polling = true
     document.addEventListener('visibilitychange', onVisibilityChange)
     if (!document.hidden) refreshAndSchedule()
+    openEvents()
   }
 
   function stopPolling() {
     if (!polling) return
     polling = false
     clearPollTimer()
+    clearEventsRetryTimer()
+    closeEvents()
     document.removeEventListener('visibilitychange', onVisibilityChange)
   }
 

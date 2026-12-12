@@ -125,11 +125,22 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	seenAt := time.Now().UTC()
+	offlineAfter := h.offlineAfter(r.Context())
+	beforeStatus, afterStatus := "", ""
+	if server, err := h.repo.GetServer(r.Context(), serverID); err == nil {
+		beforeStatus = effectiveServerStatus(server, offlineAfter, seenAt)
+		server.LastSeenAt = &seenAt
+		afterStatus = effectiveServerStatus(server, offlineAfter, seenAt)
+	}
 	if err := h.repo.RecordHeartbeat(r.Context(), agentID, serverID, version,
-		*req.CPUPercent, *req.MemoryPercent, *req.DiskPercent, *req.UptimeSeconds, time.Now().UTC(),
+		*req.CPUPercent, *req.MemoryPercent, *req.DiskPercent, *req.UptimeSeconds, seenAt,
 		observedIP(r, req.ReportedIP), observedIPv6Update(req.ReportedIPv6, req.ReportedIPv6ProbeFailed), truncateUTF8Bytes(req.LastApplyError, maxLastApplyErrorBytes)); err != nil {
 		writeErr(w, err)
 		return
+	}
+	if serverStatusFlipped(beforeStatus, afterStatus) {
+		h.events.publish()
 	}
 	if req.ReportedIPRefreshed {
 		h.publicIPRefresh.markRefreshed(serverID, time.Now().UTC())
@@ -178,4 +189,8 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 
 func validPercent(v float64) bool {
 	return v >= 0 && v <= 100
+}
+
+func serverStatusFlipped(before, after string) bool {
+	return (before == repo.ServerStatusActive) != (after == repo.ServerStatusActive)
 }

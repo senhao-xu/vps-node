@@ -15,7 +15,7 @@ Single source of truth for Panel Admin API, Panel Agent API, and the Vue fronten
 
 | Scope  | Mechanism                                              | Applies to      |
 | ------ | ------------------------------------------------------ | --------------- |
-| admin  | HttpOnly session cookie `panel_session`, SameSite=Lax  | `/api/admin/*`, `/api/users/*`, `/api/groups/*`, `/api/servers/*`, `/api/nodes/*`, `/api/custom-nodes/*`, `/api/visits`, `/api/dashboard`, `/api/settings` |
+| admin  | HttpOnly session cookie `panel_session`, SameSite=Lax  | `/api/admin/*`, `/api/users/*`, `/api/groups/*`, `/api/servers/*`, `/api/nodes/*`, `/api/custom-nodes/*`, `/api/visits`, `/api/dashboard`, `/api/events`, `/api/settings` |
 | agent  | `Authorization: Bearer <agent_key>`                    | `/api/agent/*`  |
 
 - Admin and Agent APIs share no middleware and no token space.
@@ -774,6 +774,20 @@ Response `200`:
 ```
 
 `users_online` = distinct users with a current device report. `devices_current` = online devices, counted as distinct `(user_id, source IP)` pairs so one client IP connected through several of a user's nodes counts once (the same basis as each user's `online_count`). `servers_online` = servers with heartbeat within the offline threshold. Heartbeat is the only liveness source; traffic/device reports never mark a server online.
+
+### GET /api/events (SSE)
+
+Admin-only Server-Sent Events stream that pushes dashboard snapshots in real time. Auth is the same `panel_session` cookie as every admin route; a browser `EventSource` same-origin GET passes the CSRF check (GET requests are exempt from the origin check). Response `200` with `Content-Type: text/event-stream`.
+
+Event stream protocol:
+
+- `event: snapshot` — `data:` carries the exact JSON payload of [GET /api/dashboard](#get-apidashboard). One is sent immediately on connect, then every 15 seconds, and immediately (within a 1-second coalescing window) whenever an agent heartbeat flips a server's effective status between online and offline.
+- `: ping` keepalive comments are written on the same 15-second cadence to defeat proxy idle timeouts.
+- Response headers include `Cache-Control: no-cache` and `X-Accel-Buffering: no`; the panel refreshes write deadlines per frame, so its 60s server write timeout never cuts a healthy stream. The server detects client disconnects and releases resources immediately.
+
+When the concurrent stream cap (8 per panel process) is exhausted, the connection is rejected with `503` and the standard error envelope (`"code": "unavailable"`) before any bytes are streamed.
+
+Client contract: connect once per admin session and feed `snapshot` payloads into the same state path as the polling response. On any stream error the client closes the `EventSource` and falls back to 30s `GET /api/dashboard` polling (a single reconnect attempt after 60s is allowed). The dashboard stays fully correct with polling alone; SSE only removes latency and poll load.
 
 ### GET /api/dashboard/user-traffic?range=today|total
 

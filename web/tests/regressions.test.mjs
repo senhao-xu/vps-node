@@ -1020,3 +1020,172 @@ test('ServerPublicIPRefreshButton reports other failures without polling, then a
   assert.equal(polls, 1)
   assert.equal(toasts.length, 1)
 })
+
+function fakeTimers() {
+  const pending = new Map()
+  let nextId = 1
+  return {
+    globals: {
+      setTimeout: (fn, delay) => {
+        const id = nextId++
+        pending.set(id, { fn, delay })
+        return id
+      },
+      clearTimeout: id => pending.delete(id),
+    },
+    withDelay: delay => [...pending.values()].filter(timer => timer.delay === delay).length,
+    fire: delay => {
+      for (const [id, timer] of [...pending]) {
+        if (timer.delay === delay) {
+          pending.delete(id)
+          timer.fn()
+        }
+      }
+    },
+    count: () => pending.size,
+  }
+}
+
+function loadOverviewStore(t, mocks = {}) {
+  let source = readFileSync(new URL('../src/stores/overview.ts', import.meta.url), 'utf8')
+  const ast = ts.createSourceFile('overview.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  for (const node of [...ast.statements].reverse()) {
+    if (ts.isImportDeclaration(node)) source = source.slice(0, node.getFullStart()) + source.slice(node.end)
+  }
+  const js = ts.transpileModule(`${source}\nreturn { useOverviewStore }`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText
+  const env = {
+    exports: {},
+    computed,
+    ref,
+    defineStore: (_name, setup) => setup,
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    getDashboard: async () => {
+      throw new Error('getDashboard must be mocked')
+    },
+    errorMessage: err => String(err),
+    openDashboardEvents: () => null,
+    ...mocks,
+  }
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  return scope.run(() => {
+    const factory = new Function(...Object.keys(env), js)(...Object.values(env))
+    return factory.useOverviewStore()
+  })
+}
+
+function mockEventsStream() {
+  const streams = []
+  return {
+    streams,
+    open: handlers => {
+      const handle = {
+        handlers,
+        closed: false,
+        close() {
+          this.closed = true
+        },
+      }
+      streams.push(handle)
+      return handle
+    },
+  }
+}
+
+const zeroDashboard = {
+  users_total: 0, users_online: 0, servers_total: 0, servers_online: 0,
+  traffic_today_bytes: 0, devices_current: 0,
+}
+
+test('overview store applies SSE snapshots and keeps polling paused while the stream is healthy', async t => {
+  const timers = fakeTimers()
+  const events = mockEventsStream()
+  let polls = 0
+  const store = loadOverviewStore(t, {
+    ...timers.globals,
+    document: { hidden: true, addEventListener() {}, removeEventListener() {} },
+    getDashboard: async () => {
+      polls += 1
+      throw new Error('polling must stay paused while SSE feeds snapshots')
+    },
+    openDashboardEvents: events.open,
+  })
+
+  store.startPolling()
+  assert.equal(events.streams.length, 1)
+  assert.equal(polls, 0)
+  assert.equal(store.stats.value, null)
+
+  events.streams[0].handlers.snapshot({
+    users_total: 12, users_online: 3, servers_total: 2, servers_online: 2,
+    traffic_today_bytes: 456, devices_current: 7,
+  })
+  assert.equal(store.stats.value.users_total, 12)
+  assert.equal(store.stats.value.servers_online, 2)
+  assert.equal(store.error.value, '')
+  assert.ok(store.lastUpdatedAt.value instanceof Date)
+  assert.equal(timers.count(), 0)
+
+  store.stopPolling()
+  assert.equal(events.streams[0].closed, true)
+  assert.equal(timers.count(), 0)
+})
+
+test('overview store falls back to polling when SSE fails and abandons it after one retry', async t => {
+  const timers = fakeTimers()
+  const events = mockEventsStream()
+  const polls = []
+  const store = loadOverviewStore(t, {
+    ...timers.globals,
+    getDashboard: () => {
+      const pending = deferred()
+      polls.push(pending)
+      return pending.promise
+    },
+    openDashboardEvents: events.open,
+  })
+
+  store.startPolling()
+  assert.equal(events.streams.length, 1)
+  assert.equal(polls.length, 1)
+  polls[0].resolve(zeroDashboard)
+  await tick()
+  assert.equal(timers.withDelay(30000), 1)
+
+  events.streams[0].handlers.error()
+  assert.equal(events.streams[0].closed, true)
+  assert.equal(polls.length, 2)
+  assert.equal(timers.withDelay(60000), 1)
+
+  polls[1].resolve({ ...zeroDashboard, users_total: 1 })
+  await tick()
+  assert.equal(timers.withDelay(30000), 1)
+  assert.equal(store.stats.value.users_total, 1)
+  assert.equal(store.error.value, '')
+
+  timers.fire(60000)
+  assert.equal(events.streams.length, 2)
+
+  events.streams[1].handlers.error()
+  assert.equal(events.streams[1].closed, true)
+  assert.equal(timers.withDelay(60000), 0)
+  assert.equal(events.streams.length, 2)
+  assert.equal(polls.length, 3)
+
+  polls[2].resolve(zeroDashboard)
+  await tick()
+  assert.equal(timers.withDelay(30000), 1)
+
+  timers.fire(30000)
+  await tick()
+  assert.equal(polls.length, 4)
+  polls[3].resolve({ ...zeroDashboard, users_total: 2 })
+  await tick()
+  assert.equal(store.stats.value.users_total, 2)
+  assert.equal(timers.withDelay(30000), 1)
+
+  store.stopPolling()
+  assert.equal(timers.count(), 0)
+})

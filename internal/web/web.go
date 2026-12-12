@@ -56,6 +56,9 @@ type Options struct {
 
 	// Now overrides time.Now for subscription cache expiry decisions (tests).
 	Now func() time.Time
+
+	// EventsMaxClients caps concurrent /api/events SSE streams (default 8).
+	EventsMaxClients int
 }
 
 type Handler struct {
@@ -76,6 +79,7 @@ type Handler struct {
 
 	publicIPRefresh publicIPRefreshTracker
 	subCache        *subscriptionCache
+	events          *eventsBroker
 }
 
 type ctxKey int
@@ -110,6 +114,7 @@ func New(o Options) (http.Handler, error) {
 		adminUsername: o.AdminUsername,
 		adminPassword: o.AdminPassword,
 		subCache:      newSubscriptionCache(nowFn),
+		events:        newEventsBroker(o.EventsMaxClients),
 
 		agentHeartbeatIntervalSeconds: intervalSeconds(o.AgentHeartbeatInterval, defaultHeartbeatIntervalSeconds),
 		agentSyncIntervalSeconds:      intervalSeconds(o.AgentSyncInterval, defaultSyncIntervalSeconds),
@@ -240,6 +245,7 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/users/{id}/groups", h.requireAdmin(h.handleUserGroupsPut))
 
 	mux.HandleFunc("GET /api/dashboard", h.requireAdmin(h.handleDashboard))
+	mux.HandleFunc("GET /api/events", h.requireAdmin(h.handleEvents))
 	mux.HandleFunc("GET /api/dashboard/traffic", h.requireAdmin(h.handleDashboardTraffic))
 	mux.HandleFunc("GET /api/dashboard/user-traffic", h.requireAdmin(h.handleDashboardUserTraffic))
 	mux.HandleFunc("GET /api/settings", h.requireAdmin(h.handleSettingsGet))
