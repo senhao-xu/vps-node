@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -203,7 +204,21 @@ type ChainExit struct {
 	Outbound map[string]any
 }
 
-func Render(appKey []byte, nodes []Node, chains ...ChainExit) (map[string]any, error) {
+// WarpExit describes one entry node whose egress is a panel-managed WARP
+// tunnel. Render emits it as a wireguard endpoint (sing-box 1.11+ endpoints
+// are addressable from route rules) plus an inbound-scoped route rule.
+type WarpExit struct {
+	EntryNodeID   int64
+	Address       []string // tunnel local addresses, e.g. 172.16.0.2/32
+	PrivateKey    string
+	Reserved      []int // Cloudflare client_id bytes; empty to omit
+	PeerPublicKey string
+	PeerAddress   string // default engage.cloudflareclient.com
+	PeerPort      int    // default 2408
+	MTU           int    // default 1280
+}
+
+func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (map[string]any, error) {
 	inbounds := make([]map[string]any, 0, len(nodes))
 	nodeByID := make(map[int64]Node, len(nodes))
 	for _, n := range nodes {
@@ -240,16 +255,95 @@ func Render(appKey []byte, nodes []Node, chains ...ChainExit) (map[string]any, e
 			"outbound": chainOutboundTag(c.EntryNodeID),
 		})
 	}
+	endpoints := make([]map[string]any, 0, len(warps))
+	dnsNeeded := false
+	var egressRuleSets []map[string]any
+	for _, w := range warps {
+		entry, ok := nodeByID[w.EntryNodeID]
+		if !ok {
+			continue
+		}
+		endpoints = append(endpoints, renderWarpEndpoint(w))
+		warpTag := warpOutboundTag(w.EntryNodeID)
+		entryTag := inboundTag(entry)
+		if egressRaw := SettingMap(entry.Settings, "egress"); egressRaw != nil {
+			egress, err := ParseEgress(egressRaw)
+			if err != nil {
+				return nil, fmt.Errorf("node %d: %w", w.EntryNodeID, err)
+			}
+			egressRules, egressSets, needsDNS := renderEgress(entryTag, egress, warpTag)
+			rules = append(rules, egressRules...)
+			egressRuleSets = append(egressRuleSets, egressSets...)
+			dnsNeeded = dnsNeeded || needsDNS
+			continue
+		}
+		rules = append(rules, map[string]any{
+			"inbound":  []string{entryTag},
+			"outbound": warpTag,
+		})
+	}
 	route := map[string]any{"final": "direct"}
 	if len(rules) > 0 {
 		route["rules"] = rules
 	}
-	return map[string]any{
+	config := map[string]any{
 		"log":       map[string]any{"level": "info", "timestamp": true},
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
 		"route":     route,
-	}, nil
+	}
+	if len(egressRuleSets) > 0 {
+		sort.Slice(egressRuleSets, func(i, j int) bool {
+			return egressRuleSets[i]["tag"].(string) < egressRuleSets[j]["tag"].(string)
+		})
+		route["rule_set"] = egressRuleSets
+	}
+	if dnsNeeded {
+		config["dns"] = map[string]any{
+			"servers": []map[string]any{
+				{"type": "udp", "tag": "dns-direct", "server": "1.1.1.1"},
+			},
+			"final": "dns-direct",
+		}
+		route["default_domain_resolver"] = map[string]any{"server": "dns-direct"}
+	}
+	if len(endpoints) > 0 {
+		config["endpoints"] = endpoints
+		// Remote rule-set / endpoint state persists across restarts.
+		config["experimental"] = map[string]any{
+			"cache_file": map[string]any{"enabled": true, "store_fakeip": false},
+		}
+	}
+	return config, nil
+}
+
+// renderWarpEndpoint builds the wireguard endpoint for one WARP egress. The
+// default MTU of 1280 matches wgcf's generated profile (WARP drops oversized
+// packets); reserved carries Cloudflare's client_id bytes without which the
+// tunnel silently blackholes.
+func renderWarpEndpoint(w WarpExit) map[string]any {
+	peer := map[string]any{
+		"address":     w.PeerAddress,
+		"port":        w.PeerPort,
+		"public_key":  w.PeerPublicKey,
+		"allowed_ips": []string{"0.0.0.0/0", "::/0"},
+	}
+	if len(w.Reserved) > 0 {
+		peer["reserved"] = w.Reserved
+	}
+	endpoint := map[string]any{
+		"type":        "wireguard",
+		"tag":         warpOutboundTag(w.EntryNodeID),
+		"address":     w.Address,
+		"private_key": w.PrivateKey,
+		"peers":       []map[string]any{peer},
+		"mtu":         w.MTU,
+	}
+	return endpoint
+}
+
+func warpOutboundTag(entryNodeID int64) string {
+	return "warp-" + strconv.FormatInt(entryNodeID, 10)
 }
 
 // withChainOutboundTag copies the pre-built outbound so the caller's map is

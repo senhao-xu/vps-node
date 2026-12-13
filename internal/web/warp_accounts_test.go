@@ -1,0 +1,350 @@
+package web_test
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"vps-node/internal/agentclient"
+)
+
+// wgcfPrivateKey is base64("wgcf-test-private-key-0000000000000000000") padded
+// to 32 decoded bytes below; the tests only care about shape, not validity.
+const warpTestPrivateKey = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
+
+func warpAccountPayload(name string) map[string]any {
+	return map[string]any{
+		"name":            name,
+		"private_key":     warpTestPrivateKey,
+		"client_id":       base64.StdEncoding.EncodeToString([]byte{1, 2, 3}),
+		"address_v4":      "172.16.0.2/32",
+		"address_v6":      "2606:4700:110:8b36::1/128",
+		"peer_public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=",
+	}
+}
+
+func TestWarpAccountAdminMatrix(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+
+	resp, body := e.do(t, "GET", "/api/warp-accounts", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("list without session must be 401, got %d %s", resp.StatusCode, body)
+	}
+
+	resp, body = e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("acc-1"), cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d %s", resp.StatusCode, body)
+	}
+	created := jsonMap(t, body)
+	if created["name"] != "acc-1" || created["status"] != "active" || created["endpoint_port"] != float64(2408) {
+		t.Fatalf("unexpected dto: %s", body)
+	}
+	if created["reserved"] != "1,2,3" {
+		t.Fatalf("client_id must convert to reserved bytes: %s", body)
+	}
+	accountID := int64(created["id"].(float64))
+
+	resp, body = e.do(t, "GET", "/api/warp-accounts", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list: %d %s", resp.StatusCode, body)
+	}
+	items := jsonMap(t, body)["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["has_license"] != false {
+		t.Fatalf("unexpected list: %s", body)
+	}
+
+	// WireGuard private keys are 32-byte values; junk must be rejected.
+	resp, body = e.do(t, "POST", "/api/warp-accounts", map[string]any{
+		"name": "bad", "private_key": "not-base64!!",
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("bad key must be 422 validation, got %d %s", resp.StatusCode, body)
+	}
+
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/warp-accounts/%d", accountID), map[string]any{
+		"status": "paused", "license_key": "plus-key-001",
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update: %d %s", resp.StatusCode, body)
+	}
+	updated := jsonMap(t, body)
+	if updated["status"] != "paused" || updated["has_license"] != true {
+		t.Fatalf("update must apply status and license: %s", body)
+	}
+
+	resp, body = e.do(t, "DELETE", fmt.Sprintf("/api/warp-accounts/%d", accountID), nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete unbound: %d %s", resp.StatusCode, body)
+	}
+}
+
+// TestWarpProfileImport parses wgcf INI and identity JSON bodies.
+func TestWarpProfileImport(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+
+	ini := `[Interface]
+PrivateKey = QUFBUUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=
+Address = 172.16.0.2/32
+Address = 2606:4700:110:8b36::1/128
+DNS = 1.1.1.1
+MTU = 1280
+[Peer]
+PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=
+AllowedIPs = 0.0.0.0/0
+AllowedIPs = ::/0
+Endpoint = engage.cloudflareclient.com:2408`
+	resp, body := e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "ini", "profile": ini}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("ini import: %d %s", resp.StatusCode, body)
+	}
+	dto := jsonMap(t, body)
+	if dto["address_v4"] != "172.16.0.2/32" || dto["address_v6"] != "2606:4700:110:8b36::1/128" ||
+		dto["peer_public_key"] != "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=" || dto["endpoint"] != "engage.cloudflareclient.com" {
+		t.Fatalf("ini import must map wireguard fields: %s", body)
+	}
+
+	identity := `{"config":{"client_id":"` + base64.StdEncoding.EncodeToString([]byte{7, 8, 9}) + `",
+		"interface":{"addresses":{"v4":"172.16.0.3/32","v6":"2606:4700:110:8b36::2/128"}},
+		"peers":[{"public_key":"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=","endpoint":{"host":"engage.cloudflareclient.com","port":2408}}]},
+		"private_key":"` + warpTestPrivateKey + `"}`
+	resp, body = e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "identity", "profile": identity}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("identity import: %d %s", resp.StatusCode, body)
+	}
+	dto = jsonMap(t, body)
+	if dto["reserved"] != "7,8,9" {
+		t.Fatalf("identity client_id must become reserved bytes: %s", body)
+	}
+
+	resp, body = e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "junk", "profile": "not a profile"}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("junk profile must be 422 validation, got %d %s", resp.StatusCode, body)
+	}
+}
+
+// TestWarpEgressNodeRendering covers the whole path: account → node binding →
+// agent config → rendered endpoints + route rule.
+func TestWarpEgressNodeRendering(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+	serverID := e.seedServer(t, "s1")
+	token := e.agentKey(t, cookie, serverID)
+
+	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("exit-warp"), cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create account: %d %s", resp.StatusCode, body)
+	}
+	accountID := int64(jsonMap(t, body)["id"].(float64))
+
+	rev0 := e.revision(t, serverID)
+	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
+		"server_id": serverID, "address": "warp.example.com", "name": "warp-exit",
+		"protocol": "shadowsocks", "port": 11001,
+		"settings":              map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
+		"chain_warp_account_id": accountID,
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create warp node: %d %s", resp.StatusCode, body)
+	}
+	node := jsonMap(t, body)
+	nodeID := int64(node["id"].(float64))
+	if node["chain_warp_account_id"] != float64(accountID) || node["chain_warp_name"] != "exit-warp" {
+		t.Fatalf("dto must echo the warp binding: %s", body)
+	}
+	if rev := e.revision(t, serverID); rev <= rev0 {
+		t.Fatal("creating a warp-bound node must bump the server revision")
+	}
+
+	// Binding rejects unknown accounts and chain conflicts.
+	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
+		"server_id": serverID, "address": "w2.example.com", "name": "warp-bad", "protocol": "shadowsocks", "port": 11002,
+		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"}, "chain_warp_account_id": 99999,
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("unknown account must be 422 validation, got %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
+		"server_id": serverID, "address": "w3.example.com", "name": "warp-both", "protocol": "shadowsocks", "port": 11003,
+		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
+	}, cookie)
+	_ = resp
+	_ = body
+
+	client, err := agentclient.New(e.ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetKey(token)
+	cfgResp, err := client.Config(ctx, 0)
+	if err != nil {
+		t.Fatalf("config poll: %v", err)
+	}
+	var rendered map[string]any
+	if err := json.Unmarshal(cfgResp.Config.Singbox, &rendered); err != nil {
+		t.Fatalf("decode singbox: %v", err)
+	}
+	endpoints, ok := rendered["endpoints"].([]any)
+	if !ok || len(endpoints) != 1 {
+		t.Fatalf("config must carry one wireguard endpoint: %s", string(cfgResp.Config.Singbox))
+	}
+	ep := endpoints[0].(map[string]any)
+	if ep["type"] != "wireguard" || ep["tag"] != fmt.Sprintf("warp-%d", nodeID) {
+		t.Fatalf("unexpected endpoint: %+v", ep)
+	}
+	if ep["private_key"] == "" || ep["address"] == nil {
+		t.Fatalf("endpoint must carry tunnel secrets/addresses: %+v", ep)
+	}
+	peer := ep["peers"].([]any)[0].(map[string]any)
+	if peer["reserved"] == nil || peer["public_key"] != "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=" {
+		t.Fatalf("peer must carry reserved bytes and public key: %+v", peer)
+	}
+	rules := rendered["route"].(map[string]any)["rules"].([]any)
+	rule := rules[0].(map[string]any)
+	if rule["outbound"] != fmt.Sprintf("warp-%d", nodeID) {
+		t.Fatalf("route rule must point at the warp endpoint: %+v", rule)
+	}
+	entryTag := fmt.Sprintf("%s-%d", node["protocol"].(string), nodeID)
+	if rule["inbound"].([]any)[0].(string) != entryTag {
+		t.Fatalf("rule must scope the entry inbound: rule=%v entry=%v", rule["inbound"], entryTag)
+	}
+
+	// Deleting the bound account is refused until the node unbinds.
+	resp, body = e.do(t, "DELETE", fmt.Sprintf("/api/warp-accounts/%d", accountID), nil, cookie)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("delete bound account must be 409, got %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{
+		"chain_warp_account_id": nil,
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unbind: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "DELETE", fmt.Sprintf("/api/warp-accounts/%d", accountID), nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete unbound account: %d %s", resp.StatusCode, body)
+	}
+}
+
+// TestWarpEgressRules covers the batch-2 ordered-rule engine: validation
+// matrix, rendering with rule sets, and the binding↔egress coupling.
+func TestWarpEgressRules(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	serverID := e.seedServer(t, "s1")
+
+	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("egress-warp"), cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create account: %d %s", resp.StatusCode, body)
+	}
+	accountID := int64(jsonMap(t, body)["id"].(float64))
+
+	validEgress := map[string]any{
+		"default_exit": "direct",
+		"rules": []map[string]any{
+			{"exit": "direct", "rule_sets": []string{"cn"}},
+			{"exit": "warp", "rule_sets": []string{"openai"}, "domains_suffix": []string{"example.ai"}},
+		},
+	}
+
+	// Egress with warp exits but no binding must be rejected outright.
+	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
+		"server_id": serverID, "address": "e0.example.com", "name": "egress-unbound",
+		"protocol": "shadowsocks", "port": 12001,
+		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm", "egress": validEgress},
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("unbound egress must be 422 validation, got %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "chain_warp_account_id") {
+		t.Fatalf("rejection must point at the binding: %s", body)
+	}
+
+	// Unknown presets fail validation.
+	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
+		"server_id": serverID, "address": "e1.example.com", "name": "egress-bad-preset", "protocol": "shadowsocks", "port": 12002,
+		"settings": map[string]any{
+			"cipher": "2022-blake3-aes-128-gcm",
+			"egress": map[string]any{"default_exit": "warp", "rules": []map[string]any{
+				{"exit": "warp", "rule_sets": []string{"pornography"}},
+			}},
+		},
+		"chain_warp_account_id": accountID,
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("unknown preset must be 422 validation, got %d %s", resp.StatusCode, body)
+	}
+
+	// A full valid policy binds and renders ordered rules + rule sets.
+	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
+		"server_id": serverID, "address": "e2.example.com", "name": "egress-ok",
+		"protocol": "shadowsocks", "port": 12003,
+		"settings":              map[string]any{"cipher": "2022-blake3-aes-128-gcm", "egress": validEgress},
+		"chain_warp_account_id": accountID,
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create egress node: %d %s", resp.StatusCode, body)
+	}
+	nodeID := int64(jsonMap(t, body)["id"].(float64))
+
+	client, err := agentclient.New(e.ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetKey(e.agentKey(t, cookie, serverID))
+	cfgResp, err := client.Config(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("config poll: %v", err)
+	}
+	var rendered map[string]any
+	if err := json.Unmarshal(cfgResp.Config.Singbox, &rendered); err != nil {
+		t.Fatalf("decode singbox: %v", err)
+	}
+	ruleSets, ok := rendered["route"].(map[string]any)["rule_set"].([]any)
+	if !ok || len(ruleSets) != 2 {
+		t.Fatalf("config must carry cn+openai rule sets: %s", string(cfgResp.Config.Singbox))
+	}
+	rules := rendered["route"].(map[string]any)["rules"].([]any)
+	if len(rules) != 2 || rules[0].(map[string]any)["outbound"] != "direct" || rules[1].(map[string]any)["outbound"] != fmt.Sprintf("warp-%d", nodeID) {
+		t.Fatalf("egress rules must be ordered first-match: %s", string(cfgResp.Config.Singbox))
+	}
+
+	// Unbinding while the retained egress still routes to warp is refused.
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{
+		"chain_warp_account_id": nil,
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("unbind with warp-referencing egress must be 422, got %d %s", resp.StatusCode, body)
+	}
+
+	// An unrelated partial update retains the egress policy verbatim.
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{"name": "renamed"}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("partial update: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "GET", fmt.Sprintf("/api/nodes/%d", nodeID), nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("detail: %d %s", resp.StatusCode, body)
+	}
+	settings := jsonMap(t, body)["settings"].(map[string]any)
+	egress, has := settings["egress"].(map[string]any)
+	if !has || egress["default_exit"] != "direct" {
+		t.Fatalf("partial update must retain the egress policy: %s", body)
+	}
+
+	// Replacing the policy with an all-direct one unblocks the unbind.
+	allDirect := map[string]any{"default_exit": "direct"}
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{
+		"settings":              map[string]any{"egress": allDirect},
+		"chain_warp_account_id": nil,
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("all-direct unbind: %d %s", resp.StatusCode, body)
+	}
+}

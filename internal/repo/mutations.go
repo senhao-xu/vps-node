@@ -466,6 +466,11 @@ func createNodeExec(ctx context.Context, q execer, n NewNode) (int64, error) {
 			return 0, err
 		}
 	}
+	if n.ChainWarpAccountID != nil {
+		if err := validateWarpChainTargetExec(ctx, q, *n.ChainWarpAccountID); err != nil {
+			return 0, err
+		}
+	}
 	return insertNodeExec(ctx, q, n)
 }
 
@@ -501,6 +506,18 @@ func validateCustomChainTargetExec(ctx context.Context, q execer, customNodeID i
 		return ErrInvalidChainTarget
 	}
 	return nil
+}
+
+// validateWarpChainTargetExec verifies a WARP chain exit inside the caller's
+// transaction: the account must exist. A paused account binds fine and
+// fail-closes at runtime by design (D6), so only existence is checked here.
+func validateWarpChainTargetExec(ctx context.Context, q execer, accountID int64) error {
+	var one int
+	err := q.QueryRowContext(ctx, `SELECT 1 FROM warp_accounts WHERE id = ?`, accountID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidChainTarget
+	}
+	return mapErr(err)
 }
 
 // validateNodeChainExec is the transaction-capable walk behind ValidateNodeChain.
@@ -593,7 +610,7 @@ func bumpServersExec(ctx context.Context, q execer, serverIDs ...int64) error {
 	return nil
 }
 
-func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, address, name, protocol, ipv6Address string, ipv6Enabled bool, port int, settings string, secretEnc []byte, rate float64, tags string, chainNodeID *int64, chainCustomNodeID *int64, chainCustomEntryKey string, status *string) error {
+func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, address, name, protocol, ipv6Address string, ipv6Enabled bool, port int, settings string, secretEnc []byte, rate float64, tags string, chainNodeID *int64, chainCustomNodeID *int64, chainCustomEntryKey string, chainWarpAccountID *int64, status *string) error {
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		// Chain exit references are re-validated inside the write transaction
 		// so a concurrent disable/delete of the target cannot slip past the
@@ -617,10 +634,17 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 				return err
 			}
 		}
+		warpChanged := chainWarpAccountID != nil && (current.ChainWarpAccountID == nil || *current.ChainWarpAccountID != *chainWarpAccountID)
+		if warpChanged {
+			if err := validateWarpChainTargetExec(ctx, tx, *chainWarpAccountID); err != nil {
+				return err
+			}
+		}
 		// Chain writes/rewires and exit-node changes affect both ends: bump
 		// the owning server, both chain-target servers, and every server
 		// whose nodes chain through this node. An external custom exit has no
-		// owning server, so only the entry node's own server is affected.
+		// owning server, so only the entry node's own server is affected —
+		// same for a WARP exit (the account has no owning server).
 		affected := []int64{serverID}
 		oldExitServer, err := chainTargetServerIDExec(ctx, tx, nodeID)
 		if err != nil {
@@ -644,8 +668,8 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 
 		if status != nil {
 			res, err := tx.ExecContext(ctx,
-				`UPDATE nodes SET address = ?, ipv6_enabled = ?, ipv6_address = ?, name = ?, protocol = ?, port = ?, protocol_settings = ?, secret_enc = ?, rate = ?, tags = ?, chain_node_id = ?, chain_custom_node_id = ?, chain_custom_entry_key = ?, status = ?, updated_at = ? WHERE id = ?`,
-				address, ipv6EnabledInt(ipv6Enabled), ipv6Address, name, protocol, port, settings, secretEnc, rate, tags, chainNodeID, chainCustomNodeID, chainCustomEntryKey, *status, nowUnix(), nodeID)
+				`UPDATE nodes SET address = ?, ipv6_enabled = ?, ipv6_address = ?, name = ?, protocol = ?, port = ?, protocol_settings = ?, secret_enc = ?, rate = ?, tags = ?, chain_node_id = ?, chain_custom_node_id = ?, chain_custom_entry_key = ?, chain_warp_account_id = ?, status = ?, updated_at = ? WHERE id = ?`,
+				address, ipv6EnabledInt(ipv6Enabled), ipv6Address, name, protocol, port, settings, secretEnc, rate, tags, chainNodeID, chainCustomNodeID, chainCustomEntryKey, chainWarpAccountID, *status, nowUnix(), nodeID)
 			if err != nil {
 				return mapErr(err)
 			}
@@ -654,8 +678,8 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 			}
 		} else {
 			res, err := tx.ExecContext(ctx,
-				`UPDATE nodes SET address = ?, ipv6_enabled = ?, ipv6_address = ?, name = ?, protocol = ?, port = ?, protocol_settings = ?, secret_enc = ?, rate = ?, tags = ?, chain_node_id = ?, chain_custom_node_id = ?, chain_custom_entry_key = ?, updated_at = ? WHERE id = ?`,
-				address, ipv6EnabledInt(ipv6Enabled), ipv6Address, name, protocol, port, settings, secretEnc, rate, tags, chainNodeID, chainCustomNodeID, chainCustomEntryKey, nowUnix(), nodeID)
+				`UPDATE nodes SET address = ?, ipv6_enabled = ?, ipv6_address = ?, name = ?, protocol = ?, port = ?, protocol_settings = ?, secret_enc = ?, rate = ?, tags = ?, chain_node_id = ?, chain_custom_node_id = ?, chain_custom_entry_key = ?, chain_warp_account_id = ?, updated_at = ? WHERE id = ?`,
+				address, ipv6EnabledInt(ipv6Enabled), ipv6Address, name, protocol, port, settings, secretEnc, rate, tags, chainNodeID, chainCustomNodeID, chainCustomEntryKey, chainWarpAccountID, nowUnix(), nodeID)
 			if err != nil {
 				return mapErr(err)
 			}

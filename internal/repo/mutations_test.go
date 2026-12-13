@@ -202,7 +202,7 @@ func TestUpdateNodeAndBumpValidatesChainTargetInTx(t *testing.T) {
 	}
 	seededEntry := seededEntries[0].ID
 
-	if err := r.UpdateNodeAndBump(ctx, exit, exitServer, "exit.example.com", "exit", "shadowsocks", "", false, 2001, "{}", nil, 1, "[]", ptrInt64(exit), nil, "", nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
+	if err := r.UpdateNodeAndBump(ctx, exit, exitServer, "exit.example.com", "exit", "shadowsocks", "", false, 2001, "{}", nil, 1, "[]", ptrInt64(exit), nil, "", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
 		t.Fatalf("self chain must be rejected in tx, got %v", err)
 	}
 
@@ -211,16 +211,16 @@ func TestUpdateNodeAndBumpValidatesChainTargetInTx(t *testing.T) {
 		t.Fatalf("disable exit: %v", err)
 	}
 	entry := mustCreateNode(t, r, entryServer, "entry2", 1002)
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", ptrInt64(exit), nil, "", nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
+	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", ptrInt64(exit), nil, "", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
 		t.Fatalf("disabled chain target must be rejected in tx, got %v", err)
 	}
 
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", ptrInt64(99999), nil, "", nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
+	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", ptrInt64(99999), nil, "", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
 		t.Fatalf("missing chain target must be rejected in tx, got %v", err)
 	}
 
 	// Chaining exit→seededEntry closes the loop seededEntry→exit→seededEntry.
-	if err := r.UpdateNodeAndBump(ctx, exit, exitServer, "exit.example.com", "exit", "shadowsocks", "", false, 2001, "{}", nil, 1, "[]", ptrInt64(seededEntry), nil, "", nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
+	if err := r.UpdateNodeAndBump(ctx, exit, exitServer, "exit.example.com", "exit", "shadowsocks", "", false, 2001, "{}", nil, 1, "[]", ptrInt64(seededEntry), nil, "", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
 		t.Fatalf("cycle must be rejected in tx, got %v", err)
 	}
 
@@ -230,21 +230,21 @@ func TestUpdateNodeAndBumpValidatesChainTargetInTx(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("disable custom: %v", err)
 	}
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", nil, ptrInt64(custom), "key", nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
+	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", nil, ptrInt64(custom), "key", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
 		t.Fatalf("disabled custom chain target must be rejected in tx, got %v", err)
 	}
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", nil, ptrInt64(99999), "key", nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
+	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", nil, ptrInt64(99999), "key", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
 		t.Fatalf("missing custom chain target must be rejected in tx, got %v", err)
 	}
 
 	// A valid target still passes and the unlink path needs no validation.
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", nil, nil, "", nil); err != nil {
+	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", nil, nil, "", nil, nil); err != nil {
 		t.Fatalf("unlink must not need chain validation: %v", err)
 	}
 	if err := r.SetNodeStatus(ctx, exit, repo.NodeStatusActive); err != nil {
 		t.Fatalf("re-enable exit: %v", err)
 	}
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", ptrInt64(exit), nil, "", nil); err != nil {
+	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", ptrInt64(exit), nil, "", nil, nil); err != nil {
 		t.Fatalf("re-enabled target must validate: %v", err)
 	}
 }
@@ -293,7 +293,7 @@ func TestDeleteNodeAndBumpRejectsReferencedExit(t *testing.T) {
 		t.Fatalf("expected referencing entries, got %+v %v", entries, err)
 	}
 	for _, e := range entries {
-		if err := r.UpdateNodeAndBump(ctx, e.ID, e.ServerID, e.Address, e.Name, e.Protocol, e.IPv6Address, e.IPv6Enabled, e.Port, e.ProtocolSettings, e.SecretEnc, e.Rate, e.Tags, nil, nil, "", nil); err != nil {
+		if err := r.UpdateNodeAndBump(ctx, e.ID, e.ServerID, e.Address, e.Name, e.Protocol, e.IPv6Address, e.IPv6Enabled, e.Port, e.ProtocolSettings, e.SecretEnc, e.Rate, e.Tags, nil, nil, "", nil, nil); err != nil {
 			t.Fatalf("unlink entry %d: %v", e.ID, err)
 		}
 	}

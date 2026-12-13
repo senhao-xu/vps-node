@@ -99,6 +99,10 @@ export type NodeBrief = {
   chain_custom_entry_key: string
   /** Display-only join; empty when no external target or the source is unknown. */
   chain_custom_node_name: string
+  chain_warp_account_id: number | null
+  /** Display-only join; empty unless the query context resolves the account. */
+  chain_warp_name: string
+  chain_warp: ChainNodeRef | null
 }
 
 export type NodeDetail = NodeBrief & {
@@ -401,6 +405,24 @@ export type NodeSettings = {
   padding_scheme?: string | string[]
   // snell (psk is secret material and is never echoed; only the plain mode is)
   mode?: SnellMode
+  // WARP egress policy (any protocol; validated against the panel allowlist)
+  egress?: EgressPolicy
+}
+
+/** One ordered egress rule: matchers are OR-ed, first matching rule wins. */
+export type EgressRule = {
+  exit: 'direct' | 'warp'
+  domains_suffix: string[]
+  rule_sets: string[]
+  geoip: string[]
+  ip_cidr: string[]
+  ip_is_private: boolean
+}
+
+/** Node-level egress policy (settings.egress); absent = full tunnel. */
+export type EgressPolicy = {
+  default_exit: 'direct' | 'warp'
+  rules: EgressRule[]
 }
 
 /**
@@ -491,6 +513,7 @@ export type CreateNodeInput = {
   chain_node_id?: number | null
   chain_custom_node_id?: number | null
   chain_custom_entry_key?: string
+  chain_warp_account_id?: number | null
 }
 
 export type UpdateNodeInput = {
@@ -509,6 +532,8 @@ export type UpdateNodeInput = {
   /** Tri-state external chain exit: omitted keeps, null clears, an id sets it. */
   chain_custom_node_id?: number | null
   chain_custom_entry_key?: string
+  /** Tri-state WARP exit: omitted keeps, null clears, an id sets it. */
+  chain_warp_account_id?: number | null
 }
 
 export type CustomNodeSourceType = 'links' | 'subscription'
@@ -695,5 +720,48 @@ export type DetectionsOverview = {
 }
 
 export type RunDetectionInput = {
-  params?: { source?: string }
+  params?: { source?: string; hosts?: string[] }
+}
+
+export type WarpAccountStatus = 'active' | 'paused' | 'revoked'
+
+export type WarpAccount = {
+  id: number
+  name: string
+  device_id: string
+  reserved: string
+  address_v4: string
+  address_v6: string
+  peer_public_key: string
+  endpoint: string
+  endpoint_port: number
+  status: WarpAccountStatus
+  has_license: boolean
+  /** 节点绑定唯一；null = 空闲。 */
+  bound_node_id: number | null
+  created_at: string
+  updated_at: string
+}
+
+export type CreateWarpAccountInput = {
+  name: string
+  /** wgcf-profile.conf 或 wgcf-identity.json 文本；字段显式给出时优先于解析值。 */
+  profile?: string
+  private_key?: string
+  access_token?: string
+  license_key?: string
+  client_id?: string
+  reserved?: string
+  address_v4?: string
+  address_v6?: string
+  peer_public_key?: string
+  endpoint?: string
+  endpoint_port?: number
+}
+
+export type UpdateWarpAccountInput = {
+  name?: string
+  status?: WarpAccountStatus
+  license_key?: string
+  client_id?: string
 }

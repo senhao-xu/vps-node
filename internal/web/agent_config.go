@@ -151,11 +151,15 @@ func (h *Handler) buildAgentConfigPayload(ctx context.Context, server repo.Serve
 	if err != nil {
 		return agentConfigPayload{}, err
 	}
+	warps, err := h.warpExits(ctx, active)
+	if err != nil {
+		return agentConfigPayload{}, err
+	}
 	if err := h.injectRelayUsers(ctx, server, renderNodes); err != nil {
 		return agentConfigPayload{}, err
 	}
 
-	config, err := singbox.Render(h.appKey, renderNodes, chains...)
+	config, err := singbox.Render(h.appKey, renderNodes, chains, warps)
 	if err != nil {
 		return agentConfigPayload{}, err
 	}

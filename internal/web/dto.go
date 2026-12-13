@@ -142,7 +142,12 @@ type nodeDTO struct {
 	ChainCustomNodeID   *int64 `json:"chain_custom_node_id"`
 	ChainCustomEntryKey string `json:"chain_custom_entry_key"`
 	ChainCustomNodeName string `json:"chain_custom_node_name"`
-	CreatedAt           string `json:"created_at"`
+	// ChainWarpAccountID chains the node's egress through a managed WARP
+	// tunnel; ChainWarpName is a display-only join, same caveat as above.
+	ChainWarpAccountID *int64       `json:"chain_warp_account_id"`
+	ChainWarpName      string       `json:"chain_warp_name"`
+	ChainWarp          *chainRefDTO `json:"chain_warp"`
+	CreatedAt          string       `json:"created_at"`
 }
 
 type nodeDetailDTO struct {
@@ -183,10 +188,15 @@ func toNodeDTO(n repo.Node) nodeDTO {
 		ChainCustomNodeID:   n.ChainCustomNodeID,
 		ChainCustomEntryKey: n.ChainCustomEntryKey,
 		ChainCustomNodeName: n.ChainCustomNodeName,
+		ChainWarpAccountID:  n.ChainWarpAccountID,
+		ChainWarpName:       n.ChainWarpName,
 		CreatedAt:           rfc3339(n.CreatedAt),
 	}
 	if n.ChainNodeID != nil && n.ChainNodeName != "" {
 		dto.ChainNode = &chainRefDTO{ID: *n.ChainNodeID, Name: n.ChainNodeName, ServerName: n.ChainServerName}
+	}
+	if n.ChainWarpAccountID != nil && n.ChainWarpName != "" {
+		dto.ChainWarp = &chainRefDTO{ID: *n.ChainWarpAccountID, Name: n.ChainWarpName}
 	}
 	return dto
 }

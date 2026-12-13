@@ -8,7 +8,7 @@ DOWNLOAD_BASE ?= https://github.com/senhao-xu/vps-node/releases/latest/download
 PANEL_IMAGE ?= vps-node-panel:latest
 AGENT_IMAGE ?= vps-node-agent:latest
 DOCKER_PLATFORM ?=
-AGENT_TAGS ?= with_quic,with_utls
+AGENT_TAGS ?= with_quic,with_utls,with_wireguard,with_gvisor
 
 .PHONY: all build agent panel ui build-embed test test-race vet test-integration release-agent docker-panel docker-agent clean
 

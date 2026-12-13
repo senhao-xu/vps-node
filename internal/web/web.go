@@ -16,6 +16,7 @@ import (
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 	"vps-node/internal/subscription"
+	"vps-node/internal/warp"
 )
 
 const (
@@ -59,6 +60,10 @@ type Options struct {
 
 	// EventsMaxClients caps concurrent /api/events SSE streams (default 8).
 	EventsMaxClients int
+
+	// WarpAPIURL overrides the Cloudflare registration API base (tests point
+	// it at a fake API); empty means the production URL.
+	WarpAPIURL string
 }
 
 type Handler struct {
@@ -71,6 +76,12 @@ type Handler struct {
 	logger        *slog.Logger
 	adminUsername string
 	adminPassword string
+
+	// warpAPIURL overrides the Cloudflare registration API base (tests point
+	// it at a fake API); empty means the production URL. warpClientFactory
+	// overrides the whole client builder; nil means warp.NewClient.
+	warpAPIURL        string
+	warpClientFactory func(warp.Params) *warp.Client
 
 	agentHeartbeatIntervalSeconds int
 	agentSyncIntervalSeconds      int
@@ -113,6 +124,7 @@ func New(o Options) (http.Handler, error) {
 		logger:        logger,
 		adminUsername: o.AdminUsername,
 		adminPassword: o.AdminPassword,
+		warpAPIURL:    o.WarpAPIURL,
 		subCache:      newSubscriptionCache(nowFn),
 		events:        newEventsBroker(o.EventsMaxClients),
 
@@ -213,6 +225,13 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/nodes", h.requireAdmin(h.handleNodeList))
 	mux.HandleFunc("POST /api/nodes", h.requireAdmin(h.handleNodeCreate))
 	mux.HandleFunc("POST /api/nodes/reality-keypair", h.requireAdmin(h.handleRealityKeypairGenerate))
+	mux.HandleFunc("GET /api/warp-accounts", h.requireAdmin(h.handleWarpAccountList))
+	mux.HandleFunc("POST /api/warp-accounts", h.requireAdmin(h.handleWarpAccountCreate))
+	mux.HandleFunc("POST /api/warp-accounts/register", h.requireAdmin(h.handleWarpAccountRegister))
+	mux.HandleFunc("GET /api/warp-settings", h.requireAdmin(h.handleWarpSettingsGet))
+	mux.HandleFunc("PUT /api/warp-settings", h.requireAdmin(h.handleWarpSettingsPut))
+	mux.HandleFunc("PUT /api/warp-accounts/{id}", h.requireAdmin(h.handleWarpAccountUpdate))
+	mux.HandleFunc("DELETE /api/warp-accounts/{id}", h.requireAdmin(h.handleWarpAccountDelete))
 	mux.HandleFunc("GET /api/nodes/{id}", h.requireAdmin(h.handleNodeGet))
 	mux.HandleFunc("POST /api/nodes/{id}/copy", h.requireAdmin(h.handleNodeCopy))
 	mux.HandleFunc("GET /api/nodes/{id}/share", h.requireAdmin(h.handleNodeShare))

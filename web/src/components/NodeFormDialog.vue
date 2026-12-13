@@ -1,16 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { createNode, getNode, listNodes, updateNode } from '@/api/nodes'
+import { listWarpAccounts, registerWarpAccount } from '@/api/warp'
+import { errorMessage } from '@/api/http'
+import { useToastStore } from '@/stores/toast'
 import { getCustomNodeEntries, listCustomNodes } from '@/api/customNodes'
 import { fetchAllPages } from '@/api/pagination'
 import { listServers } from '@/api/servers'
-import { errorMessage } from '@/api/http'
 import type {
   CustomNode,
   CustomNodeEntries,
   Hysteria2BandwidthInput,
   Hysteria2ObfsInput,
   NodeBrief,
+  WarpAccount,
+  EgressPolicy,
   NodeSettings,
   NodeSettingsInput,
   Protocol,
@@ -155,6 +159,47 @@ const loadingChainCandidates = ref(false)
 const chainMode = ref<ChainMode>('direct')
 const chainCustomNodeId = ref<number | null>(null)
 const chainCustomEntryKey = ref('')
+const chainWarpAccountId = ref<number | null>(null)
+const egressPolicy = ref<EgressPolicy>({ default_exit: 'direct', rules: [] })
+const toast = useToastStore()
+const warpAccounts = ref<WarpAccount[]>([])
+const loadingWarpAccounts = ref(false)
+
+async function loadWarpAccounts(): Promise<void> {
+  loadingWarpAccounts.value = true
+  try {
+    warpAccounts.value = await listWarpAccounts()
+  } catch {
+    warpAccounts.value = []
+  } finally {
+    loadingWarpAccounts.value = false
+  }
+}
+
+const registeringWarpAccount = ref(false)
+
+async function onRegisterWarpAccount(): Promise<void> {
+  if (registeringWarpAccount.value) return
+  registeringWarpAccount.value = true
+  error.value = ''
+  try {
+    const account = await registerWarpAccount({ name: `warp-${formatStamp()}` })
+    await loadWarpAccounts()
+    chainMode.value = 'warp'
+    chainWarpAccountId.value = account.id
+    toast.show('WARP 账户已注册并选中', 'success')
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    registeringWarpAccount.value = false
+  }
+}
+
+function formatStamp(): string {
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+}
 
 const customSources = ref<CustomNode[]>([])
 const loadingCustomSources = ref(false)
@@ -201,7 +246,10 @@ watch(
     chainNodeId.value = props.node?.chain_node_id ?? null
     chainCustomNodeId.value = props.node?.chain_custom_node_id ?? null
     chainCustomEntryKey.value = props.node?.chain_custom_entry_key ?? ''
+    chainWarpAccountId.value = props.node?.chain_warp_account_id ?? null
+    egressPolicy.value = { default_exit: 'direct', rules: [] }
     if (chainCustomNodeId.value !== null) chainMode.value = 'custom'
+    else if (chainWarpAccountId.value !== null) chainMode.value = 'warp'
     else if (chainNodeId.value !== null) chainMode.value = 'managed'
     else chainMode.value = 'direct'
     customSources.value = []
@@ -210,6 +258,7 @@ watch(
     detailLoaded.value = false
     originalSettings.value = null
     void loadChainCandidates()
+    void loadWarpAccounts()
     if (chainMode.value === 'custom') {
       void ensureCustomSources()
       if (chainCustomNodeId.value !== null) void loadCustomEntries(chainCustomNodeId.value)
@@ -305,6 +354,22 @@ function onCustomSourceSelect(value: number) {
 }
 
 function applyNodeSettings(settings: NodeSettings) {
+  const egress = settings.egress as unknown as EgressPolicy | undefined
+  if (egress && typeof egress === 'object') {
+    egressPolicy.value = {
+      default_exit: egress.default_exit === 'warp' ? 'warp' : 'direct',
+      rules: Array.isArray(egress.rules)
+        ? egress.rules.map((rule) => ({
+            exit: rule.exit === 'direct' ? 'direct' : 'warp',
+            domains_suffix: rule.domains_suffix ?? [],
+            rule_sets: rule.rule_sets ?? [],
+            geoip: rule.geoip ?? [],
+            ip_cidr: rule.ip_cidr ?? [],
+            ip_is_private: rule.ip_is_private ?? false,
+          }))
+        : [],
+    }
+  }
   if (protocol.value === 'shadowsocks') {
     if (settings.cipher) ssCipher.value = settings.cipher
   } else if (protocol.value === 'vless') {
@@ -455,6 +520,14 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
   } else if (protocol.value === 'socks') {
     return {}
   }
+  // Egress policy travels with settings; only meaningful with a bound WARP
+  // account, and switching away from the warp mode deterministically resets
+  // it to an all-direct policy (the backend retains omitted sections).
+  if (chainMode.value === 'warp') {
+    payload.egress = egressPolicy.value
+  } else {
+    payload.egress = { default_exit: 'direct', rules: [] }
+  }
   if (Object.keys(payload).length === 0) return undefined
   return payload
 })
@@ -509,7 +582,8 @@ function changeProtocol(next: Protocol) {
 /**
  * Map the selected mode to the mutually-exclusive chain fields. Managed exits
  * send only `chain_node_id` (the backend clears any external target); custom
- * exits clear the managed target and pin the entry key.
+ * exits clear the managed target and pin the entry key; warp exits send only
+ * `chain_warp_account_id`.
  */
 function chainPayload(): ChainPayload {
   if (chainMode.value === 'managed') {
@@ -520,6 +594,13 @@ function chainPayload(): ChainPayload {
       chain_node_id: null,
       chain_custom_node_id: chainCustomNodeId.value,
       chain_custom_entry_key: chainCustomEntryKey.value,
+    }
+  }
+  if (chainMode.value === 'warp') {
+    return {
+      chain_node_id: null,
+      chain_custom_node_id: null,
+      chain_warp_account_id: chainWarpAccountId.value,
     }
   }
   return { chain_node_id: null, chain_custom_node_id: null }
@@ -618,6 +699,9 @@ async function submit() {
             v-model:chain-node-id="chainNodeId"
             v-model:entry-key="chainCustomEntryKey"
             v-model:mode="chainMode"
+            v-model:chain-warp-account-id="chainWarpAccountId"
+            v-model:policy="egressPolicy"
+            v-model:registering-account="registeringWarpAccount"
             :candidates="chainCandidates"
             :chain-custom-node-id="chainCustomNodeId"
             :custom-sources="customSources"
@@ -625,8 +709,11 @@ async function submit() {
             :loading-candidates="loadingChainCandidates"
             :loading-custom-entries="loadingCustomEntries"
             :loading-custom-sources="loadingCustomSources"
+            :warp-accounts="warpAccounts"
+            :loading-warp-accounts="loadingWarpAccounts"
             :self-id="props.node?.id ?? null"
             :stored-entry-unsupported="storedEntryUnsupported"
+            @register-account="onRegisterWarpAccount"
             @select-source="onCustomSourceSelect"
           />
         </NodeBasicFields>

@@ -38,12 +38,16 @@ type Node struct {
 	// ChainNodeID (enforced by the handler).
 	ChainCustomNodeID   *int64
 	ChainCustomEntryKey string
+	// ChainWarpAccountID chains the node's egress through a managed WARP
+	// account; mutually exclusive with the two chain targets above.
+	ChainWarpAccountID *int64
 	// ChainNodeName / ChainServerName / ChainCustomNodeName are populated by
 	// the WithServerName queries for display (chain exit "server/name" and the
 	// external source name); plain selects leave them empty.
 	ChainNodeName       string
 	ChainServerName     string
 	ChainCustomNodeName string
+	ChainWarpName       string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 }
@@ -73,6 +77,7 @@ type NewNode struct {
 	ChainNodeID         *int64
 	ChainCustomNodeID   *int64
 	ChainCustomEntryKey string
+	ChainWarpAccountID  *int64
 }
 
 const (
@@ -88,13 +93,14 @@ const (
 	ProtocolSnell       = "snell"
 )
 
-const nodeSelect = `SELECT id, server_id, address, ipv6_enabled, ipv6_address, name, protocol, port, protocol_settings, CASE WHEN json_valid(protocol_settings) AND protocol = 'vless' THEN COALESCE(json_extract(protocol_settings, '$.reality_settings.server_name'), '') WHEN json_valid(protocol_settings) THEN COALESCE(json_extract(protocol_settings, '$.tls.server_name'), '') ELSE '' END, rate, tags, secret_enc, status, chain_node_id, chain_custom_node_id, chain_custom_entry_key, created_at, updated_at FROM nodes`
+const nodeSelect = `SELECT id, server_id, address, ipv6_enabled, ipv6_address, name, protocol, port, protocol_settings, CASE WHEN json_valid(protocol_settings) AND protocol = 'vless' THEN COALESCE(json_extract(protocol_settings, '$.reality_settings.server_name'), '') WHEN json_valid(protocol_settings) THEN COALESCE(json_extract(protocol_settings, '$.tls.server_name'), '') ELSE '' END, rate, tags, secret_enc, status, chain_node_id, chain_custom_node_id, chain_custom_entry_key, chain_warp_account_id, created_at, updated_at FROM nodes`
 
-const nodeSelectWithServer = `SELECT n.id, n.server_id, n.address, n.ipv6_enabled, n.ipv6_address, n.name, n.protocol, n.port, n.protocol_settings, CASE WHEN json_valid(n.protocol_settings) AND n.protocol = 'vless' THEN COALESCE(json_extract(n.protocol_settings, '$.reality_settings.server_name'), '') WHEN json_valid(n.protocol_settings) THEN COALESCE(json_extract(n.protocol_settings, '$.tls.server_name'), '') ELSE '' END, n.rate, n.tags, n.secret_enc, n.status, n.chain_node_id, n.chain_custom_node_id, n.chain_custom_entry_key, n.created_at, n.updated_at, s.name, cn.name, cs.name, ccn.name, s.status, s.last_seen_at, s.ip, s.ipv6, s.observed_ip, s.observed_ipv6
+const nodeSelectWithServer = `SELECT n.id, n.server_id, n.address, n.ipv6_enabled, n.ipv6_address, n.name, n.protocol, n.port, n.protocol_settings, CASE WHEN json_valid(n.protocol_settings) AND n.protocol = 'vless' THEN COALESCE(json_extract(n.protocol_settings, '$.reality_settings.server_name'), '') WHEN json_valid(n.protocol_settings) THEN COALESCE(json_extract(n.protocol_settings, '$.tls.server_name'), '') ELSE '' END, n.rate, n.tags, n.secret_enc, n.status, n.chain_node_id, n.chain_custom_node_id, n.chain_custom_entry_key, n.chain_warp_account_id, n.created_at, n.updated_at, s.name, cn.name, cs.name, ccn.name, wa.name, s.status, s.last_seen_at, s.ip, s.ipv6, s.observed_ip, s.observed_ipv6
 	FROM nodes n JOIN servers s ON s.id = n.server_id
 	LEFT JOIN nodes cn ON cn.id = n.chain_node_id
 	LEFT JOIN servers cs ON cs.id = cn.server_id
-	LEFT JOIN custom_nodes ccn ON ccn.id = n.chain_custom_node_id`
+	LEFT JOIN custom_nodes ccn ON ccn.id = n.chain_custom_node_id
+	LEFT JOIN warp_accounts wa ON wa.id = n.chain_warp_account_id`
 
 func insertNodeExec(ctx context.Context, q execer, n NewNode) (int64, error) {
 	if n.Status == "" {
@@ -111,9 +117,9 @@ func insertNodeExec(ctx context.Context, q execer, n NewNode) (int64, error) {
 	}
 	now := nowUnix()
 	res, err := q.ExecContext(ctx,
-		`INSERT INTO nodes (server_id, address, ipv6_enabled, ipv6_address, name, protocol, port, protocol_settings, rate, tags, secret_enc, status, chain_node_id, chain_custom_node_id, chain_custom_entry_key, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		n.ServerID, n.Address, ipv6EnabledInt(n.IPv6Enabled), n.IPv6Address, n.Name, n.Protocol, n.Port, n.ProtocolSettings, n.Rate, n.Tags, n.SecretEnc, n.Status, n.ChainNodeID, n.ChainCustomNodeID, n.ChainCustomEntryKey, now, now)
+		`INSERT INTO nodes (server_id, address, ipv6_enabled, ipv6_address, name, protocol, port, protocol_settings, rate, tags, secret_enc, status, chain_node_id, chain_custom_node_id, chain_custom_entry_key, chain_warp_account_id, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.ServerID, n.Address, ipv6EnabledInt(n.IPv6Enabled), n.IPv6Address, n.Name, n.Protocol, n.Port, n.ProtocolSettings, n.Rate, n.Tags, n.SecretEnc, n.Status, n.ChainNodeID, n.ChainCustomNodeID, n.ChainCustomEntryKey, n.ChainWarpAccountID, now, now)
 	if err != nil {
 		return 0, mapErr(err)
 	}
@@ -321,7 +327,7 @@ func (r *Repo) ListChainEntriesTargetingServer(ctx context.Context, serverID int
 		   THEN COALESCE(json_extract(e.protocol_settings, '$.tls.server_name'), '')
 		  ELSE ''
 		 END,
-		 e.rate, e.tags, e.secret_enc, e.status, e.chain_node_id, e.chain_custom_node_id, e.chain_custom_entry_key, e.created_at, e.updated_at
+		 e.rate, e.tags, e.secret_enc, e.status, e.chain_node_id, e.chain_custom_node_id, e.chain_custom_entry_key, e.chain_warp_account_id, e.created_at, e.updated_at
 		 FROM nodes e JOIN nodes x ON x.id = e.chain_node_id
 		 WHERE x.server_id = ? ORDER BY e.id`, serverID)
 	if err != nil {
@@ -368,8 +374,8 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 	var secretEnc []byte
 	var createdAt, updatedAt int64
 	var ipv6Enabled int
-	var chainNodeID, chainCustomNodeID sql.NullInt64
-	err := scan(&n.ID, &n.ServerID, &n.Address, &ipv6Enabled, &n.IPv6Address, &n.Name, &n.Protocol, &n.Port, &n.ProtocolSettings, &n.SNI, &n.Rate, &n.Tags, &secretEnc, &n.Status, &chainNodeID, &chainCustomNodeID, &n.ChainCustomEntryKey, &createdAt, &updatedAt)
+	var chainNodeID, chainCustomNodeID, chainWarpAccountID sql.NullInt64
+	err := scan(&n.ID, &n.ServerID, &n.Address, &ipv6Enabled, &n.IPv6Address, &n.Name, &n.Protocol, &n.Port, &n.ProtocolSettings, &n.SNI, &n.Rate, &n.Tags, &secretEnc, &n.Status, &chainNodeID, &chainCustomNodeID, &n.ChainCustomEntryKey, &chainWarpAccountID, &createdAt, &updatedAt)
 	if err != nil {
 		return Node{}, mapErr(err)
 	}
@@ -380,6 +386,9 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 	}
 	if chainCustomNodeID.Valid {
 		n.ChainCustomNodeID = &chainCustomNodeID.Int64
+	}
+	if chainWarpAccountID.Valid {
+		n.ChainWarpAccountID = &chainWarpAccountID.Int64
 	}
 	n.CreatedAt = toTime(createdAt)
 	n.UpdatedAt = toTime(updatedAt)
@@ -391,10 +400,10 @@ func scanNodeWithServerName(scan func(dest ...any) error) (Node, error) {
 	var secretEnc []byte
 	var createdAt, updatedAt int64
 	var ipv6Enabled int
-	var chainNodeID, chainCustomNodeID sql.NullInt64
-	var chainNodeName, chainServerName, chainCustomNodeName sql.NullString
+	var chainNodeID, chainCustomNodeID, chainWarpAccountID sql.NullInt64
+	var chainNodeName, chainServerName, chainCustomNodeName, chainWarpName sql.NullString
 	var serverLastSeenAt sql.NullInt64
-	err := scan(&n.ID, &n.ServerID, &n.Address, &ipv6Enabled, &n.IPv6Address, &n.Name, &n.Protocol, &n.Port, &n.ProtocolSettings, &n.SNI, &n.Rate, &n.Tags, &secretEnc, &n.Status, &chainNodeID, &chainCustomNodeID, &n.ChainCustomEntryKey, &createdAt, &updatedAt, &n.ServerName, &chainNodeName, &chainServerName, &chainCustomNodeName, &n.ServerStatus, &serverLastSeenAt, &n.ServerIP, &n.ServerIPv6, &n.ServerObservedIP, &n.ServerObservedIPv6)
+	err := scan(&n.ID, &n.ServerID, &n.Address, &ipv6Enabled, &n.IPv6Address, &n.Name, &n.Protocol, &n.Port, &n.ProtocolSettings, &n.SNI, &n.Rate, &n.Tags, &secretEnc, &n.Status, &chainNodeID, &chainCustomNodeID, &n.ChainCustomEntryKey, &chainWarpAccountID, &createdAt, &updatedAt, &n.ServerName, &chainNodeName, &chainServerName, &chainCustomNodeName, &chainWarpName, &n.ServerStatus, &serverLastSeenAt, &n.ServerIP, &n.ServerIPv6, &n.ServerObservedIP, &n.ServerObservedIPv6)
 	if err != nil {
 		return Node{}, mapErr(err)
 	}
@@ -406,9 +415,13 @@ func scanNodeWithServerName(scan func(dest ...any) error) (Node, error) {
 	if chainCustomNodeID.Valid {
 		n.ChainCustomNodeID = &chainCustomNodeID.Int64
 	}
+	if chainWarpAccountID.Valid {
+		n.ChainWarpAccountID = &chainWarpAccountID.Int64
+	}
 	n.ChainNodeName = chainNodeName.String
 	n.ChainServerName = chainServerName.String
 	n.ChainCustomNodeName = chainCustomNodeName.String
+	n.ChainWarpName = chainWarpName.String
 	n.ServerLastSeenAt = toTimePtr(serverLastSeenAt)
 	n.CreatedAt = toTime(createdAt)
 	n.UpdatedAt = toTime(updatedAt)

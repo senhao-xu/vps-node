@@ -95,6 +95,16 @@ func newTestEnv(t *testing.T) *testEnv {
 
 func newTestEnvWith(t *testing.T, secure bool) *testEnv {
 	t.Helper()
+	return newTestEnvWithOptions(t, func(o *web.Options) {
+		o.Sessions = adminauth.NewSessions(o.DB, time.Hour, secure)
+	})
+}
+
+// newTestEnvWithOptions builds the standard test panel and lets a test tweak
+// the New options (e.g. point the WARP registration client at a fake API)
+// before the handler is constructed.
+func newTestEnvWithOptions(t *testing.T, mutate func(*web.Options)) *testEnv {
+	t.Helper()
 	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
@@ -109,16 +119,21 @@ func newTestEnvWith(t *testing.T, secure bool) *testEnv {
 		t.Fatalf("app key: %v", err)
 	}
 
-	handler, err := web.New(web.Options{
+	options := web.Options{
 		DB:            d.DB,
 		Repo:          repo.New(d.DB),
-		Sessions:      adminauth.NewSessions(d.DB, time.Hour, secure),
+		Sessions:      adminauth.NewSessions(d.DB, time.Hour, false),
 		Limiter:       adminauth.NewLimiter(3, time.Minute, time.Minute),
 		AppKey:        key,
 		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 		AdminUsername: testAdminUser,
 		AdminPassword: testAdminPass,
-	})
+	}
+	if mutate != nil {
+		mutate(&options)
+	}
+
+	handler, err := web.New(options)
 	if err != nil {
 		t.Fatalf("build handler: %v", err)
 	}

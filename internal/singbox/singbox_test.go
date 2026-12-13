@@ -57,7 +57,7 @@ func TestRenderShadowsocksInbound(t *testing.T) {
 		Secret:   map[string]any{"password": "server-secret"},
 		Users:    users,
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestRenderShadowsocksDerivedServerPassword(t *testing.T) {
 		Settings: map[string]any{"cipher": singbox.SSMethod2022Aes256Gcm},
 		Users:    []singbox.User{{ID: 1, UUID: "uuid-1"}},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestRenderShadowsocksUnsupportedMethodFails(t *testing.T) {
 		Port:     8390,
 		Settings: map[string]any{},
 	}
-	if _, err := singbox.Render(testAppKey, []singbox.Node{node}); err == nil {
+	if _, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil); err == nil {
 		t.Fatal("expected error for missing method")
 	}
 }
@@ -129,7 +129,7 @@ func TestRenderVLESSReality(t *testing.T) {
 			{ID: 2, UUID: "uuid-2"},
 		},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestRenderHysteria2Obfs(t *testing.T) {
 		Settings: map[string]any{"obfs": map[string]any{"open": true, "type": "salamander", "password": "obfs-secret"}, "hop_interval": "30000-40000"},
 		Users:    []singbox.User{{ID: 1, UUID: "uuid-1"}},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestRenderHysteria2Obfs(t *testing.T) {
 
 	// Without obfs_password the inbound must not carry the obfs key.
 	node.Settings = map[string]any{}
-	config, err = singbox.Render(testAppKey, []singbox.Node{node})
+	config, err = singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -199,12 +199,12 @@ func TestRenderHysteria2Obfs(t *testing.T) {
 func TestRenderVLESSMissingMaterialFails(t *testing.T) {
 	noKey := singbox.Node{ID: 1, Protocol: singbox.ProtocolVLESS, Port: 443,
 		Settings: map[string]any{"reality_settings": map[string]any{"server_name": "a.com"}}}
-	if _, err := singbox.Render(testAppKey, []singbox.Node{noKey}); err == nil {
+	if _, err := singbox.Render(testAppKey, []singbox.Node{noKey}, nil, nil); err == nil {
 		t.Fatal("expected error for missing private_key")
 	}
 	noNames := singbox.Node{ID: 1, Protocol: singbox.ProtocolVLESS, Port: 443,
 		Secret: map[string]any{"private_key": "k"}}
-	if _, err := singbox.Render(testAppKey, []singbox.Node{noNames}); err == nil {
+	if _, err := singbox.Render(testAppKey, []singbox.Node{noNames}, nil, nil); err == nil {
 		t.Fatal("expected error for missing server_names")
 	}
 }
@@ -217,7 +217,7 @@ func TestRenderHysteria2(t *testing.T) {
 		Settings: map[string]any{"bandwidth": map[string]any{"up": float64(100), "down": float64(200)}},
 		Users:    []singbox.User{{ID: 1, UUID: "uuid-1"}},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestRenderAnyTLS(t *testing.T) {
 		},
 		Users: []singbox.User{{ID: 7, UUID: "uuid-7"}},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestRenderAnyTLSPaddingScheme(t *testing.T) {
 		},
 		Users: []singbox.User{{ID: 7, UUID: "uuid-7"}},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render list scheme: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestRenderAnyTLSPaddingScheme(t *testing.T) {
 	}
 
 	node.Settings["padding_scheme"] = "request:1-10"
-	config, err = singbox.Render(testAppKey, []singbox.Node{node})
+	config, err = singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render string scheme: %v", err)
 	}
@@ -317,7 +317,7 @@ func TestRenderAnyTLSPaddingScheme(t *testing.T) {
 
 	for _, empty := range []any{"", []any{}, nil, 42} {
 		node.Settings["padding_scheme"] = empty
-		config, err = singbox.Render(testAppKey, []singbox.Node{node})
+		config, err = singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 		if err != nil {
 			t.Fatalf("render empty scheme %v: %v", empty, err)
 		}
@@ -335,7 +335,7 @@ func TestRenderSOCKS(t *testing.T) {
 		Port:     1080,
 		Users:    []singbox.User{{ID: 1, UUID: "uuid-1"}, {ID: 2, UUID: "uuid-2"}},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -367,7 +367,7 @@ func TestRenderHTTPPlain(t *testing.T) {
 		Port:     8080,
 		Users:    []singbox.User{{ID: 1, UUID: "uuid-1"}, {ID: 2, UUID: "uuid-2"}},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -398,7 +398,7 @@ func TestRenderHTTPTLS(t *testing.T) {
 		},
 		Users: []singbox.User{{ID: 7, UUID: "uuid-7"}},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -432,7 +432,7 @@ func TestRenderMultipleNodesShape(t *testing.T) {
 			Settings: map[string]any{"cipher": singbox.SSMethod2022Aes256Gcm},
 			Users:    []singbox.User{{ID: 2, UUID: "uuid-2"}}},
 	}
-	config, err := singbox.Render(testAppKey, nodes)
+	config, err := singbox.Render(testAppKey, nodes, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -453,7 +453,7 @@ func TestRenderMultipleNodesShape(t *testing.T) {
 		t.Fatalf("unexpected route: %+v", config["route"])
 	}
 
-	if _, err := singbox.Render(testAppKey, []singbox.Node{{ID: 1, Protocol: "trojan", Port: 1}}); err == nil {
+	if _, err := singbox.Render(testAppKey, []singbox.Node{{ID: 1, Protocol: "trojan", Port: 1}}, nil, nil); err == nil {
 		t.Fatal("unknown protocol must fail")
 	}
 

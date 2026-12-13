@@ -61,9 +61,9 @@ func TestRenderChainShadowsocks(t *testing.T) {
 		Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm},
 		Secret:   map[string]any{"password": "exit-server-key"},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, singbox.ChainExit{
+	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{
 		EntryNodeID: 1, EntryServerID: 3, Exit: exit, DialAddress: "exit.example.com",
-	})
+	}}, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -109,9 +109,9 @@ func TestRenderChainVLESS(t *testing.T) {
 		Settings: map[string]any{"reality_settings": map[string]any{"server_name": "exit.com", "short_id": "abcd1234"}},
 		Secret:   map[string]any{"private_key": privateKey},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, singbox.ChainExit{
+	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{
 		EntryNodeID: 1, EntryServerID: 3, Exit: exit, DialAddress: "exit.example.com",
-	})
+	}}, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -156,9 +156,7 @@ func TestRenderChainHysteria2AndAnyTLS(t *testing.T) {
 		ID: 3, Protocol: singbox.ProtocolAnyTLS, Port: 9443,
 		Settings: map[string]any{"tls": map[string]any{"server_name": "any.example.com"}},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{entry},
-		singbox.ChainExit{EntryNodeID: 1, EntryServerID: 3, Exit: hy2Exit, DialAddress: "hy2.exit.com"},
-	)
+	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{EntryNodeID: 1, EntryServerID: 3, Exit: hy2Exit, DialAddress: "hy2.exit.com"}}, nil)
 	if err != nil {
 		t.Fatalf("render hy2 chain: %v", err)
 	}
@@ -183,9 +181,7 @@ func TestRenderChainHysteria2AndAnyTLS(t *testing.T) {
 		}
 	}
 
-	config, err = singbox.Render(testAppKey, []singbox.Node{entry},
-		singbox.ChainExit{EntryNodeID: 1, EntryServerID: 3, Exit: anyExit, DialAddress: "any.exit.com"},
-	)
+	config, err = singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{EntryNodeID: 1, EntryServerID: 3, Exit: anyExit, DialAddress: "any.exit.com"}}, nil)
 	if err != nil {
 		t.Fatalf("render anytls chain: %v", err)
 	}
@@ -205,9 +201,9 @@ func TestRenderChainSocks(t *testing.T) {
 		Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm},
 	}
 	exit := singbox.Node{ID: 2, Protocol: singbox.ProtocolSocks, Port: 1080}
-	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, singbox.ChainExit{
+	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{
 		EntryNodeID: 1, EntryServerID: 3, Exit: exit, DialAddress: "exit.example.com",
-	})
+	}}, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -225,9 +221,9 @@ func TestRenderChainHTTP(t *testing.T) {
 		Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm},
 	}
 	plainExit := singbox.Node{ID: 2, Protocol: singbox.ProtocolHTTP, Port: 8080}
-	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, singbox.ChainExit{
+	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{
 		EntryNodeID: 1, EntryServerID: 3, Exit: plainExit, DialAddress: "exit.example.com",
-	})
+	}}, nil)
 	if err != nil {
 		t.Fatalf("render plain http chain: %v", err)
 	}
@@ -246,9 +242,9 @@ func TestRenderChainHTTP(t *testing.T) {
 		Settings: map[string]any{"tls": map[string]any{"server_name": "http.exit.com"}},
 		Secret:   map[string]any{"certificate": "-----BEGIN CERTIFICATE-----\nc1\n-----END CERTIFICATE-----"},
 	}
-	config, err = singbox.Render(testAppKey, []singbox.Node{entry}, singbox.ChainExit{
+	config, err = singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{
 		EntryNodeID: 1, EntryServerID: 3, Exit: tlsExit, DialAddress: "exit.example.com",
-	})
+	}}, nil)
 	if err != nil {
 		t.Fatalf("render tls http chain: %v", err)
 	}
@@ -277,7 +273,7 @@ func TestRenderRelayUsersInjected(t *testing.T) {
 		case singbox.ProtocolHysteria2, singbox.ProtocolAnyTLS, singbox.ProtocolSocks, singbox.ProtocolHTTP:
 			node.Settings = map[string]any{"tls": map[string]any{"server_name": "a.com"}}
 		}
-		config, err := singbox.Render(testAppKey, []singbox.Node{node})
+		config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 		if err != nil {
 			t.Fatalf("render %s with relay: %v", protocol, err)
 		}
@@ -315,12 +311,12 @@ func TestRenderChainUnknownEntrySkipped(t *testing.T) {
 		ID: 1, Protocol: singbox.ProtocolShadowsocks, Port: 10001,
 		Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, singbox.ChainExit{
+	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{
 		EntryNodeID: 99, EntryServerID: 3,
 		Exit: singbox.Node{ID: 2, Protocol: singbox.ProtocolShadowsocks, Port: 20002,
 			Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm}},
 		DialAddress: "exit.example.com",
-	})
+	}}, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -338,9 +334,9 @@ func TestRenderChainUsesPrebuiltOutbound(t *testing.T) {
 	external := map[string]any{
 		"type": "trojan", "server": "ext.example.com", "server_port": 443, "password": "pw",
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, singbox.ChainExit{
+	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{
 		EntryNodeID: 1, EntryServerID: 3, Outbound: external,
-	})
+	}}, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}

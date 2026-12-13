@@ -522,7 +522,7 @@ Query (all optional, combinable): `server_id` (exact match), `protocol` (`shadow
 { "id": 1, "server_id": 1, "address": "hk01.example.com", "ipv6_enabled": false, "ipv6_address": "", "name": "HK-SS", "protocol": "shadowsocks", "sni": "", "port": 8388, "rate": 1, "tags": [], "status": "active", "server": { "id": 1, "name": "HK-1", "ip": "103.21.244.18", "ipv6": "2001:db8::1", "observed_ip": "103.21.244.18" }, "chain_node_id": null, "chain_node": null, "chain_custom_node_id": null, "chain_custom_entry_key": "", "chain_custom_node_name": "", "created_at": "..." }
 ```
 
-Every node DTO carries `server: { id, name, ip, ipv6, observed_ip }` referencing its owning server. The address fields let the admin node list label the server's configured or observed IPv4/IPv6 families even when the node connection address is a domain. `address` is the user-facing connection host used to render subscriptions. `sni` is the safe display value extracted from `reality_settings.server_name` or `tls.server_name` without exposing protocol secrets. `rate` is the traffic multiplier (default `1`) and `tags` is a string array. `ipv6_enabled` (default `false`) advertises an extra IPv6 entry in subscriptions and `ipv6_address` is its connection host (an IPv6 literal or a domain resolving to AAAA); when empty or disabled the subscription renders only `address`. `chain_node_id` links the node to another managed node (any server) used as its chain exit; when set, the DTO also carries `chain_node: { id, name, server_name }` for display. `chain_custom_node_id` + `chain_custom_entry_key` select a single line inside a custom node source as the external chain exit; when set, the DTO also carries the display-only `chain_custom_node_name`. Chained nodes are transparent to subscriptions (only the entry node is rendered).
+Every node DTO carries `server: { id, name, ip, ipv6, observed_ip }` referencing its owning server. The address fields let the admin node list label the server's configured or observed IPv4/IPv6 families even when the node connection address is a domain. `address` is the user-facing connection host used to render subscriptions. `sni` is the safe display value extracted from `reality_settings.server_name` or `tls.server_name` without exposing protocol secrets. `rate` is the traffic multiplier (default `1`) and `tags` is a string array. `ipv6_enabled` (default `false`) advertises an extra IPv6 entry in subscriptions and `ipv6_address` is its connection host (an IPv6 literal or a domain resolving to AAAA); when empty or disabled the subscription renders only `address`. `chain_node_id` links the node to another managed node (any server) used as its chain exit; when set, the DTO also carries `chain_node: { id, name, server_name }` for display. `chain_custom_node_id` + `chain_custom_entry_key` select a single line inside a custom node source as the external chain exit; when set, the DTO also carries the display-only `chain_custom_node_name`. `chain_warp_account_id` links the node to a managed Cloudflare WARP tunnel (`/api/warp-accounts`) used as its egress: all traffic of that node exits through the WARP tunnel, and the DTO carries `chain_warp_account_id`, `chain_warp_name` and `chain_warp: { id, name }` for display. The three chain targets are mutually exclusive (`422 validation` when more than one is set). Chained nodes are transparent to subscriptions (only the entry node is rendered).
 
 Protocol secrets are never exposed.
 
@@ -539,6 +539,8 @@ Protocol secrets are never exposed.
 `chain_node_id` is an optional id of another managed node used as this node's chain exit. The target must exist and be `active`, must not be the node itself, and must not close a chain loop (A→B→A at any depth) — violations return `422 validation`. Setting or clearing the link bumps the revisions of both the entry and the exit server. The exit node's inbound carries a derived pseudo user (`relay-<entry server id>`) whose traffic is never attributed to a panel user.
 
 `chain_custom_node_id` + `chain_custom_entry_key` select a **single line inside a custom node source** (external exit) instead of a managed node; the two targeting modes are mutually exclusive (`422 validation` when both are non-null). The source must exist and be `active` (`422` otherwise) and the key must be the 64-character lowercase hex entry `key` from `GET /api/custom-nodes/:id/nodes` (`422` otherwise). The entry-node agent dials the external server with the line's own credentials (no relay user is injected, no panel-side traffic/device/visit accounting for the exit hop); entries the renderer cannot resolve (missing/changed key, disabled source, no subscription cache, unsupported type) fall back to a direct outbound. Only the entry node's owning server revision is bumped (there is no managed exit server).
+
+`chain_warp_account_id` selects a **WARP egress** (`/api/warp-accounts`) instead of a managed node or a custom line — the third mutually exclusive target (`422 validation` when more than one is set). The account must exist (`422` otherwise). The node's whole egress is a wireguard endpoint whose tunnel parameters come from the account; a paused or revoked account fail-closes the matched traffic by design (no direct fallback), and an unresolvable account at config-build time degrades that node to the direct outbound. Only the entry node's owning server revision is bumped.
 
 - `shadowsocks`: required `cipher` (one of `2022-blake3-aes-128-gcm`, `2022-blake3-aes-256-gcm`); optional `obfs`, `obfs_settings`, `plugin`, `plugin_opts`; optional secret `password` (server password, otherwise derived).
 - `vless`: required secret `private_key` (X25519, 32 decoded bytes) and `reality_settings.server_name`; `tls` (integer, must be `2`), `reality_settings.server_port` (1-65535, default `443`), `reality_settings.short_id` (even-length hex of at most 16 characters), `reality_settings.allow_insecure`, `flow` (empty or `xtls-rprx-vision`), `network` (empty or `tcp`), `tls_settings`, `network_settings`, `multiplex`, `utls` are optional. `reality_settings.public_key` is derived from `private_key`; a contradicting value returns `422 validation`.
@@ -585,6 +587,56 @@ Read-only preview of one node's share link(s) for a chosen user. Query: `user_id
 ### DELETE /api/nodes/:id
 
 Response `200`: `{}`. Removes `user_nodes` for this node; bumps server revision so agents drop the service. A node that is referenced as another node's chain exit cannot be deleted: `DELETE` returns `409 conflict` with a message naming the referencing nodes, which must be unlinked first.
+
+## WARP Accounts
+
+Admin-managed Cloudflare WARP (WireGuard) tunnel accounts. Nodes chain their egress through one via `chain_warp_account_id` (see the node create/update docs); an account is bound to at most one node at a time (partial unique index; binding a second node returns a constraint error). Tunnel secrets (`private_key`, `access_token`, `license_key`) are AES-GCM encrypted at rest in `secret_enc` and never echoed; every other field is public.
+
+### GET /api/warp-accounts
+
+Response `200`: `{ "items": [account] }`, ordered by id:
+
+```json
+{ "id": 1, "name": "warp-exit-1", "device_id": "", "reserved": "1,2,3", "address_v4": "172.16.0.2/32", "address_v6": "2606:4700:110:8b36::1/128", "peer_public_key": "bmXOC+…", "endpoint": "engage.cloudflareclient.com", "endpoint_port": 2408, "status": "active", "has_license": false, "bound_node_id": null, "created_at": "...", "updated_at": "..." }
+```
+
+`reserved` is the comma-separated Cloudflare `client_id` bytes (rendered into the wireguard peer's `reserved` array; empty means the profile carried none and the tunnel may not connect). `bound_node_id` is the node currently chained to the account (null = free). `has_license` reports a stored WARP+ license key without revealing it.
+
+### POST /api/warp-accounts/register
+
+Registers a Cloudflare WARP device on the admin's click (an anonymous device registration, the same call the 1.1.1.1 app makes — clicking the button surfaces acceptance of [Cloudflare's application terms](https://www.cloudflare.com/application/terms/)). Body: `{ "name": "warp-exit-1", "license_key": "…" }` (`name` required; `license_key` optional).
+
+Flow: the panel generates a wireguard key pair, registers the device (HTTP 429 from `/reg` is retried twice with 3s/9s backoff, then `422 validation` names the rate limit), attaches the license key when supplied, and stores the account. The registration request constants (API version path, user agent, `CF-Client-Version` header) rotate across Cloudflare app releases; they default to the last wgcf-compatible values and can be overridden via the `warp_api_params` setting (JSON `{"api_version":…,"user_agent":…,"cf_client_version":…}`). Requests imitate the Android app with wgcf v2.3.0's TLS 1.2 ClientHello spec (the build that stopped Cloudflare from answering 429 to ordinary Go ClientHellos).
+
+Response `201`: the account DTO, plus `license_error` (non-empty when the WARP+ key was refused — the account persists as free tier and the reason surfaces here). Errors: `422 validation` for a malformed name; Cloudflare API failures pass through as their status with the API's message (secrets never appear in it).
+
+### POST /api/warp-accounts
+
+Manual creation (the wgcf-import path, and the fallback when live registration is rate-limited).
+
+Body (explicit fields win over parsed profile values):
+
+```json
+{ "name": "warp-exit-1", "profile": "[Interface]\nPrivateKey = …\n…", "private_key": "…", "access_token": "…", "license_key": "…", "client_id": "base64", "reserved": "1,2,3", "address_v4": "172.16.0.2/32", "address_v6": "2606:4700:110:8b36::1/128", "peer_public_key": "…", "endpoint": "engage.cloudflareclient.com", "endpoint_port": 2408 }
+```
+
+`name` is required (1-128 characters). `profile`, when non-empty, is parsed as a wgcf profile — either `wgcf-profile.conf` (WireGuard INI; carries no `client_id`) or `wgcf-identity.json` (carries `client_id`, from which the reserved bytes are derived). `private_key` (base64 of 32 bytes) is required and validated; `peer_public_key` likewise when present; `reserved` is comma-separated bytes 0-255; `address_v4`/`address_v6` must be CIDR form; `endpoint` must be a hostname or IP; `endpoint_port` defaults to 2408 for parsed profiles and 0 (rendered as 2408) otherwise. Response `201`: the account DTO.
+
+### PUT /api/warp-accounts/:id
+
+Partial update of `name`, `device_id`, `private_key`, `access_token`, `license_key`, `client_id`, `reserved`, `address_v4`, `address_v6`, `peer_public_key`, `endpoint`, `endpoint_port`, `status` (`active` | `paused` | `revoked`). Omitted secret fields keep their stored values. Response `200`: the account DTO. Any change bumps the revisions of every server owning a bound node (the tunnel reaches agents through rendered configs). `status: paused` fail-closes the bound node's WARP traffic by design.
+
+### DELETE /api/warp-accounts/:id
+
+Response `200`: `{}`. Deleting an account that still has a bound node returns `409 conflict`; unbind the node first (PUT `/api/nodes/:id` with `chain_warp_account_id: null`).
+
+### GET /api/warp-settings
+
+Registration request constants (the `/reg` path segment and app headers Cloudflare rotates across releases). Response `200`: `{ "params": { "api_version": "v0a5641", "user_agent": "1.1.1.1/6.38.9-5641 (Android 16.0.0)", "cf_client_version": "a-6.38.9-5641" }, "defaults": {...}, "customised": false, "api_url": "...", "tos_url": "...", "rate_limit_note": "..." }`. `params` always carries the effective (fallback-filled) values; `customised` tells whether an override is stored.
+
+### PUT /api/warp-settings
+
+Stores an override (settings key `warp_api_params`). Body `{ "api_version": "…", "user_agent": "…", "cf_client_version": "…" }`; empty fields fall back to defaults, and an all-empty body resets to the built-in values. `api_version` must match `^v[0-9a-z]{2,20}$`; header values must be printable ASCII, 1-200 characters → otherwise `422 validation`. Response `200`: `{ "params": {...} }`.
 
 ## Custom Nodes
 

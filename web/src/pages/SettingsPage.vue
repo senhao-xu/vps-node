@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Database, FileCode2, Globe, Radio, type LucideIcon } from 'lucide-vue-next'
+import { Database, FileCode2, Globe, Radio, Shield, type LucideIcon } from 'lucide-vue-next'
 import { getSettings, updateSettings } from '@/api/settings'
 import { errorMessage } from '@/api/http'
 import type { Settings } from '@/api/types'
@@ -8,10 +8,11 @@ import ErrorBanner from '@/components/ErrorBanner.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
+import WarpAccountsSection from '@/components/WarpAccountsSection.vue'
 import { useToastStore } from '@/stores/toast'
 import { DefaultClashMetaTemplate } from '@/utils/defaults'
 
-type SectionKey = 'retention' | 'subscribe' | 'template' | 'freshness'
+type SectionKey = 'retention' | 'subscribe' | 'template' | 'freshness' | 'warp'
 
 const toast = useToastStore()
 
@@ -20,6 +21,7 @@ const sections: Array<{ key: SectionKey; label: string; icon: LucideIcon }> = [
   { key: 'subscribe', label: '订阅分发', icon: Globe },
   { key: 'template', label: 'Clash Meta 模板', icon: FileCode2 },
   { key: 'freshness', label: '离线判定', icon: Radio },
+  { key: 'warp', label: 'WARP 账户', icon: Shield },
 ]
 
 const activeSection = ref<SectionKey>('retention')
@@ -360,7 +362,6 @@ onMounted(() => {
           <p class="sec-desc">
             超过该阈值未收到 Agent 心跳时，服务器将被标记为离线
           </p>
-
           <div class="field narrow-field">
             <label for="offline-after">离线判定阈值</label>
             <div class="input-group">
@@ -380,7 +381,14 @@ onMounted(() => {
           </div>
         </div>
 
-        <div class="settings-foot">
+        <WarpAccountsSection
+          v-if="activeSection === 'warp'"
+        />
+
+        <div
+          v-if="activeSection !== 'warp'"
+          class="settings-foot"
+        >
           <button
             type="button"
             class="btn secondary"

@@ -18,7 +18,7 @@ func TestRenderSnellInbound(t *testing.T) {
 		Secret:   map[string]any{"psk": "snell-shared-psk"},
 		Users:    []singbox.User{{ID: 1, UUID: "uuid-1"}, {ID: 2, UUID: "uuid-2"}},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestRenderSnellModeOmissionRules(t *testing.T) {
 	}
 	for _, mode := range []string{"", singbox.SnellModeDefault} {
 		node.Settings = map[string]any{"mode": mode}
-		config, err := singbox.Render(testAppKey, []singbox.Node{node})
+		config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 		if err != nil {
 			t.Fatalf("render mode %q: %v", mode, err)
 		}
@@ -68,7 +68,7 @@ func TestRenderSnellModeOmissionRules(t *testing.T) {
 		}
 	}
 	node.Settings = map[string]any{"mode": singbox.SnellModeUnshaped}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestRenderSnellWithoutUsersSkipped(t *testing.T) {
 		Port:     11082,
 		Secret:   map[string]any{"psk": "snell-shared-psk"},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestRenderSnellWithoutUsersSkipped(t *testing.T) {
 	}
 
 	node.Users = []singbox.User{{ID: 1, UUID: "uuid-1"}}
-	config, err = singbox.Render(testAppKey, []singbox.Node{node})
+	config, err = singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render with users: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestRenderSnellWithoutUsersSkipped(t *testing.T) {
 		ID: 84, Protocol: singbox.ProtocolSnell, Port: 11083,
 		Users: []singbox.User{{ID: 1, UUID: "uuid-1"}},
 	}
-	if _, err := singbox.Render(testAppKey, []singbox.Node{noPSK}); err == nil {
+	if _, err := singbox.Render(testAppKey, []singbox.Node{noPSK}, nil, nil); err == nil {
 		t.Fatal("expected error for missing snell psk")
 	}
 }
@@ -144,7 +144,7 @@ func TestRenderSnellRelayUser(t *testing.T) {
 		Secret:   map[string]any{"psk": "snell-shared-psk"},
 		Relays:   []singbox.Relay{{EntryServerID: 3}},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{node})
+	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -167,9 +167,7 @@ func TestRenderChainSnell(t *testing.T) {
 		Settings: map[string]any{"mode": singbox.SnellModeUnsafeRaw},
 		Secret:   map[string]any{"psk": "exit-snell-psk"},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, singbox.ChainExit{
-		EntryNodeID: 1, EntryServerID: 3, Exit: exit, DialAddress: "exit.example.com",
-	})
+	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{EntryNodeID: 1, EntryServerID: 3, Exit: exit, DialAddress: "exit.example.com"}}, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -192,9 +190,7 @@ func TestRenderChainSnell(t *testing.T) {
 	}
 
 	exit.Settings = map[string]any{}
-	config, err = singbox.Render(testAppKey, []singbox.Node{entry}, singbox.ChainExit{
-		EntryNodeID: 1, EntryServerID: 3, Exit: exit, DialAddress: "exit.example.com",
-	})
+	config, err = singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{EntryNodeID: 1, EntryServerID: 3, Exit: exit, DialAddress: "exit.example.com"}}, nil)
 	if err != nil {
 		t.Fatalf("render default-mode chain: %v", err)
 	}
@@ -205,9 +201,7 @@ func TestRenderChainSnell(t *testing.T) {
 
 	broken := exit
 	broken.Secret = map[string]any{}
-	if _, err := singbox.Render(testAppKey, []singbox.Node{entry}, singbox.ChainExit{
-		EntryNodeID: 1, EntryServerID: 3, Exit: broken, DialAddress: "exit.example.com",
-	}); err == nil {
+	if _, err := singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{EntryNodeID: 1, EntryServerID: 3, Exit: broken, DialAddress: "exit.example.com"}}, nil); err == nil {
 		t.Fatal("expected error for a snell exit without psk")
 	}
 }
@@ -222,9 +216,7 @@ func TestRenderedSnellOutboundParses(t *testing.T) {
 		Settings: map[string]any{"mode": singbox.SnellModeUnshaped},
 		Secret:   map[string]any{"psk": "exit-snell-psk"},
 	}
-	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, singbox.ChainExit{
-		EntryNodeID: 1, EntryServerID: 3, Exit: exit, DialAddress: "203.0.113.77",
-	})
+	config, err := singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{EntryNodeID: 1, EntryServerID: 3, Exit: exit, DialAddress: "203.0.113.77"}}, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}

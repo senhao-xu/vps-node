@@ -1,0 +1,57 @@
+//go:build integration && with_quic && with_utls && with_wireguard && with_gvisor
+
+package singbox_test
+
+import (
+	"net/netip"
+	"testing"
+
+	"vps-node/internal/kernel/singbox"
+)
+
+// TestRuntimeStartsWithWireGuardEndpoint starts an inbound whose route rule
+// points at a wireguard endpoint. wireguard-go binds its UDP socket lazily and
+// handshakes on first traffic, so the peer here (127.0.0.1:1, unreachable)
+// proves only that the with_wireguard build registers the endpoint type and
+// the router accepts endpoint tags in route rules — both fail loudly in a
+// build without the wireguard tag ("WireGuard is not included in this build").
+func TestRuntimeStartsWithWireGuardEndpoint(t *testing.T) {
+	localV4 := netip.MustParsePrefix("172.16.0.2/32")
+	config := `{
+		"log": {"disabled": true},
+		"inbounds": [
+			{"type": "socks", "tag": "socks-1", "listen": "127.0.0.1", "listen_port": 39001}
+		],
+		"endpoints": [
+			{
+				"type": "wireguard",
+				"tag": "warp-1",
+				"address": ["` + localV4.String() + `"],
+				"private_key": "QEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
+				"mtu": 1280,
+				"peers": [
+					{
+						"address": "127.0.0.1",
+						"port": 39002,
+						"public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=",
+						"allowed_ips": ["0.0.0.0/0", "::/0"],
+						"reserved": [1, 2, 3]
+					}
+				]
+			}
+		],
+		"outbounds": [{"type": "direct", "tag": "direct"}],
+		"route": {
+			"final": "direct",
+			"rules": [{"inbound": ["socks-1"], "outbound": "warp-1"}]
+		},
+		"experimental": {"cache_file": {"enabled": false}}
+	}`
+	runtime := singbox.NewRuntime()
+	if err := runtime.Start([]byte(config), nil); err != nil {
+		t.Fatalf("start embedded sing-box with wireguard endpoint: %v", err)
+	}
+	if err := runtime.Stop(); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+}
