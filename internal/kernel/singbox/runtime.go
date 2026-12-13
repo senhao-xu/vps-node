@@ -6,7 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
@@ -16,6 +20,8 @@ import (
 	"github.com/sagernet/sing/service"
 )
 
+var runtimeCacheSeq atomic.Uint64
+
 type Runtime struct {
 	mu              sync.Mutex
 	inst            *box.Box
@@ -24,6 +30,8 @@ type Runtime struct {
 	lastConfig      []byte
 	lastUsers       []UserRef
 	stopGen         uint64
+	cachePath       string
+	cachePathIsTemp bool
 }
 
 func NewRuntime() *Runtime {
@@ -33,9 +41,10 @@ func NewRuntime() *Runtime {
 func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 	r.mu.Lock()
 	gen := r.stopGen
+	cachePath := r.ensureCachePathLocked()
 	r.mu.Unlock()
 
-	prepared, err := prepareConfig(bytes.Clone(configJSON))
+	prepared, err := prepareConfigWithCachePath(bytes.Clone(configJSON), cachePath)
 	if err != nil {
 		return err
 	}
@@ -140,6 +149,11 @@ func (r *Runtime) Stop() error {
 	r.tracker = nil
 	r.lastConfig = nil
 	r.lastUsers = nil
+	if r.cachePathIsTemp && r.cachePath != "" {
+		_ = os.Remove(r.cachePath)
+		r.cachePath = ""
+		r.cachePathIsTemp = false
+	}
 	return err
 }
 
@@ -235,14 +249,86 @@ func Validate(configJSON []byte) error {
 	return err
 }
 
+func (r *Runtime) ensureCachePathLocked() string {
+	if r.cachePath != "" {
+		return r.cachePath
+	}
+	if stateDir := strings.TrimSpace(os.Getenv("STATE_DIRECTORY")); stateDir != "" {
+		if first, _, _ := strings.Cut(stateDir, ":"); first != "" {
+			r.cachePath = filepath.Join(first, "singbox-cache.db")
+			r.cachePathIsTemp = false
+			return r.cachePath
+		}
+	}
+	seq := runtimeCacheSeq.Add(1)
+	r.cachePath = filepath.Join(os.TempDir(), fmt.Sprintf("panel-agent-singbox-%d-%d.db", os.Getpid(), seq))
+	r.cachePathIsTemp = true
+	return r.cachePath
+}
+
 func prepareConfig(configJSON []byte) ([]byte, error) {
+	return prepareConfigWithCachePath(configJSON, "")
+}
+
+func prepareConfigWithCachePath(configJSON []byte, cachePath string) ([]byte, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(configJSON, &raw); err != nil {
 		return nil, fmt.Errorf("decode sing-box config: %w", err)
 	}
-	if _, ok := raw["experimental"]; !ok {
+	expRaw, ok := raw["experimental"]
+	if !ok {
 		return configJSON, nil
 	}
-	delete(raw, "experimental")
+	var exp map[string]json.RawMessage
+	if err := json.Unmarshal(expRaw, &exp); err != nil {
+		delete(raw, "experimental")
+		return json.Marshal(raw)
+	}
+	cacheRaw, hasCache := exp["cache_file"]
+	if !hasCache {
+		delete(raw, "experimental")
+		return json.Marshal(raw)
+	}
+	var cacheCfg map[string]any
+	if err := json.Unmarshal(cacheRaw, &cacheCfg); err != nil {
+		delete(raw, "experimental")
+		return json.Marshal(raw)
+	}
+	if enabled, _ := cacheCfg["enabled"].(bool); enabled {
+		pathVal, _ := cacheCfg["path"].(string)
+		if strings.TrimSpace(pathVal) == "" {
+			if cachePath == "" || !ensureWritableDir(filepath.Dir(cachePath)) {
+				delete(raw, "experimental")
+				return json.Marshal(raw)
+			}
+			cacheCfg["path"] = cachePath
+		}
+	}
+	encodedCache, err := json.Marshal(cacheCfg)
+	if err != nil {
+		return nil, err
+	}
+	encodedExp, err := json.Marshal(map[string]json.RawMessage{"cache_file": encodedCache})
+	if err != nil {
+		return nil, err
+	}
+	raw["experimental"] = encodedExp
 	return json.Marshal(raw)
+}
+
+func ensureWritableDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false
+	}
+	probe, err := os.CreateTemp(dir, ".singbox-cache-probe-*")
+	if err != nil {
+		return false
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return true
 }

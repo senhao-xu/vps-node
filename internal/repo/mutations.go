@@ -467,7 +467,7 @@ func createNodeExec(ctx context.Context, q execer, n NewNode) (int64, error) {
 		}
 	}
 	if n.ChainWarpAccountID != nil {
-		if err := validateWarpChainTargetExec(ctx, q, *n.ChainWarpAccountID); err != nil {
+		if err := validateWarpChainTargetExec(ctx, q, 0, *n.ChainWarpAccountID); err != nil {
 			return 0, err
 		}
 	}
@@ -509,15 +509,26 @@ func validateCustomChainTargetExec(ctx context.Context, q execer, customNodeID i
 }
 
 // validateWarpChainTargetExec verifies a WARP chain exit inside the caller's
-// transaction: the account must exist. A paused account binds fine and
-// fail-closes at runtime by design (D6), so only existence is checked here.
-func validateWarpChainTargetExec(ctx context.Context, q execer, accountID int64) error {
+// transaction: the account must exist and not be bound to another node. A
+// paused account binds fine and fail-closes at runtime by design (D6).
+func validateWarpChainTargetExec(ctx context.Context, q execer, nodeID, accountID int64) error {
 	var one int
 	err := q.QueryRowContext(ctx, `SELECT 1 FROM warp_accounts WHERE id = ?`, accountID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrInvalidChainTarget
 	}
-	return mapErr(err)
+	if err != nil {
+		return mapErr(err)
+	}
+	var existingNodeID int64
+	err = q.QueryRowContext(ctx, `SELECT id FROM nodes WHERE chain_warp_account_id = ? LIMIT 1`, accountID).Scan(&existingNodeID)
+	if err == nil && existingNodeID != nodeID {
+		return ErrWarpAccountBound
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return mapErr(err)
+	}
+	return nil
 }
 
 // validateNodeChainExec is the transaction-capable walk behind ValidateNodeChain.
@@ -636,7 +647,7 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 		}
 		warpChanged := chainWarpAccountID != nil && (current.ChainWarpAccountID == nil || *current.ChainWarpAccountID != *chainWarpAccountID)
 		if warpChanged {
-			if err := validateWarpChainTargetExec(ctx, tx, *chainWarpAccountID); err != nil {
+			if err := validateWarpChainTargetExec(ctx, tx, nodeID, *chainWarpAccountID); err != nil {
 				return err
 			}
 		}

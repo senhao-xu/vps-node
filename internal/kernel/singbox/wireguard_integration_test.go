@@ -55,3 +55,33 @@ func TestRuntimeStartsWithWireGuardEndpoint(t *testing.T) {
 		t.Fatalf("stop: %v", err)
 	}
 }
+
+func TestRuntimeStartsWithWarpResolveAndRejectRules(t *testing.T) {
+	config := `{
+		"log": {"disabled": true},
+		"dns": {
+			"servers": [{"type": "udp", "tag": "dns-direct", "server": "1.1.1.1"}],
+			"final": "dns-direct"
+		},
+		"inbounds": [
+			{"type": "socks", "tag": "socks-1", "listen": "127.0.0.1", "listen_port": 39003}
+		],
+		"outbounds": [{"type": "direct", "tag": "direct"}],
+		"route": {
+			"final": "direct",
+			"default_domain_resolver": {"server": "dns-direct"},
+			"rules": [
+				{"inbound": ["socks-1"], "action": "resolve"},
+				{"inbound": ["socks-1"], "ip_is_private": true, "outbound": "direct"},
+				{"inbound": ["socks-1"], "action": "reject"}
+			]
+		}
+	}`
+	runtime := singbox.NewRuntime()
+	if err := runtime.Start([]byte(config), nil); err != nil {
+		t.Fatalf("start embedded sing-box with resolve/reject rules: %v", err)
+	}
+	if err := runtime.Stop(); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+}

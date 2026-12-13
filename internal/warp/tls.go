@@ -31,8 +31,6 @@ func ecdhX25519Generate() (*ecdh.PrivateKey, error) {
 	return ecdh.X25519().GenerateKey(rand.Reader)
 }
 
-type netConn = net.Conn
-
 func utlsHTTPClient(_ Params) *http.Client {
 	return &http.Client{
 		Timeout: 15 * time.Second,

@@ -1297,3 +1297,76 @@ test('overview store falls back to polling when SSE fails and abandons it after 
   store.stopPolling()
   assert.equal(timers.count(), 0)
 })
+
+test('NodeFormDialog unbinds WARP in direct mode and preserves egress on socks/plain-http nodes', async t => {
+  const updates = []
+  const ui = component(t, 'NodeFormDialog', {
+    open: true,
+    node: { id: 42, protocol: 'socks', chain_warp_account_id: 7 },
+  }, {
+    updateNode: async (id, payload) => {
+      updates.push({ id, payload })
+      return {}
+    },
+    getNode: async () => ({
+      protocol: 'socks',
+      settings: { egress: { default_exit: 'warp', rules: [] } },
+      server: { id: 1, name: 'S1', ip: '', observed_ip: '' },
+    }),
+    SHADOWSOCKS_METHODS: loadModule('utils/labels').SHADOWSOCKS_METHODS,
+    protocolLabel: label => label,
+    useToastStore: () => ({ show: () => {} }),
+    listWarpAccounts: async () => [],
+    registerWarpAccount: async () => ({}),
+    ...loadModule('components/node-form/validation'),
+  }, [
+    'isEdit',
+    'detailLoaded',
+    'name',
+    'address',
+    'port',
+    'protocol',
+    'chainMode',
+    'chainWarpAccountId',
+    'egressPolicy',
+    'originalSettings',
+    'settingsPayload',
+    'validationMessage',
+    'submit',
+  ])
+
+  ui.isEdit.value = true
+  ui.detailLoaded.value = true
+  ui.name.value = 'socks-warp'
+  ui.address.value = 's.example.com'
+  ui.port.value = 1080
+  ui.protocol.value = 'socks'
+  ui.originalSettings.value = { egress: { default_exit: 'warp', rules: [] } }
+  ui.chainMode.value = 'warp'
+  ui.chainWarpAccountId.value = null
+  assert.equal(ui.validationMessage.value, '请选择 WARP 账户')
+
+  ui.chainWarpAccountId.value = 7
+  ui.egressPolicy.value = {
+    default_exit: 'direct',
+    rules: [{ exit: 'warp', domains_suffix: [], rule_sets: [], geoip: [], ip_cidr: [], ip_is_private: false }],
+  }
+  assert.match(ui.validationMessage.value, /第 1 条分流规则/)
+
+  ui.egressPolicy.value = {
+    default_exit: 'direct',
+    rules: [{ exit: 'warp', domains_suffix: ['openai.com'], rule_sets: ['openai'], geoip: [], ip_cidr: [], ip_is_private: false }],
+  }
+  assert.equal(ui.validationMessage.value, '')
+  assert.deepEqual(ui.settingsPayload.value, { egress: ui.egressPolicy.value })
+
+  ui.protocol.value = 'http'
+  assert.deepEqual(ui.settingsPayload.value, { egress: ui.egressPolicy.value })
+
+  // Switching back to direct must send chain_warp_account_id: null and reset egress.
+  ui.chainMode.value = 'direct'
+  await ui.submit()
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0].payload.chain_warp_account_id, null)
+  assert.deepEqual(updates[0].payload.settings, { egress: { default_exit: 'direct', rules: [] } })
+})

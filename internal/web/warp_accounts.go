@@ -4,16 +4,20 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 	"vps-node/internal/secrets"
 	"vps-node/internal/singbox"
+	"vps-node/internal/warp"
 )
 
 type warpAccountSecrets struct {
@@ -103,6 +107,7 @@ func (h *Handler) handleWarpAccountCreate(w http.ResponseWriter, r *http.Request
 		Profile       string `json:"profile"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, err)
 		return
 	}
 	if strings.TrimSpace(req.Profile) != "" {
@@ -182,6 +187,7 @@ func (h *Handler) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request
 		Status        *string `json:"status"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, err)
 		return
 	}
 
@@ -242,6 +248,14 @@ func (h *Handler) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request
 	if req.EndpointPort != nil {
 		patch.EndpointPort = *req.EndpointPort
 	}
+	if req.Status != nil {
+		switch *req.Status {
+		case repo.WarpAccountStatusActive, repo.WarpAccountStatusPaused, repo.WarpAccountStatusRevoked:
+		default:
+			writeErr(w, errValidation("status must be active, paused or revoked"))
+			return
+		}
+	}
 	if err := validateWarpAccountFields(patch, secrets.PrivateKey); err != nil {
 		writeErr(w, err)
 		return
@@ -260,11 +274,16 @@ func (h *Handler) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request
 		writeErr(w, err)
 		return
 	}
+	boundNodeID, err := h.repo.GetWarpAccountBoundNodeID(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	hasLicense := false
 	if secrets, err := decodeWarpSecrets(h.appKey, updated.SecretEnc); err == nil {
 		hasLicense = secrets.LicenseKey != ""
 	}
-	httpx.WriteJSON(w, http.StatusOK, toWarpAccountDTO(updated, 0, hasLicense))
+	httpx.WriteJSON(w, http.StatusOK, toWarpAccountDTO(updated, boundNodeID, hasLicense))
 }
 
 func (h *Handler) handleWarpAccountDelete(w http.ResponseWriter, r *http.Request) {
@@ -274,14 +293,14 @@ func (h *Handler) handleWarpAccountDelete(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := h.repo.DeleteWarpAccount(r.Context(), id); err != nil {
-		if err == repo.ErrWarpAccountBound {
+		if errors.Is(err, repo.ErrWarpAccountBound) {
 			writeErr(w, errConflict("unbind the node using this warp account first"))
 			return
 		}
 		writeErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{})
 }
 
 // buildWarpAccount validates the create request and seals its secrets.
@@ -317,10 +336,13 @@ func (h *Handler) buildWarpAccount(req struct {
 		}
 		acc.Reserved = reserved
 	}
+	if acc.Endpoint == "" {
+		acc.Endpoint = warp.DefaultEndpointHost
+	}
 	if req.EndpointPort != nil {
 		acc.EndpointPort = *req.EndpointPort
-	} else if acc.Endpoint == "" {
-		acc.EndpointPort = 2408
+	} else {
+		acc.EndpointPort = warp.DefaultEndpointPort
 	}
 	if err := validateWarpAccountFields(acc, privateKey); err != nil {
 		return acc, err
@@ -338,43 +360,55 @@ func (h *Handler) buildWarpAccount(req struct {
 }
 
 func validateWarpAccountFields(acc repo.NewWarpAccount, privateKey string) error {
-	if acc.Name == "" || len(acc.Name) > 128 {
+	if acc.Name == "" || utf8.RuneCountInString(acc.Name) > 128 {
 		return errValidation("name must be 1-128 characters")
 	}
 	key, err := base64.StdEncoding.DecodeString(privateKey)
 	if err != nil || len(key) != 32 {
 		return errValidation("private_key must be base64 of 32 bytes")
 	}
-	if acc.PeerPublicKey != "" {
-		pub, err := base64.StdEncoding.DecodeString(acc.PeerPublicKey)
-		if err != nil || len(pub) != 32 {
-			return errValidation("peer_public_key must be base64 of 32 bytes")
-		}
+	pub, err := base64.StdEncoding.DecodeString(acc.PeerPublicKey)
+	if err != nil || len(pub) != 32 {
+		return errValidation("peer_public_key must be base64 of 32 bytes")
 	}
 	if acc.Reserved != "" {
-		for _, part := range strings.Split(acc.Reserved, ",") {
+		parts := strings.Split(acc.Reserved, ",")
+		if len(parts) != 3 {
+			return errValidation("reserved must be 3 comma-separated 0-255 bytes")
+		}
+		for _, part := range parts {
 			v, err := strconv.Atoi(strings.TrimSpace(part))
 			if err != nil || v < 0 || v > 255 {
-				return errValidation("reserved must be comma-separated 0-255 bytes")
+				return errValidation("reserved must be 3 comma-separated 0-255 bytes")
 			}
 		}
 	}
-	for _, cidr := range []string{acc.AddressV4, acc.AddressV6} {
-		if cidr != "" && net.ParseIP(strings.SplitN(cidr, "/", 2)[0]) == nil {
-			return errValidation("tunnel addresses must be CIDR form")
+	if acc.AddressV4 == "" && acc.AddressV6 == "" {
+		return errValidation("at least one tunnel address (address_v4 or address_v6) is required")
+	}
+	if acc.AddressV4 != "" {
+		p, err := netip.ParsePrefix(acc.AddressV4)
+		if err != nil || !p.Addr().Is4() {
+			return errValidation("address_v4 must be an IPv4 CIDR (e.g. 172.16.0.2/32)")
 		}
 	}
-	if acc.Endpoint != "" && net.ParseIP(acc.Endpoint) == nil && !isValidSNIHost(acc.Endpoint) {
+	if acc.AddressV6 != "" {
+		p, err := netip.ParsePrefix(acc.AddressV6)
+		if err != nil || !p.Addr().Is6() {
+			return errValidation("address_v6 must be an IPv6 CIDR (e.g. 2606:4700:110::2/128)")
+		}
+	}
+	if acc.Endpoint == "" || (net.ParseIP(acc.Endpoint) == nil && !isValidSNIHost(acc.Endpoint)) {
 		return errValidation("endpoint must be a hostname or IP")
 	}
-	if acc.EndpointPort < 0 || acc.EndpointPort > 65535 {
+	if acc.EndpointPort < 1 || acc.EndpointPort > 65535 {
 		return errValidation("endpoint_port must be 1-65535")
 	}
 	return nil
 }
 
 // reservedFromClientID converts Cloudflare's base64 client_id into the
-// comma-separated reserved bytes sing-box expects (the first three bytes).
+// 3 comma-separated reserved bytes sing-box expects.
 func reservedFromClientID(clientID string) (string, error) {
 	if clientID == "" {
 		return "", nil
@@ -383,8 +417,8 @@ func reservedFromClientID(clientID string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("client_id must be base64")
 	}
-	if len(decoded) == 0 || len(decoded) > 3 {
-		return "", fmt.Errorf("client_id must decode to 1-3 bytes")
+	if len(decoded) != 3 {
+		return "", fmt.Errorf("client_id must decode to 3 bytes")
 	}
 	parts := make([]string, len(decoded))
 	for i, b := range decoded {
@@ -439,11 +473,18 @@ func parseWarpINI(profile string) (parsedWarpProfile, error) {
 			case "privatekey":
 				parsed.PrivateKey = value
 			case "address":
-				host := strings.SplitN(value, "/", 2)[0]
-				if strings.Contains(value, ":") {
-					parsed.AddressV6 = value
-				} else if net.ParseIP(host) != nil {
-					parsed.AddressV4 = value
+				for _, rawAddr := range strings.Split(value, ",") {
+					addr := strings.TrimSpace(rawAddr)
+					if addr == "" {
+						continue
+					}
+					if normalized, isV6, ok := normalizeWarpTunnelCIDR(addr); ok {
+						if isV6 {
+							parsed.AddressV6 = normalized
+						} else {
+							parsed.AddressV4 = normalized
+						}
+					}
 				}
 			}
 		case "peer":
@@ -483,8 +524,11 @@ func parseWarpIdentityJSON(profile string) (parsedWarpProfile, error) {
 			Peers []struct {
 				PublicKey string `json:"public_key"`
 				Endpoint  struct {
-					Host string `json:"host"`
-					Port any    `json:"port"`
+					Host  string `json:"host"`
+					V4    string `json:"v4"`
+					V6    string `json:"v6"`
+					Port  any    `json:"port"`
+					Ports []int  `json:"ports"`
 				} `json:"endpoint"`
 			} `json:"peers"`
 		} `json:"config"`
@@ -498,22 +542,66 @@ func parseWarpIdentityJSON(profile string) (parsedWarpProfile, error) {
 		return parsed, fmt.Errorf("identity JSON must carry private_key")
 	}
 	parsed.ClientID = doc.Config.ClientID
-	parsed.AddressV4 = doc.Config.Interface.Addresses.V4
-	parsed.AddressV6 = doc.Config.Interface.Addresses.V6
+	if v4, isV6, ok := normalizeWarpTunnelCIDR(doc.Config.Interface.Addresses.V4); ok && !isV6 {
+		parsed.AddressV4 = v4
+	} else {
+		parsed.AddressV4 = strings.TrimSpace(doc.Config.Interface.Addresses.V4)
+	}
+	if v6, isV6, ok := normalizeWarpTunnelCIDR(doc.Config.Interface.Addresses.V6); ok && isV6 {
+		parsed.AddressV6 = v6
+	} else {
+		parsed.AddressV6 = strings.TrimSpace(doc.Config.Interface.Addresses.V6)
+	}
 	if len(doc.Config.Peers) > 0 {
 		peer := doc.Config.Peers[0]
 		parsed.PeerPublicKey = peer.PublicKey
-		parsed.Endpoint = peer.Endpoint.Host
+		rawEndpoint := strings.TrimSpace(peer.Endpoint.Host)
+		if rawEndpoint == "" {
+			rawEndpoint = strings.TrimSpace(peer.Endpoint.V4)
+		}
+		if rawEndpoint == "" {
+			rawEndpoint = strings.TrimSpace(peer.Endpoint.V6)
+		}
+		if host, portText, err := net.SplitHostPort(rawEndpoint); err == nil {
+			parsed.Endpoint = host
+			if port, err := strconv.Atoi(portText); err == nil && port > 0 && port <= 65535 {
+				parsed.EndpointPort = port
+			}
+		} else {
+			parsed.Endpoint = strings.Trim(rawEndpoint, "[]")
+		}
 		switch p := peer.Endpoint.Port.(type) {
 		case float64:
-			parsed.EndpointPort = int(p)
+			if int(p) > 0 {
+				parsed.EndpointPort = int(p)
+			}
 		case string:
-			if port, err := strconv.Atoi(p); err == nil {
+			if port, err := strconv.Atoi(p); err == nil && port > 0 {
 				parsed.EndpointPort = port
 			}
 		}
+		if parsed.EndpointPort == 0 && len(peer.Endpoint.Ports) > 0 && peer.Endpoint.Ports[0] > 0 {
+			parsed.EndpointPort = peer.Endpoint.Ports[0]
+		}
 	}
 	return parsed, nil
+}
+
+func normalizeWarpTunnelCIDR(raw string) (cidr string, isV6 bool, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false, false
+	}
+	if prefix, err := netip.ParsePrefix(raw); err == nil {
+		return prefix.String(), prefix.Addr().Is6(), true
+	}
+	if addr, err := netip.ParseAddr(raw); err == nil {
+		if addr.Is6() {
+			return netip.PrefixFrom(addr, 128).String(), true, true
+		}
+		return netip.PrefixFrom(addr, 32).String(), false, true
+	}
+	return "", false, false
 }
 
 func encodeWarpSecrets(appKey []byte, s *warpAccountSecrets) ([]byte, error) {
@@ -539,10 +627,11 @@ func decodeWarpSecrets(appKey []byte, enc []byte) (*warpAccountSecrets, error) {
 	return s, nil
 }
 
-// warpExits resolves the WARP exits for the active nodes of one server. A
-// missing or undecryptable account degrades that node's chain to direct
-// (mirroring the custom-chain fallback): one bad account never fails the
-// whole config build.
+// warpExits resolves the WARP exits for the active nodes of one server.
+// Paused or revoked accounts are emitted as Disabled so sing-box fail-closes
+// WARP-targeted traffic (action: reject) instead of leaking to direct. A
+// missing, undecryptable, or structurally incomplete account degrades that
+// node safely so one bad account never breaks the whole config build.
 func (h *Handler) warpExits(ctx context.Context, active []repo.Node) ([]singbox.WarpExit, error) {
 	exits := []singbox.WarpExit{}
 	for _, n := range active {
@@ -553,34 +642,51 @@ func (h *Handler) warpExits(ctx context.Context, active []repo.Node) ([]singbox.
 		if err != nil {
 			continue
 		}
+		if acc.Status != repo.WarpAccountStatusActive {
+			exits = append(exits, singbox.WarpExit{
+				EntryNodeID: n.ID,
+				Disabled:    true,
+			})
+			continue
+		}
 		secrets, err := decodeWarpSecrets(h.appKey, acc.SecretEnc)
-		if err != nil || secrets.PrivateKey == "" {
+		if err != nil || secrets.PrivateKey == "" || acc.PeerPublicKey == "" {
 			continue
 		}
 		var reserved []int
 		if acc.Reserved != "" {
-			for _, part := range strings.Split(acc.Reserved, ",") {
-				v, err := strconv.Atoi(strings.TrimSpace(part))
-				if err != nil {
-					reserved = nil
-					break
+			parts := strings.Split(acc.Reserved, ",")
+			if len(parts) == 3 {
+				validReserved := true
+				for _, part := range parts {
+					v, err := strconv.Atoi(strings.TrimSpace(part))
+					if err != nil || v < 0 || v > 255 {
+						validReserved = false
+						break
+					}
+					reserved = append(reserved, v)
 				}
-				reserved = append(reserved, v)
+				if !validReserved {
+					reserved = nil
+				}
 			}
 		}
 		port := acc.EndpointPort
-		if port == 0 {
-			port = 2408
+		if port < 1 || port > 65535 {
+			port = warp.DefaultEndpointPort
 		}
 		address := []string{}
-		for _, cidr := range []string{acc.AddressV4, acc.AddressV6} {
-			if cidr != "" {
+		for _, raw := range []string{acc.AddressV4, acc.AddressV6} {
+			if cidr, _, ok := normalizeWarpTunnelCIDR(raw); ok {
 				address = append(address, cidr)
 			}
 		}
-		peerAddress := acc.Endpoint
+		if len(address) == 0 {
+			continue
+		}
+		peerAddress := strings.TrimSpace(acc.Endpoint)
 		if peerAddress == "" {
-			peerAddress = "engage.cloudflareclient.com"
+			peerAddress = warp.DefaultEndpointHost
 		}
 		exits = append(exits, singbox.WarpExit{
 			EntryNodeID:   n.ID,

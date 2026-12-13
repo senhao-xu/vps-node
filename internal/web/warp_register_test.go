@@ -19,7 +19,7 @@ var warpConfigFixture = map[string]any{
 	},
 	"peers": []map[string]any{{
 		"public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=",
-		"endpoint":   map[string]any{"host": "engage.cloudflareclient.com", "ports": []int{2408, 500}},
+		"endpoint":   map[string]any{"host": "engage.cloudflareclient.com:2408", "ports": []int{500, 1701, 2408}},
 	}},
 }
 
@@ -31,6 +31,16 @@ func fakeWarpAPI(t *testing.T, mode string, licensePUTs *atomic.Int32) *httptest
 	mux := http.NewServeMux()
 	registerAttempts := &atomic.Int32{}
 	mux.HandleFunc("POST /v0a5641/reg", func(w http.ResponseWriter, r *http.Request) {
+		if mode == "429-always" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"code":429,"message":"rate limited"}`))
+			return
+		}
+		if mode == "403" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":403,"message":"client version rejected"}`))
+			return
+		}
 		if mode == "429-once" && registerAttempts.Add(1) == 1 {
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = w.Write([]byte(`{"code":429,"message":"rate limited"}`))
@@ -147,6 +157,17 @@ func TestWarpAccountRegisterEndpoint(t *testing.T) {
 	resp, body = e2.do(t, "POST", "/api/warp-accounts/register", map[string]any{"name": "retry"}, cookieRetry)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("429 must be retried, got %d %s", resp.StatusCode, body)
+	}
+
+	// Upstream 4xx error must surface its status and message (not 500).
+	forbidden := fakeWarpAPI(t, "403", &atomic.Int32{})
+	eForbidden := newTestEnvWithOptions(t, func(o *web.Options) {
+		o.WarpAPIURL = forbidden.URL
+	})
+	cookieForbidden := eForbidden.login(t)
+	resp, body = eForbidden.do(t, "POST", "/api/warp-accounts/register", map[string]any{"name": "forb"}, cookieForbidden)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "client version rejected") {
+		t.Fatalf("upstream 403 must pass through status and message, got %d %s", resp.StatusCode, body)
 	}
 
 	// Malformed name fails validation before any network IO.

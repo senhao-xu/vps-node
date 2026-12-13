@@ -64,14 +64,17 @@ func TestRenderEgressOrderedRules(t *testing.T) {
 	}
 
 	rules := config["route"].(map[string]any)["rules"].([]map[string]any)
-	if len(rules) != 2 {
-		t.Fatalf("expected exactly the 2 egress rules (default direct = no catch-all), got %d", len(rules))
+	if len(rules) != 3 {
+		t.Fatalf("expected resolve + 2 egress rules (default direct = no catch-all), got %d: %+v", len(rules), rules)
 	}
-	first := rules[0]
+	if rules[0]["action"] != "resolve" || rules[0]["inbound"].([]string)[0] != "shadowsocks-7" {
+		t.Fatalf("ip matchers must prepend inbound-scoped resolve rule: %+v", rules[0])
+	}
+	first := rules[1]
 	if first["outbound"] != "direct" || first["rule_set"].([]string)[0] != "egress-geosite-cn" {
 		t.Fatalf("cn rule must be first and direct: %+v", first)
 	}
-	second := rules[1]
+	second := rules[2]
 	if second["outbound"] != "warp-7" {
 		t.Fatalf("openai rule must route to warp: %+v", second)
 	}
@@ -99,6 +102,8 @@ func TestRenderEgressOrderedRules(t *testing.T) {
 }
 
 func TestRenderEgressDefaultWarpCatchAll(t *testing.T) {
+	// ip_is_private requires resolve + dns so domain-based connections to
+	// private targets can match.
 	config, err := egressNodeWithPolicy(t, `{
 		"default_exit": "warp",
 		"rules": [{"exit": "direct", "rule_sets": ["cn"], "ip_is_private": true}]
@@ -107,18 +112,130 @@ func TestRenderEgressDefaultWarpCatchAll(t *testing.T) {
 		t.Fatalf("render: %v", err)
 	}
 	rules := config["route"].(map[string]any)["rules"].([]map[string]any)
-	if len(rules) != 2 {
-		t.Fatalf("expected cn rule + warp catch-all, got %d", len(rules))
+	if len(rules) != 3 {
+		t.Fatalf("expected resolve + cn/private rule + warp catch-all, got %d: %+v", len(rules), rules)
 	}
-	if rules[0]["ip_is_private"] != true || rules[0]["outbound"] != "direct" {
-		t.Fatalf("cn/private rule must be direct: %+v", rules[0])
+	if rules[0]["action"] != "resolve" {
+		t.Fatalf("ip_is_private must prepend resolve rule: %+v", rules[0])
 	}
-	if rules[1]["outbound"] != "warp-7" || rules[1]["rule_set"] != nil {
-		t.Fatalf("catch-all must route everything else to warp: %+v", rules[1])
+	if rules[1]["ip_is_private"] != true || rules[1]["outbound"] != "direct" {
+		t.Fatalf("cn/private rule must be direct: %+v", rules[1])
 	}
-	// Domain-only matchers (geosite) must not force a dns block.
-	if _, has := config["dns"]; has {
-		t.Fatalf("domain-only rules must not render dns: %+v", config["dns"])
+	if rules[2]["outbound"] != "warp-7" || rules[2]["rule_set"] != nil {
+		t.Fatalf("catch-all must route everything else to warp: %+v", rules[2])
+	}
+	if _, has := config["dns"]; !has {
+		t.Fatal("ip_is_private must render dns")
+	}
+
+	// Domain-only matchers (geosite) must not force a dns block or resolve rule.
+	domainOnly, err := egressNodeWithPolicy(t, `{
+		"default_exit": "warp",
+		"rules": [{"exit": "direct", "rule_sets": ["cn"]}]
+	}`)
+	if err != nil {
+		t.Fatalf("render domain-only: %v", err)
+	}
+	if _, has := domainOnly["dns"]; has {
+		t.Fatalf("domain-only rules must not render dns: %+v", domainOnly["dns"])
+	}
+	domainRules := domainOnly["route"].(map[string]any)["rules"].([]map[string]any)
+	if len(domainRules) != 2 || domainRules[0]["action"] == "resolve" {
+		t.Fatalf("domain-only rules must not emit resolve: %+v", domainRules)
+	}
+}
+
+func TestRenderEgressEmptyRulesDefaultDirect(t *testing.T) {
+	config, err := egressNodeWithPolicy(t, `{"default_exit": "direct", "rules": []}`)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	route := config["route"].(map[string]any)
+	if rules, has := route["rules"]; has {
+		t.Fatalf("explicit default_exit=direct with empty rules must not emit warp catch-all: %+v", rules)
+	}
+}
+
+func TestRenderWarpDisabledFailClose(t *testing.T) {
+	entryFull := Node{ID: 7, Protocol: ProtocolShadowsocks, Port: 11001,
+		Settings: map[string]any{"cipher": SSMethod2022Aes128Gcm},
+		Secret:   map[string]any{"password": "pw"}}
+	entrySplit := Node{ID: 8, Protocol: ProtocolShadowsocks, Port: 11002,
+		Settings: map[string]any{
+			"cipher": SSMethod2022Aes128Gcm,
+			"egress": map[string]any{
+				"default_exit": "warp",
+				"rules":        []any{map[string]any{"exit": "direct", "rule_sets": []any{"cn"}}},
+			},
+		},
+		Secret: map[string]any{"password": "pw"}}
+
+	config, err := Render([]byte("00000000000000000000000000000000"), []Node{entryFull, entrySplit}, nil, []WarpExit{
+		{EntryNodeID: 7, Disabled: true},
+		{EntryNodeID: 8, Disabled: true},
+	})
+	if err != nil {
+		t.Fatalf("render disabled warp: %v", err)
+	}
+	if _, has := config["endpoints"]; has {
+		t.Fatalf("disabled warp must not emit wireguard endpoints: %+v", config["endpoints"])
+	}
+	rules := config["route"].(map[string]any)["rules"].([]map[string]any)
+	if len(rules) != 3 {
+		t.Fatalf("expected full-reject + cn-direct + split-reject, got %d: %+v", len(rules), rules)
+	}
+	if rules[0]["action"] != "reject" || rules[0]["outbound"] != nil {
+		t.Fatalf("full-tunnel disabled warp must reject: %+v", rules[0])
+	}
+	if rules[1]["outbound"] != "direct" {
+		t.Fatalf("explicit direct rule must remain direct: %+v", rules[1])
+	}
+	if rules[2]["action"] != "reject" || rules[2]["outbound"] != nil {
+		t.Fatalf("split-tunnel warp catch-all must reject when disabled: %+v", rules[2])
+	}
+}
+
+func TestRenderMultipleWarpNodesDeduplicatesRuleSets(t *testing.T) {
+	mkNode := func(id int64, port int) Node {
+		return Node{
+			ID: id, Protocol: ProtocolShadowsocks, Port: port,
+			Settings: map[string]any{
+				"cipher": SSMethod2022Aes128Gcm,
+				"egress": map[string]any{
+					"default_exit": "direct",
+					"rules": []any{
+						map[string]any{"exit": "direct", "rule_sets": []any{"cn"}},
+						map[string]any{"exit": "warp", "rule_sets": []any{"openai"}},
+					},
+				},
+			},
+			Secret: map[string]any{"password": "pw"},
+		}
+	}
+	mkWarp := func(id int64) WarpExit {
+		return WarpExit{
+			EntryNodeID:   id,
+			Address:       []string{"172.16.0.2/32"},
+			PrivateKey:    "QEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
+			Reserved:      []int{1, 2, 3},
+			PeerPublicKey: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=",
+			PeerAddress:   "engage.cloudflareclient.com",
+			PeerPort:      2408,
+			MTU:           egressDefaultMTU,
+		}
+	}
+	config, err := Render(
+		[]byte("00000000000000000000000000000000"),
+		[]Node{mkNode(7, 11001), mkNode(8, 11002)},
+		nil,
+		[]WarpExit{mkWarp(7), mkWarp(8)},
+	)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	ruleSets := config["route"].(map[string]any)["rule_set"].([]map[string]any)
+	if len(ruleSets) != 2 {
+		t.Fatalf("overlapping rule sets across nodes must be deduplicated, got %d: %+v", len(ruleSets), ruleSets)
 	}
 }
 

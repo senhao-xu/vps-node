@@ -14,8 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -119,8 +121,8 @@ func (e *APIError) RateLimited() bool {
 	return e.Status == http.StatusTooManyRequests
 }
 
-// Registration is what the panel keeps from a registration answer. Endpoints
-// arrive without ports; AddressV4/V6 arrive without prefixes.
+// Registration is what the panel keeps from a registration answer. EndpointHost
+// is normalized without a port; AddressV4/V6 arrive without prefixes.
 type Registration struct {
 	ID            string
 	Token         string
@@ -167,6 +169,14 @@ func NewClient(params Params) *Client {
 // API served over plain HTTP).
 func NewClientFor(base string, hc *http.Client, params Params) *Client {
 	return &Client{base: base, hc: hc, params: params.WithFallbacks()}
+}
+
+// CloseIdleConnections releases idle keep-alive connections held by this
+// client's transport.
+func (c *Client) CloseIdleConnections() {
+	if c != nil && c.hc != nil {
+		c.hc.CloseIdleConnections()
+	}
 }
 
 type registerRequest struct {
@@ -264,18 +274,41 @@ func (c *Client) Register(ctx context.Context, publicKey string, tos time.Time) 
 	if len(parsed.Config.Peers) > 0 {
 		peer := parsed.Config.Peers[0]
 		out.PeerPublicKey = peer.PublicKey
-		if peer.Endpoint.Host != "" {
-			out.EndpointHost = peer.Endpoint.Host
-		} else if peer.Endpoint.V4 != "" {
-			out.EndpointHost = peer.Endpoint.V4
-		} else if peer.Endpoint.V6 != "" {
-			out.EndpointHost = peer.Endpoint.V6
+		rawEndpoint := peer.Endpoint.Host
+		if rawEndpoint == "" {
+			rawEndpoint = peer.Endpoint.V4
 		}
-		if len(peer.Endpoint.Ports) > 0 && peer.Endpoint.Ports[0] > 0 {
+		if rawEndpoint == "" {
+			rawEndpoint = peer.Endpoint.V6
+		}
+		parsedPort := 0
+		if host, port := splitEndpointHostPort(rawEndpoint); host != "" {
+			out.EndpointHost = host
+			if port > 0 {
+				out.EndpointPort = port
+				parsedPort = port
+			}
+		}
+		if parsedPort == 0 && len(peer.Endpoint.Ports) > 0 && peer.Endpoint.Ports[0] > 0 {
 			out.EndpointPort = peer.Endpoint.Ports[0]
 		}
 	}
 	return out, nil
+}
+
+func splitEndpointHostPort(raw string) (string, int) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", 0
+	}
+	if host, portText, err := net.SplitHostPort(raw); err == nil {
+		port, err := strconv.Atoi(portText)
+		if err != nil || port < 1 || port > 65535 {
+			port = 0
+		}
+		return strings.TrimSpace(host), port
+	}
+	return strings.Trim(raw, "[]"), 0
 }
 
 // SetLicense binds a WARP+ license key to the device (the 1.1.1.1 app call

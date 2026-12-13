@@ -15,6 +15,7 @@ import { errorMessage } from '@/api/http'
 import type { WarpAccount, WarpAccountStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CopyText from '@/components/CopyText.vue'
+import ErrorBanner from '@/components/ErrorBanner.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useToastStore } from '@/stores/toast'
 import { formatDateTime } from '@/utils/format'
@@ -237,7 +238,7 @@ onMounted(() => {
           placeholder="[Interface]&#10;PrivateKey = …&#10;Address = 172.16.0.2/32&#10;…"
         />
         <p class="field-hint">
-          通过 `wgcf register` 生成，或粘贴 wgcf-identity.json（含 client_id，推荐）。也可以不填 profile，直接在编辑里逐字段填写。
+          通过 `wgcf register` 生成，或粘贴 wgcf-identity.json（含 client_id，推荐）。也可直接使用下方「在线注册」。
         </p>
       </div>
       <div class="field">
@@ -255,7 +256,6 @@ onMounted(() => {
           type="button"
           class="btn small"
           :disabled="registering || creating || form.name.trim() === ''"
-          title="点击即视为接受 Cloudflare WARP 条款（https://www.cloudflare.com/application/terms/）"
           @click="register"
         >
           {{ registering ? '注册中…' : '在线注册（推荐）' }}
@@ -275,6 +275,14 @@ onMounted(() => {
           取消
         </button>
       </div>
+      <p class="field-hint">
+        点击「在线注册」即视为接受
+        <a
+          :href="warpSettings?.tos_url ?? 'https://www.cloudflare.com/application/terms/'"
+          target="_blank"
+          rel="noreferrer"
+        >Cloudflare WARP 服务条款</a>。
+      </p>
     </form>
 
     <div
@@ -360,6 +368,8 @@ onMounted(() => {
             <button
               type="button"
               class="btn secondary small danger"
+              :disabled="account.bound_node_id !== null"
+              :title="account.bound_node_id !== null ? '请先在对应节点解绑该 WARP 账户后再删除' : ''"
               @click="confirmDelete = account"
             >
               删除

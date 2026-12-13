@@ -206,9 +206,12 @@ type ChainExit struct {
 
 // WarpExit describes one entry node whose egress is a panel-managed WARP
 // tunnel. Render emits it as a wireguard endpoint (sing-box 1.11+ endpoints
-// are addressable from route rules) plus an inbound-scoped route rule.
+// are addressable from route rules) plus inbound-scoped route rules. When
+// Disabled is true (paused/revoked account), no endpoint is emitted and
+// WARP-targeted rules fail-close with action "reject".
 type WarpExit struct {
 	EntryNodeID   int64
+	Disabled      bool
 	Address       []string // tunnel local addresses, e.g. 172.16.0.2/32
 	PrivateKey    string
 	Reserved      []int // Cloudflare client_id bytes; empty to omit
@@ -258,12 +261,15 @@ func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (
 	endpoints := make([]map[string]any, 0, len(warps))
 	dnsNeeded := false
 	var egressRuleSets []map[string]any
+	seenRuleSets := make(map[string]bool)
 	for _, w := range warps {
 		entry, ok := nodeByID[w.EntryNodeID]
 		if !ok {
 			continue
 		}
-		endpoints = append(endpoints, renderWarpEndpoint(w))
+		if !w.Disabled {
+			endpoints = append(endpoints, renderWarpEndpoint(w))
+		}
 		warpTag := warpOutboundTag(w.EntryNodeID)
 		entryTag := inboundTag(entry)
 		if egressRaw := SettingMap(entry.Settings, "egress"); egressRaw != nil {
@@ -271,10 +277,26 @@ func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (
 			if err != nil {
 				return nil, fmt.Errorf("node %d: %w", w.EntryNodeID, err)
 			}
-			egressRules, egressSets, needsDNS := renderEgress(entryTag, egress, warpTag)
+			egressRules, egressSets, needsDNS := renderEgress(entryTag, egress, warpTag, w.Disabled)
 			rules = append(rules, egressRules...)
-			egressRuleSets = append(egressRuleSets, egressSets...)
+			for _, set := range egressSets {
+				tag, _ := set["tag"].(string)
+				if tag != "" && seenRuleSets[tag] {
+					continue
+				}
+				if tag != "" {
+					seenRuleSets[tag] = true
+				}
+				egressRuleSets = append(egressRuleSets, set)
+			}
 			dnsNeeded = dnsNeeded || needsDNS
+			continue
+		}
+		if w.Disabled {
+			rules = append(rules, map[string]any{
+				"inbound": []string{entryTag},
+				"action":  "reject",
+			})
 			continue
 		}
 		rules = append(rules, map[string]any{
@@ -297,6 +319,10 @@ func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (
 			return egressRuleSets[i]["tag"].(string) < egressRuleSets[j]["tag"].(string)
 		})
 		route["rule_set"] = egressRuleSets
+		// Remote rule-set cache persists across config reloads/restarts.
+		config["experimental"] = map[string]any{
+			"cache_file": map[string]any{"enabled": true, "store_fakeip": false},
+		}
 	}
 	if dnsNeeded {
 		config["dns"] = map[string]any{
@@ -309,10 +335,6 @@ func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (
 	}
 	if len(endpoints) > 0 {
 		config["endpoints"] = endpoints
-		// Remote rule-set / endpoint state persists across restarts.
-		config["experimental"] = map[string]any{
-			"cache_file": map[string]any{"enabled": true, "store_fakeip": false},
-		}
 	}
 	return config, nil
 }

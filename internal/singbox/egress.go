@@ -64,11 +64,11 @@ type Egress struct {
 	Rules       []EgressRule
 }
 
-// NeedsDNS reports whether any matcher resolves destination IPs, which
-// requires a DNS resolver for domain-based connections.
+// NeedsDNS reports whether any matcher evaluates destination IPs, which
+// requires resolving domain-based connections before IP matchers run.
 func (e Egress) NeedsDNS() bool {
 	for _, rule := range e.Rules {
-		if len(rule.GeoIP) > 0 || len(rule.IPCIDR) > 0 {
+		if len(rule.GeoIP) > 0 || len(rule.IPCIDR) > 0 || rule.IPIsPrivate {
 			return true
 		}
 	}
@@ -303,11 +303,17 @@ func validateEgressDomainSuffix(value string) error {
 
 // renderEgress turns one warp-bound node's egress policy into ordered route
 // rules (scoped to the entry inbound, first match wins), shared remote
-// rule-set definitions, and a DNS-required flag for IP-based matchers. The
-// catch-all after every explicit rule honors default_exit; an empty rules
-// list with default warp reproduces the unscoped full-tunnel mode.
-func renderEgress(entryTag string, egress Egress, warpTag string) (rules []map[string]any, ruleSets []map[string]any, needsDNS bool) {
+// rule-set definitions, and a DNS-required flag for IP-based matchers. When
+// disabled is true (paused/revoked WARP account), WARP-targeted rules
+// fail-close with action "reject" while explicit direct rules stay active.
+func renderEgress(entryTag string, egress Egress, warpTag string, disabled bool) (rules []map[string]any, ruleSets []map[string]any, needsDNS bool) {
 	needsDNS = egress.NeedsDNS()
+	if needsDNS {
+		rules = append(rules, map[string]any{
+			"inbound": []string{entryTag},
+			"action":  "resolve",
+		})
+	}
 
 	addRuleSet := func(kind, name string) string {
 		tag := "egress-" + kind + "-" + name
@@ -359,17 +365,28 @@ func renderEgress(entryTag string, egress Egress, warpTag string) (rules []map[s
 			item["ip_is_private"] = true
 		}
 		if rule.Exit == egressExitWarp {
-			item["outbound"] = warpTag
+			if disabled {
+				item["action"] = "reject"
+			} else {
+				item["outbound"] = warpTag
+			}
 		} else {
 			item["outbound"] = "direct"
 		}
 		rules = append(rules, item)
 	}
-	if egress.DefaultExit == egressExitWarp || len(egress.Rules) == 0 {
-		rules = append(rules, map[string]any{
-			"inbound":  []string{entryTag},
-			"outbound": warpTag,
-		})
+	if egress.DefaultExit == egressExitWarp {
+		if disabled {
+			rules = append(rules, map[string]any{
+				"inbound": []string{entryTag},
+				"action":  "reject",
+			})
+		} else {
+			rules = append(rules, map[string]any{
+				"inbound":  []string{entryTag},
+				"outbound": warpTag,
+			})
+		}
 	}
 	return rules, ruleSets, needsDNS
 }

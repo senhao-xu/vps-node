@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
-	"vps-node/internal/secrets"
 	"vps-node/internal/warp"
 )
 
@@ -32,10 +32,11 @@ type registerWarpRequest struct {
 func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Request) {
 	var req registerWarpRequest
 	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, err)
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	if name == "" || len(name) > 128 {
+	if name == "" || utf8.RuneCountInString(name) > 128 {
 		writeErr(w, errValidation("name must be 1-128 characters"))
 		return
 	}
@@ -63,6 +64,7 @@ func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Reque
 	default:
 		client = warp.NewClient(params)
 	}
+	defer client.CloseIdleConnections()
 
 	privateKey, publicKey, err := warp.GenerateKeyPair()
 	if err != nil {
@@ -79,12 +81,12 @@ func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Reque
 		}
 		var apiErr *warp.APIError
 		if !errors.As(err, &apiErr) || !apiErr.RateLimited() || attempt >= len(register429Backoff) {
-			writeErr(w, err)
+			writeErr(w, mapWarpRegisterErr(err))
 			return
 		}
 		select {
 		case <-r.Context().Done():
-			writeErr(w, err)
+			writeErr(w, mapWarpRegisterErr(err))
 			return
 		case <-time.After(register429Backoff[attempt]):
 		}
@@ -103,9 +105,47 @@ func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Reque
 		_ = client.Delete(cleanupCtx, registration.ID, registration.Token)
 	}()
 
-	secretsMap := map[string]any{
-		"private_key":  privateKey,
-		"access_token": registration.Token,
+	reserved, err := reservedFromClientID(registration.ClientID)
+	if err != nil {
+		writeErr(w, errValidation(err.Error()))
+		return
+	}
+	addressV4, _, okV4 := normalizeWarpTunnelCIDR(registration.AddressV4)
+	if !okV4 {
+		addressV4 = strings.TrimSpace(registration.AddressV4)
+	}
+	addressV6, _, okV6 := normalizeWarpTunnelCIDR(registration.AddressV6)
+	if !okV6 {
+		addressV6 = strings.TrimSpace(registration.AddressV6)
+	}
+	endpointHost := strings.TrimSpace(registration.EndpointHost)
+	if endpointHost == "" {
+		endpointHost = warp.DefaultEndpointHost
+	}
+	endpointPort := registration.EndpointPort
+	if endpointPort < 1 || endpointPort > 65535 {
+		endpointPort = warp.DefaultEndpointPort
+	}
+
+	newAcc := repo.NewWarpAccount{
+		Name:          name,
+		DeviceID:      registration.ID,
+		Reserved:      reserved,
+		AddressV4:     addressV4,
+		AddressV6:     addressV6,
+		PeerPublicKey: strings.TrimSpace(registration.PeerPublicKey),
+		Endpoint:      endpointHost,
+		EndpointPort:  endpointPort,
+		Status:        repo.WarpAccountStatusActive,
+	}
+	if err := validateWarpAccountFields(newAcc, privateKey); err != nil {
+		writeErr(w, err)
+		return
+	}
+
+	accountSecrets := &warpAccountSecrets{
+		PrivateKey:  privateKey,
+		AccessToken: registration.Token,
 	}
 	licenseError := ""
 	if licenseKey != "" {
@@ -115,47 +155,18 @@ func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Reque
 			// registration away.
 			licenseError = err.Error()
 		} else {
-			secretsMap["license_key"] = licenseKey
+			accountSecrets.LicenseKey = licenseKey
 		}
 	}
 
-	secretJSON, err := json.Marshal(secretsMap)
+	secretEnc, err := encodeWarpSecrets(h.appKey, accountSecrets)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	secretEnc, err := secrets.Encrypt(h.appKey, secretJSON)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
+	newAcc.SecretEnc = secretEnc
 
-	reserved, err := reservedFromClientID(registration.ClientID)
-	if err != nil {
-		writeErr(w, errValidation(err.Error()))
-		return
-	}
-	addressV4 := registration.AddressV4
-	if addressV4 != "" && !strings.Contains(addressV4, "/") {
-		addressV4 += "/32"
-	}
-	addressV6 := registration.AddressV6
-	if addressV6 != "" && !strings.Contains(addressV6, "/") {
-		addressV6 += "/128"
-	}
-
-	id, err := h.repo.CreateWarpAccount(r.Context(), repo.NewWarpAccount{
-		Name:          name,
-		DeviceID:      registration.ID,
-		SecretEnc:     secretEnc,
-		Reserved:      reserved,
-		AddressV4:     addressV4,
-		AddressV6:     addressV6,
-		PeerPublicKey: registration.PeerPublicKey,
-		Endpoint:      registration.EndpointHost,
-		EndpointPort:  registration.EndpointPort,
-		Status:        repo.WarpAccountStatusActive,
-	})
+	id, err := h.repo.CreateWarpAccount(r.Context(), newAcc)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -170,6 +181,28 @@ func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Reque
 	dto := toWarpAccountDTO(created, 0, hasLicense)
 	dto.LicenseError = licenseError
 	httpx.WriteJSON(w, http.StatusCreated, dto)
+}
+
+func mapWarpRegisterErr(err error) error {
+	var apiErr *warp.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.RateLimited() {
+			return &apiError{
+				Status:  http.StatusTooManyRequests,
+				Code:    "rate_limited",
+				Message: "cloudflare WARP /reg rate limited; retry later or import a wgcf profile",
+			}
+		}
+		if apiErr.Status >= 400 && apiErr.Status < 500 {
+			return &apiError{
+				Status:  apiErr.Status,
+				Code:    "validation",
+				Message: apiErr.Error(),
+			}
+		}
+		return errInternal(apiErr.Error())
+	}
+	return errInternal("cloudflare registration failed: " + err.Error())
 }
 
 // handleWarpSettingsGet returns the registration request constants plus the
@@ -201,9 +234,14 @@ func (h *Handler) handleWarpSettingsPut(w http.ResponseWriter, r *http.Request) 
 		CFClientVersion string `json:"cf_client_version"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, err)
 		return
 	}
-	params := warp.Params{APIVersion: req.APIVersion, UserAgent: req.UserAgent, CFClientVersion: req.CFClientVersion}
+	params := warp.Params{
+		APIVersion:      strings.TrimSpace(req.APIVersion),
+		UserAgent:       strings.TrimSpace(req.UserAgent),
+		CFClientVersion: strings.TrimSpace(req.CFClientVersion),
+	}
 	if err := params.Validate(); err != nil {
 		writeErr(w, errValidation(err.Error()))
 		return

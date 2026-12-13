@@ -273,6 +273,10 @@ func (h *Handler) handleNodeCreate(w http.ResponseWriter, r *http.Request) {
 		ChainWarpAccountID:  req.ChainWarpAccountID,
 	})
 	if err != nil {
+		if errors.Is(err, repo.ErrWarpAccountBound) {
+			writeErr(w, errConflict("this warp account is already bound to another node"))
+			return
+		}
 		if err == repo.ErrConflict {
 			writeErr(w, errConflict("a node with this port is already enabled on this server"))
 			return
@@ -630,6 +634,10 @@ func (h *Handler) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.repo.UpdateNodeAndBump(r.Context(), id, current.ServerID, address, name, protocol, ipv6Address, ipv6Enabled, port, settingsJSON, secretEnc, rate, string(tagsJSON), chainNodeID, chainCustomNodeID, chainCustomEntryKey, chainWarpAccountID, req.Status); err != nil {
+		if errors.Is(err, repo.ErrWarpAccountBound) {
+			writeErr(w, errConflict("this warp account is already bound to another node"))
+			return
+		}
 		if err == repo.ErrConflict {
 			writeErr(w, errConflict("a node with this port is already enabled on this server"))
 			return
@@ -734,8 +742,12 @@ func (h *Handler) handleNodeCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The copy starts disabled so it may temporarily reuse the source port;
-	// it reuses the source's (already validated) chain binding unchanged, so
-	// no revision bump and no chain validation are needed.
+	// it does not inherit the 1:1 WARP binding, so strip any WARP egress
+	// policy from the copied settings to keep the copy editable and valid.
+	copiedSettings := current.ProtocolSettings
+	if current.ChainWarpAccountID != nil {
+		copiedSettings = stripEgressSetting(copiedSettings)
+	}
 	newID, err := h.repo.CreateNode(r.Context(), repo.NewNode{
 		ServerID:         current.ServerID,
 		Address:          current.Address,
@@ -744,13 +756,17 @@ func (h *Handler) handleNodeCopy(w http.ResponseWriter, r *http.Request) {
 		Name:             current.Name,
 		Protocol:         current.Protocol,
 		Port:             current.Port,
-		ProtocolSettings: current.ProtocolSettings,
+		ProtocolSettings: copiedSettings,
 		Rate:             current.Rate,
 		Tags:             current.Tags,
 		SecretEnc:        current.SecretEnc,
 		Status:           repo.NodeStatusDisabled,
 	})
 	if err != nil {
+		if errors.Is(err, repo.ErrWarpAccountBound) {
+			writeErr(w, errConflict("this warp account is already bound to another node"))
+			return
+		}
 		if err == repo.ErrConflict {
 			writeErr(w, errConflict("a node with this port is already enabled on this server"))
 			return
@@ -770,6 +786,25 @@ func (h *Handler) handleNodeCopy(w http.ResponseWriter, r *http.Request) {
 	}
 	populateServerRef(&n, server)
 	httpx.WriteJSON(w, http.StatusCreated, toNodeDTO(n))
+}
+
+func stripEgressSetting(settingsJSON string) string {
+	if settingsJSON == "" {
+		return settingsJSON
+	}
+	plain := map[string]any{}
+	if err := json.Unmarshal([]byte(settingsJSON), &plain); err != nil {
+		return settingsJSON
+	}
+	if _, ok := plain["egress"]; !ok {
+		return settingsJSON
+	}
+	delete(plain, "egress")
+	buf, err := json.Marshal(plain)
+	if err != nil {
+		return settingsJSON
+	}
+	return string(buf)
 }
 
 func populateServerRef(n *repo.Node, server repo.Server) {

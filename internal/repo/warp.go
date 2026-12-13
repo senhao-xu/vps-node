@@ -251,6 +251,21 @@ func (r *Repo) ListWarpAccountBindings(ctx context.Context) (map[int64]int64, er
 	return bindings, rows.Err()
 }
 
+// GetWarpAccountBoundNodeID returns the node id currently chained to accountID,
+// or 0 when the account is unbound.
+func (r *Repo) GetWarpAccountBoundNodeID(ctx context.Context, accountID int64) (int64, error) {
+	var nodeID int64
+	err := r.DB.QueryRowContext(ctx,
+		`SELECT id FROM nodes WHERE chain_warp_account_id = ? LIMIT 1`, accountID).Scan(&nodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	return nodeID, nil
+}
+
 func warpAccountStatusExec(ctx context.Context, tx *sql.Tx, id int64) (string, error) {
 	var status string
 	err := tx.QueryRowContext(ctx, `SELECT status FROM warp_accounts WHERE id = ?`, id).Scan(&status)
@@ -258,15 +273,4 @@ func warpAccountStatusExec(ctx context.Context, tx *sql.Tx, id int64) (string, e
 		return "", mapErr(err)
 	}
 	return status, nil
-}
-
-// warpAccountExistsExec validates a chain_warp_account_id reference inside a
-// node write transaction.
-func warpAccountExistsExec(ctx context.Context, tx *sql.Tx, id int64) error {
-	var one int
-	err := tx.QueryRowContext(ctx, `SELECT 1 FROM warp_accounts WHERE id = ?`, id).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrInvalidChainTarget
-	}
-	return mapErr(err)
 }

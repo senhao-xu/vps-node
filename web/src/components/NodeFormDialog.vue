@@ -208,10 +208,14 @@ const customSourcesLoaded = ref(false)
 const customEntriesResult = ref<CustomNodeEntries | null>(null)
 const loadingCustomEntries = ref(false)
 
-// Picking 自定义线路 as the exit needs its source list; the open watcher and
-// the mode switch both funnel into the same guarded loader.
+// Picking 自定义线路 as the exit needs its source list; switching to WARP on
+// a node without prior egress rules defaults to full-tunnel WARP so an admin
+// binding an account doesn't accidentally keep an all-direct default.
 watch(chainMode, (mode) => {
   if (mode === 'custom') void ensureCustomSources()
+  if (mode === 'warp' && egressPolicy.value.rules.length === 0 && !originalSettings.value?.egress) {
+    egressPolicy.value.default_exit = 'warp'
+  }
 })
 
 const customSourceMissing = computed(
@@ -247,7 +251,10 @@ watch(
     chainCustomNodeId.value = props.node?.chain_custom_node_id ?? null
     chainCustomEntryKey.value = props.node?.chain_custom_entry_key ?? ''
     chainWarpAccountId.value = props.node?.chain_warp_account_id ?? null
-    egressPolicy.value = { default_exit: 'direct', rules: [] }
+    egressPolicy.value = {
+      default_exit: chainWarpAccountId.value !== null ? 'warp' : 'direct',
+      rules: [],
+    }
     if (chainCustomNodeId.value !== null) chainMode.value = 'custom'
     else if (chainWarpAccountId.value !== null) chainMode.value = 'warp'
     else if (chainNodeId.value !== null) chainMode.value = 'managed'
@@ -506,29 +513,30 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
     payload.mode = snellMode.value
   } else if (protocol.value === 'http') {
     // Optional TLS. With no TLS fields at all the node is a plaintext HTTP
-    // proxy and still submits an explicit `{}` (settings are supported but
-    // optional, unlike socks).
-    if (!tlsServerName.value.trim() && !tlsCertificate.value && !tlsPrivateKey.value) {
-      return {}
+    // proxy and still submits an explicit `{}` (or `{ egress }` when WARP is
+    // configured).
+    if (tlsServerName.value.trim() || tlsCertificate.value || tlsPrivateKey.value) {
+      const tls: TLSSettingsInput = {}
+      if (tlsServerName.value.trim()) tls.server_name = tlsServerName.value.trim()
+      tls.allow_insecure = httpAllowInsecure.value
+      payload.tls = tls
+      if (tlsCertificate.value) payload.certificate = tlsCertificate.value
+      if (tlsPrivateKey.value) payload.private_key = tlsPrivateKey.value
     }
-    const tls: TLSSettingsInput = {}
-    if (tlsServerName.value.trim()) tls.server_name = tlsServerName.value.trim()
-    tls.allow_insecure = httpAllowInsecure.value
-    payload.tls = tls
-    if (tlsCertificate.value) payload.certificate = tlsCertificate.value
-    if (tlsPrivateKey.value) payload.private_key = tlsPrivateKey.value
   } else if (protocol.value === 'socks') {
-    return {}
+    // SOCKS5 has no protocol-specific fields; egress still attaches below.
   }
-  // Egress policy travels with settings; only meaningful with a bound WARP
-  // account, and switching away from the warp mode deterministically resets
-  // it to an all-direct policy (the backend retains omitted sections).
+  // Egress policy travels with settings for every protocol; switching away
+  // from WARP resets a previously saved egress policy to all-direct so the
+  // backend unbind validation passes cleanly.
   if (chainMode.value === 'warp') {
     payload.egress = egressPolicy.value
-  } else {
+  } else if (isEdit.value && originalSettings.value?.egress) {
     payload.egress = { default_exit: 'direct', rules: [] }
   }
-  if (Object.keys(payload).length === 0) return undefined
+  if (Object.keys(payload).length === 0) {
+    return protocol.value === 'http' || protocol.value === 'socks' ? {} : undefined
+  }
   return payload
 })
 
@@ -564,6 +572,8 @@ const validationMessage = computed(() =>
     chainNodeId: chainNodeId.value,
     chainCustomNodeId: chainCustomNodeId.value,
     chainCustomEntryKey: chainCustomEntryKey.value,
+    chainWarpAccountId: chainWarpAccountId.value,
+    egressPolicy: egressPolicy.value,
     customSourceMissing: customSourceMissing.value,
     storedEntryUnsupported: storedEntryUnsupported.value,
   }),
@@ -603,7 +613,7 @@ function chainPayload(): ChainPayload {
       chain_warp_account_id: chainWarpAccountId.value,
     }
   }
-  return { chain_node_id: null, chain_custom_node_id: null }
+  return { chain_node_id: null, chain_custom_node_id: null, chain_warp_account_id: null }
 }
 
 async function submit() {

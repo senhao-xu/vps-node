@@ -33,6 +33,7 @@ const nodeColumns: Column[] = [
 function chainLabel(row: NodeBrief): string {
   if (row.chain_node) return `${row.chain_node.server_name} · ${row.chain_node.name}`
   if (row.chain_custom_node_name) return `自定义 · ${row.chain_custom_node_name}`
+  if (row.chain_warp_name) return `WARP · ${row.chain_warp_name}`
   return ''
 }
 </script>

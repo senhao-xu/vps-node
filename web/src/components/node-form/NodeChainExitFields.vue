@@ -69,7 +69,7 @@ const warpSelectValue = computed<number>({
 const warpAccountOptions = computed<Array<{ value: number; label: string; disabled?: boolean }>>(
   () => {
     const options: Array<{ value: number; label: string; disabled?: boolean }> = [
-      { value: 0, label: props.loadingWarpAccounts ? '加载 WARP 账户…' : '直连（不使用 WARP）' },
+      { value: 0, label: props.loadingWarpAccounts ? '加载 WARP 账户…' : '请选择 WARP 账户' },
     ]
     for (const account of props.warpAccounts) {
       const boundElsewhere = account.bound_node_id !== null && account.bound_node_id !== props.selfId

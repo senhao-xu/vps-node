@@ -66,6 +66,21 @@ func TestPrepareConfigStripsExperimental(t *testing.T) {
 	if _, err := prepareConfig([]byte(`{"outbounds":[]}`)); err != nil {
 		t.Fatalf("config without experimental: %v", err)
 	}
+
+	cachePath := filepath.Join(t.TempDir(), "cache.db")
+	kept, err := prepareConfigWithCachePath(
+		[]byte(`{"experimental":{"clash_api":{"external_controller":"127.0.0.1:9090"},"cache_file":{"enabled":true,"store_fakeip":false}},"outbounds":[]}`),
+		cachePath,
+	)
+	if err != nil {
+		t.Fatalf("prepare with cache_file: %v", err)
+	}
+	if strings.Contains(string(kept), "clash_api") {
+		t.Fatalf("clash_api must still be stripped: %s", kept)
+	}
+	if !strings.Contains(string(kept), `"cache_file"`) || !strings.Contains(string(kept), cachePath) {
+		t.Fatalf("cache_file with safe writable path must be preserved: %s", kept)
+	}
 }
 
 func TestRuntimeReportsBothApplyAndRestorationFailures(t *testing.T) {

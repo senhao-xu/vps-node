@@ -91,6 +91,52 @@ func TestRegisterRequestShape(t *testing.T) {
 	}
 }
 
+func TestRegisterSplitsEndpointHostPort(t *testing.T) {
+	cases := []struct {
+		name     string
+		endpoint string
+		wantHost string
+		wantPort int
+	}{
+		{
+			name:     "host with explicit port",
+			endpoint: `{"host":"engage.cloudflareclient.com:2408","ports":[500,1701,2408]}`,
+			wantHost: "engage.cloudflareclient.com",
+			wantPort: 2408,
+		},
+		{
+			name:     "ipv4 with zero port falls back to ports list",
+			endpoint: `{"v4":"162.159.192.1:0","ports":[2408,500]}`,
+			wantHost: "162.159.192.1",
+			wantPort: 2408,
+		},
+		{
+			name:     "ipv6 bracketed with zero port",
+			endpoint: `{"v6":"[2606:4700:d0::a29f:c001]:0","ports":[1701]}`,
+			wantHost: "2606:4700:d0::a29f:c001",
+			wantPort: 1701,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"d1","token":"t1","config":{"client_id":"CQgJ","interface":{"addresses":{"v4":"172.16.0.2","v6":"2606:4700::2"}},"peers":[{"public_key":"pk","endpoint":` + tc.endpoint + `}]}}`))
+			}))
+			defer server.Close()
+			client := NewClientFor(server.URL, http.DefaultClient, Defaults())
+			defer client.CloseIdleConnections()
+			reg, err := client.Register(t.Context(), "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=", time.Now().UTC())
+			if err != nil {
+				t.Fatalf("register: %v", err)
+			}
+			if reg.EndpointHost != tc.wantHost || reg.EndpointPort != tc.wantPort {
+				t.Fatalf("got %s:%d, want %s:%d", reg.EndpointHost, reg.EndpointPort, tc.wantHost, tc.wantPort)
+			}
+		})
+	}
+}
+
 func TestRateLimitedAndLicenseScrub(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/account") {
