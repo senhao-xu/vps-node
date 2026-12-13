@@ -1,7 +1,10 @@
 package subscription
 
 import (
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"net"
 	"net/url"
@@ -519,7 +522,15 @@ func renderURI(appKey []byte, user User, n Node) (string, error) {
 		if hopPorts := singbox.SettingString(n.Settings, "hop_interval"); hopPorts != "" {
 			q.Set("mport", hopPorts)
 		}
-		return "hysteria2://" + url.PathEscape(user.UUID) + "@" + host + "?" + q.Encode() + "#" + name, nil
+		query := q.Encode()
+		// pinSHA256 carries openssl-style colons, which are legal unencoded in
+		// a query string but broken by Encode's %3A for lenient URI parsers.
+		if tlsAllowInsecure(n) {
+			if fingerprint := certFingerprint(n); fingerprint != "" {
+				query += "&pinSHA256=" + fingerprint
+			}
+		}
+		return "hysteria2://" + url.PathEscape(user.UUID) + "@" + host + "?" + query + "#" + name, nil
 	case singbox.ProtocolAnyTLS:
 		serverName := singbox.SettingString(singbox.SettingMap(n.Settings, "tls"), "server_name")
 		if serverName == "" {
@@ -711,6 +722,11 @@ func renderProxy(appKey []byte, user User, n Node) (map[string]any, error) {
 	case singbox.ProtocolHysteria2:
 		p["password"], p["sni"] = user.UUID, singbox.SettingString(singbox.SettingMap(n.Settings, "tls"), "server_name")
 		p["skip-cert-verify"] = tlsAllowInsecure(n)
+		if tlsAllowInsecure(n) {
+			if fingerprint := certFingerprint(n); fingerprint != "" {
+				p["fingerprint"] = fingerprint
+			}
+		}
 		obfs := singbox.SettingMap(n.Settings, "obfs")
 		if obfsPassword := singbox.SettingString(obfs, "password"); obfsPassword != "" && obfsEnabled(obfs) {
 			p["obfs"] = "salamander"
@@ -773,6 +789,32 @@ func tlsAllowInsecure(n Node) bool {
 	tls := singbox.SettingMap(n.Settings, "tls")
 	allow, _ := tls["allow_insecure"].(bool)
 	return allow
+}
+
+// certFingerprint returns the leaf certificate's SHA-256 fingerprint in the
+// uppercase colon-separated hex form (openssl style), or "" when the node has
+// no parseable stored certificate. Hysteria2 clients pin this via the
+// pinSHA256 URI parameter / Clash fingerprint field, keeping verification
+// strict even when insecure is set for older clients.
+func certFingerprint(n Node) string {
+	certificate := singbox.SettingString(n.Secret, "certificate")
+	if certificate == "" {
+		return ""
+	}
+	block, _ := pem.Decode([]byte(certificate))
+	if block == nil {
+		return ""
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(cert.Raw)
+	parts := make([]string, len(sum))
+	for i, b := range sum {
+		parts[i] = fmt.Sprintf("%02X", b)
+	}
+	return strings.Join(parts, ":")
 }
 
 // httpTLSQuery returns the optional TLS query string for an HTTP proxy share

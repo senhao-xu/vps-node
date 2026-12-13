@@ -2,10 +2,18 @@ package subscription
 
 import (
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
+	"fmt"
+	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 	"vps-node/internal/singbox"
@@ -24,6 +32,39 @@ func testNode(t *testing.T, protocol string) Node {
 			"tls":              map[string]any{"server_name": "example.com"},
 		},
 		Secret: map[string]any{"private_key": base64.RawURLEncoding.EncodeToString(key.Bytes())}}
+}
+
+func selfSignedCertPEM(t *testing.T) string {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		DNSNames:     []string{"example.com"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func certFingerprintForTest(t *testing.T, certPEM string) string {
+	t.Helper()
+	block, _ := pem.Decode([]byte(certPEM))
+	if block == nil {
+		t.Fatal("test certificate PEM did not decode")
+	}
+	sum := sha256.Sum256(block.Bytes)
+	parts := make([]string, len(sum))
+	for i, b := range sum {
+		parts[i] = fmt.Sprintf("%02X", b)
+	}
+	return strings.Join(parts, ":")
 }
 
 func TestRenderGeneralIncludesAllProtocolsWithoutPrivateKey(t *testing.T) {
@@ -396,6 +437,71 @@ func TestRenderAllowInsecurePropagation(t *testing.T) {
 		if proxy["skip-cert-verify"] != false {
 			t.Fatalf("clash proxy with allow_insecure=false must verify certificates: %+v", proxy)
 		}
+	}
+}
+
+func TestHysteria2ShareLinksPinCertificateFingerprint(t *testing.T) {
+	key := make([]byte, 32)
+	user := User{UUID: "user-uuid"}
+	template := "proxy-groups:\n  - {name: all, type: select, proxies: [__ALL_PROXIES__]}\n"
+
+	certPEM := selfSignedCertPEM(t)
+	leaf := certFingerprintForTest(t, certPEM)
+
+	newHy2 := func() Node {
+		n := testNode(t, "hysteria2")
+		n.Settings["tls"] = map[string]any{"server_name": "example.com", "allow_insecure": true}
+		n.Secret["certificate"] = certPEM
+		return n
+	}
+
+	encoded, err := RenderGeneral(key, user, []Node{newHy2()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "pinSHA256="+leaf) {
+		t.Fatalf("hy2 link must pin the stored certificate fingerprint: %q", string(raw))
+	}
+
+	out, err := RenderClash(key, user, template, []Node{newHy2()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := yaml.Unmarshal(out, &config); err != nil {
+		t.Fatal(err)
+	}
+	proxy := config["proxies"].([]any)[0].(map[string]any)
+	if proxy["fingerprint"] != leaf {
+		t.Fatalf("hy2 clash proxy must carry the fingerprint field: %+v", proxy)
+	}
+
+	// No stored certificate keeps the legacy bare insecure=1 behaviour, and a
+	// verifying node (allow_insecure false) never pins.
+	n := testNode(t, "hysteria2")
+	n.Settings["tls"] = map[string]any{"server_name": "example.com", "allow_insecure": true}
+	encoded, err = RenderGeneral(key, user, []Node{n})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = base64.StdEncoding.DecodeString(encoded)
+	if strings.Contains(string(raw), "pinSHA256") {
+		t.Fatalf("hy2 link without stored certificate must not pin: %q", string(raw))
+	}
+
+	verifying := newHy2()
+	verifying.Settings["tls"] = map[string]any{"server_name": "example.com", "allow_insecure": false}
+	encoded, err = RenderGeneral(key, user, []Node{verifying})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = base64.StdEncoding.DecodeString(encoded)
+	if strings.Contains(string(raw), "pinSHA256") {
+		t.Fatalf("verifying hy2 link must not pin: %q", string(raw))
 	}
 }
 
