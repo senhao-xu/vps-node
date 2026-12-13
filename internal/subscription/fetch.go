@@ -31,11 +31,11 @@ const (
 )
 
 var (
-	errTooManyRedirects     = errors.New("too many redirects")
-	errBlockedIP            = errors.New("target IP address is blocked")
-	errRedirectToPrivateIP  = errors.New("redirect to private or loopback IP is not allowed")
-	errRedirectDowngrade    = errors.New("redirect from https to http is not allowed")
-	errRedirectInvalidURL   = errors.New("redirect target must be an http or https URL with a host")
+	errTooManyRedirects    = errors.New("too many redirects")
+	errBlockedIP           = errors.New("target IP address is blocked")
+	errRedirectToPrivateIP = errors.New("redirect to private or loopback IP is not allowed")
+	errRedirectDowngrade   = errors.New("redirect from https to http is not allowed")
+	errRedirectInvalidURL  = errors.New("redirect target must be an http or https URL with a host")
 
 	cgnatPrefix   = netip.MustParsePrefix("100.64.0.0/10")
 	thisNetPrefix = netip.MustParsePrefix("0.0.0.0/8")

@@ -140,7 +140,7 @@ type panelFile struct {
 	AppKey         string   `yaml:"app_key"`
 	SecureCookie   bool     `yaml:"secure_cookie"`
 	TrustedProxies []string `yaml:"trusted_proxies"`
-	Admin        struct {
+	Admin          struct {
 		Username string `yaml:"username"`
 		Password string `yaml:"password"`
 	} `yaml:"admin"`
