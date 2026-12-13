@@ -18,6 +18,7 @@ var detectionTypes = map[string]bool{
 	repo.DetectionTypeUnlock:    true,
 	repo.DetectionTypeBackRoute: true,
 	repo.DetectionTypeSNI:       true,
+	repo.DetectionTypeWarp:      true,
 }
 
 var ipDetectionSources = map[string]bool{
@@ -55,7 +56,14 @@ func (h *Handler) handleAgentDetectionsPending(w http.ResponseWriter, r *http.Re
 	offers := make([]detectionRunOfferDTO, 0, len(runs))
 	for _, run := range runs {
 		offer := detectionRunOfferDTO{ID: run.ID, Type: run.Type}
-		if raw := strings.TrimSpace(run.ParamsJSON); raw != "" {
+		if run.Type == repo.DetectionTypeWarp {
+			params, err := h.buildWarpProbeOfferParams(r.Context(), serverID, run.ParamsJSON)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			offer.Params = params
+		} else if raw := strings.TrimSpace(run.ParamsJSON); raw != "" {
 			offer.Params = json.RawMessage(raw)
 		}
 		offers = append(offers, offer)
@@ -224,6 +232,55 @@ func decodeSNIResultItems(raw []json.RawMessage) ([]repo.SNIResult, error) {
 	return results, nil
 }
 
+type agentWarpResultItem struct {
+	AccountID int64   `json:"account_id"`
+	Status    string  `json:"status"`
+	WarpMode  string  `json:"warp_mode"`
+	ExitIP    string  `json:"exit_ip"`
+	Loc       string  `json:"loc"`
+	Colo      string  `json:"colo"`
+	RTTMS     float64 `json:"rtt_ms"`
+	Error     string  `json:"error"`
+}
+
+func decodeWarpResultItems(raw []json.RawMessage) ([]repo.WarpProbeResult, error) {
+	results := make([]repo.WarpProbeResult, 0, len(raw))
+	for _, item := range raw {
+		var in agentWarpResultItem
+		if err := json.Unmarshal(item, &in); err != nil {
+			return nil, errValidation("invalid warp result item")
+		}
+		if in.AccountID < 1 {
+			return nil, errValidation("invalid warp account_id")
+		}
+		if in.Status != "ok" && in.Status != "fail" {
+			return nil, errValidation("invalid warp probe status")
+		}
+		switch in.WarpMode {
+		case "", "on", "plus", "off":
+		default:
+			return nil, errValidation("invalid warp_mode")
+		}
+		if in.RTTMS < 0 || in.RTTMS > 300000 {
+			return nil, errValidation("invalid warp probe rtt_ms")
+		}
+		if len(in.ExitIP) > 64 || len(in.Loc) > 16 || len(in.Colo) > 16 || len(in.Error) > 512 {
+			return nil, errValidation("invalid warp probe strings")
+		}
+		results = append(results, repo.WarpProbeResult{
+			AccountID: in.AccountID,
+			Status:    in.Status,
+			WarpMode:  in.WarpMode,
+			ExitIP:    in.ExitIP,
+			Loc:       in.Loc,
+			Colo:      in.Colo,
+			RTTMS:     in.RTTMS,
+			Error:     in.Error,
+		})
+	}
+	return results, nil
+}
+
 func decodeBackRouteResultItems(raw []json.RawMessage) ([]repo.BackRouteResult, error) {
 	results := make([]repo.BackRouteResult, 0, len(raw))
 	for _, item := range raw {
@@ -351,6 +408,16 @@ func (h *Handler) handleAgentDetectionResults(w http.ResponseWriter, r *http.Req
 			}
 		}
 		applied, err = h.repo.CompleteSNIDetectionRun(r.Context(), run, results, finishedAt, errMsg, now)
+	case repo.DetectionTypeWarp:
+		var results []repo.WarpProbeResult
+		if errMsg == "" && len(req.Results) > 0 {
+			if results, err = decodeWarpResultItems(req.Results); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		fallbackAccountID := warpRunAccountID(run.ParamsJSON)
+		applied, err = h.repo.CompleteWarpDetectionRun(r.Context(), run, results, fallbackAccountID, finishedAt, errMsg, now)
 	}
 	if err != nil {
 		writeErr(w, err)

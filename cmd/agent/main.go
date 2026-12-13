@@ -74,6 +74,7 @@ func run() error {
 	detections.Register(agentruntime.NewUnlockDetector())
 	detections.Register(agentruntime.NewBackRouteDetector())
 	detections.Register(agentruntime.NewSNIDetector())
+	detections.Register(agentruntime.NewWarpDetector(kernel))
 
 	logger.Info("agent starting",
 		"panel_url", cfg.PanelURL,

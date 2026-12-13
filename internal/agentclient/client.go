@@ -250,6 +250,17 @@ type SNIResultItem struct {
 	RTTMS        float64 `json:"rtt_ms"`
 }
 
+type WarpResultItem struct {
+	AccountID int64   `json:"account_id"`
+	Status    string  `json:"status"`
+	WarpMode  string  `json:"warp_mode"`
+	ExitIP    string  `json:"exit_ip"`
+	Loc       string  `json:"loc"`
+	Colo      string  `json:"colo"`
+	RTTMS     float64 `json:"rtt_ms"`
+	Error     string  `json:"error"`
+}
+
 // DetectionItem is one type-specific snapshot serialized by the agent; the
 // panel decodes items according to the run type.
 type DetectionItem = json.RawMessage

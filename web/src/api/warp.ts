@@ -1,5 +1,5 @@
 import { request } from './http'
-import type { CreateWarpAccountInput, UpdateWarpAccountInput, WarpAccount } from './types'
+import type { CreateWarpAccountInput, DetectionRun, UpdateWarpAccountInput, WarpAccount } from './types'
 
 export function listWarpAccounts(): Promise<WarpAccount[]> {
   return request<{ items: WarpAccount[] }>('/api/warp-accounts').then((r) => r.items)
@@ -28,6 +28,17 @@ export function updateWarpAccount(
 
 export function deleteWarpAccount(id: number): Promise<void> {
   return request(`/api/warp-accounts/${id}`, { method: 'DELETE' })
+}
+
+export function probeWarpAccount(
+  id: number,
+  serverId?: number,
+): Promise<{ run: DetectionRun; server_id: number }> {
+  const body = serverId !== undefined ? { server_id: serverId } : undefined
+  return request<{ run: DetectionRun; server_id: number }>(`/api/warp-accounts/${id}/probe`, {
+    method: 'POST',
+    body,
+  })
 }
 
 export type WarpApiParams = {

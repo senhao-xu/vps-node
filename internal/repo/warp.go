@@ -251,6 +251,50 @@ func (r *Repo) ListWarpAccountBindings(ctx context.Context) (map[int64]int64, er
 	return bindings, rows.Err()
 }
 
+type WarpAccountBinding struct {
+	NodeID   int64
+	ServerID int64
+	Status   string
+}
+
+// ListWarpAccountBindingDetails maps every bound account id to its node id,
+// owning server id, and node status.
+func (r *Repo) ListWarpAccountBindingDetails(ctx context.Context) (map[int64]WarpAccountBinding, error) {
+	rows, err := r.DB.QueryContext(ctx,
+		`SELECT chain_warp_account_id, id, server_id, status FROM nodes WHERE chain_warp_account_id IS NOT NULL ORDER BY id`)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	bindings := map[int64]WarpAccountBinding{}
+	for rows.Next() {
+		var accountID int64
+		var b WarpAccountBinding
+		if err := rows.Scan(&accountID, &b.NodeID, &b.ServerID, &b.Status); err != nil {
+			return nil, mapErr(err)
+		}
+		bindings[accountID] = b
+	}
+	return bindings, rows.Err()
+}
+
+// GetWarpAccountBinding returns the binding for accountID, or zero value when
+// the account is unbound.
+func (r *Repo) GetWarpAccountBinding(ctx context.Context, accountID int64) (WarpAccountBinding, bool, error) {
+	var b WarpAccountBinding
+	err := r.DB.QueryRowContext(ctx,
+		`SELECT id, server_id, status FROM nodes WHERE chain_warp_account_id = ? LIMIT 1`, accountID).
+		Scan(&b.NodeID, &b.ServerID, &b.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WarpAccountBinding{}, false, nil
+	}
+	if err != nil {
+		return WarpAccountBinding{}, false, mapErr(err)
+	}
+	return b, true, nil
+}
+
 // GetWarpAccountBoundNodeID returns the node id currently chained to accountID,
 // or 0 when the account is unbound.
 func (r *Repo) GetWarpAccountBoundNodeID(ctx context.Context, accountID int64) (int64, error) {

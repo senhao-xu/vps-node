@@ -231,6 +231,7 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/warp-settings", h.requireAdmin(h.handleWarpSettingsGet))
 	mux.HandleFunc("PUT /api/warp-settings", h.requireAdmin(h.handleWarpSettingsPut))
 	mux.HandleFunc("PUT /api/warp-accounts/{id}", h.requireAdmin(h.handleWarpAccountUpdate))
+	mux.HandleFunc("POST /api/warp-accounts/{id}/probe", h.requireAdmin(h.handleWarpAccountProbe))
 	mux.HandleFunc("DELETE /api/warp-accounts/{id}", h.requireAdmin(h.handleWarpAccountDelete))
 	mux.HandleFunc("GET /api/nodes/{id}", h.requireAdmin(h.handleNodeGet))
 	mux.HandleFunc("POST /api/nodes/{id}/copy", h.requireAdmin(h.handleNodeCopy))

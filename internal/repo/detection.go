@@ -11,6 +11,7 @@ const (
 	DetectionTypeUnlock    = "unlock"
 	DetectionTypeBackRoute = "back_route"
 	DetectionTypeSNI       = "sni"
+	DetectionTypeWarp      = "warp"
 
 	DetectionStatePending   = "pending"
 	DetectionStateRunning   = "running"
@@ -558,6 +559,153 @@ func (r *Repo) CompleteSNIDetectionRun(ctx context.Context, run DetectionRun, re
 		return nil
 	})
 	return applied, err
+}
+
+type WarpProbeResult struct {
+	AccountID  int64
+	ServerID   *int64
+	ServerName string
+	Status     string
+	WarpMode   string
+	ExitIP     string
+	Loc        string
+	Colo       string
+	RTTMS      float64
+	Error      string
+	CheckedAt  time.Time
+}
+
+func upsertWarpProbeRow(ctx context.Context, db execer, serverID int64, res WarpProbeResult, checkedAt time.Time) error {
+	var exists int
+	if err := db.QueryRowContext(ctx, `SELECT 1 FROM warp_accounts WHERE id = ?`, res.AccountID).Scan(&exists); err != nil {
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		return mapErr(err)
+	}
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO warp_account_probes
+		 (account_id, server_id, status, warp_mode, exit_ip, loc, colo, rtt_ms, error, checked_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (account_id) DO UPDATE SET
+		   server_id = excluded.server_id, status = excluded.status, warp_mode = excluded.warp_mode,
+		   exit_ip = excluded.exit_ip, loc = excluded.loc, colo = excluded.colo,
+		   rtt_ms = excluded.rtt_ms, error = excluded.error, checked_at = excluded.checked_at`,
+		res.AccountID, serverID, res.Status, res.WarpMode, res.ExitIP, res.Loc, res.Colo,
+		res.RTTMS, res.Error, checkedAt.Unix())
+	return mapErr(err)
+}
+
+// CompleteWarpDetectionRun claims the run, persists the account's latest probe
+// snapshot (including detector-level failures when fallbackAccountID > 0), and
+// moves the run to its terminal state in one transaction.
+func (r *Repo) CompleteWarpDetectionRun(ctx context.Context, run DetectionRun, results []WarpProbeResult, fallbackAccountID int64, checkedAt time.Time, errMsg string, now time.Time) (bool, error) {
+	terminal := DetectionStateCompleted
+	if errMsg != "" {
+		terminal = DetectionStateFailed
+	}
+	applied := false
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		var state string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT state FROM detection_runs WHERE id = ?`, run.ID).Scan(&state); err != nil {
+			return mapErr(err)
+		}
+		if state == DetectionStateCompleted || state == DetectionStateFailed {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE detection_runs SET state = 'running', started_at = ? WHERE id = ? AND state = 'pending'`,
+			now.Unix(), run.ID); err != nil {
+			return mapErr(err)
+		}
+		if errMsg == "" {
+			for _, res := range results {
+				if err := upsertWarpProbeRow(ctx, tx, run.ServerID, res, checkedAt); err != nil {
+					return err
+				}
+			}
+		} else if fallbackAccountID > 0 {
+			if err := upsertWarpProbeRow(ctx, tx, run.ServerID, WarpProbeResult{
+				AccountID: fallbackAccountID,
+				Status:    "fail",
+				Error:     errMsg,
+			}, checkedAt); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE detection_runs SET state = ?, error = ?, finished_at = ? WHERE id = ? AND state IN ('pending', 'running')`,
+			terminal, errMsg, checkedAt.Unix(), run.ID); err != nil {
+			return mapErr(err)
+		}
+		applied = true
+		return nil
+	})
+	return applied, err
+}
+
+func (r *Repo) ListWarpAccountProbes(ctx context.Context) (map[int64]WarpProbeResult, error) {
+	rows, err := r.DB.QueryContext(ctx,
+		`SELECT p.account_id, p.server_id, COALESCE(s.name, ''), p.status, p.warp_mode, p.exit_ip, p.loc, p.colo, p.rtt_ms, p.error, p.checked_at
+		 FROM warp_account_probes p
+		 LEFT JOIN servers s ON s.id = p.server_id`)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	probes := map[int64]WarpProbeResult{}
+	for rows.Next() {
+		var (
+			res       WarpProbeResult
+			serverID  sql.NullInt64
+			checkedAt int64
+		)
+		if err := rows.Scan(&res.AccountID, &serverID, &res.ServerName, &res.Status, &res.WarpMode,
+			&res.ExitIP, &res.Loc, &res.Colo, &res.RTTMS, &res.Error, &checkedAt); err != nil {
+			return nil, mapErr(err)
+		}
+		if serverID.Valid {
+			v := serverID.Int64
+			res.ServerID = &v
+		}
+		res.CheckedAt = toTime(checkedAt)
+		probes[res.AccountID] = res
+	}
+	return probes, rows.Err()
+}
+
+func (r *Repo) GetWarpAccountProbe(ctx context.Context, accountID int64) (*WarpProbeResult, error) {
+	var (
+		res       WarpProbeResult
+		serverID  sql.NullInt64
+		checkedAt int64
+	)
+	err := r.DB.QueryRowContext(ctx,
+		`SELECT p.account_id, p.server_id, COALESCE(s.name, ''), p.status, p.warp_mode, p.exit_ip, p.loc, p.colo, p.rtt_ms, p.error, p.checked_at
+		 FROM warp_account_probes p
+		 LEFT JOIN servers s ON s.id = p.server_id
+		 WHERE p.account_id = ?`, accountID).Scan(
+		&res.AccountID, &serverID, &res.ServerName, &res.Status, &res.WarpMode,
+		&res.ExitIP, &res.Loc, &res.Colo, &res.RTTMS, &res.Error, &checkedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	if serverID.Valid {
+		v := serverID.Int64
+		res.ServerID = &v
+	}
+	res.CheckedAt = toTime(checkedAt)
+	return &res, nil
+}
+
+func (r *Repo) ListActiveWarpProbeRuns(ctx context.Context) ([]DetectionRun, error) {
+	return r.queryDetectionRuns(ctx, detectionRunSelect+
+		` WHERE type = ? AND state IN ('pending', 'running') ORDER BY requested_at DESC, id DESC`, DetectionTypeWarp)
 }
 
 func (r *Repo) ListSNIDetectionResults(ctx context.Context, serverID int64) ([]SNIResult, error) {

@@ -1,24 +1,30 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { Plus, RefreshCw } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { Activity, Plus, RefreshCw } from 'lucide-vue-next'
 import {
   createWarpAccount,
   deleteWarpAccount,
   getWarpSettings,
   listWarpAccounts,
+  probeWarpAccount,
   putWarpSettings,
   registerWarpAccount,
   updateWarpAccount,
   type WarpSettings,
 } from '@/api/warp'
+import { fetchAllPages } from '@/api/pagination'
+import { listServers } from '@/api/servers'
 import { errorMessage } from '@/api/http'
-import type { WarpAccount, WarpAccountStatus } from '@/api/types'
+import type { Server, WarpAccount, WarpAccountStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CopyText from '@/components/CopyText.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useToastStore } from '@/stores/toast'
 import { formatDateTime } from '@/utils/format'
+
+const PROBE_POLL_INTERVAL_MS = 3000
+const PROBE_POLL_TIMEOUT_MS = 90000
 
 const toast = useToastStore()
 
@@ -27,6 +33,15 @@ const loading = ref(false)
 const creating = ref(false)
 const showForm = ref(false)
 const error = ref('')
+
+const servers = ref<Server[]>([])
+const probeServerId = ref<number>(0)
+const probingIds = ref<Set<number>>(new Set())
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollDeadline = 0
+let unmounted = false
+
+const onlineServers = computed(() => servers.value.filter((s) => s.status === 'active'))
 
 const form = ref({
   name: '',
@@ -98,15 +113,104 @@ async function register(): Promise<void> {
   }
 }
 
-async function refresh(): Promise<void> {
-  loading.value = true
+async function loadServers(): Promise<void> {
+  try {
+    const result = await fetchAllPages((page) => listServers({ page, pageSize: 100 }))
+    if (!unmounted) servers.value = result.items
+  } catch {
+    if (!unmounted) servers.value = []
+  }
+}
+
+function clearPollTimer(): void {
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+}
+
+function scheduleProbePoll(): void {
+  clearPollTimer()
+  if (unmounted) return
+  const hasActive = accounts.value.some((a) => a.probe_run !== null)
+  if (!hasActive) {
+    probingIds.value = new Set()
+    return
+  }
+  if (Date.now() > pollDeadline) {
+    probingIds.value = new Set()
+    return
+  }
+  pollTimer = setTimeout(() => {
+    void pollProbes()
+  }, PROBE_POLL_INTERVAL_MS)
+}
+
+async function pollProbes(): Promise<void> {
+  if (unmounted) return
+  try {
+    const prevById = new Map(accounts.value.map((a) => [a.id, a]))
+    const next = await listWarpAccounts()
+    if (unmounted) return
+    accounts.value = next
+    const stillProbing = new Set(probingIds.value)
+    for (const acc of next) {
+      const prev = prevById.get(acc.id)
+      const finished = (prev?.probe_run !== null || stillProbing.has(acc.id)) && acc.probe_run === null
+      if (finished) {
+        stillProbing.delete(acc.id)
+        if (acc.probe?.status === 'ok') {
+          const modeLabel = acc.probe.warp_mode === 'plus' ? 'WARP+' : 'WARP'
+          const place = [acc.probe.loc, acc.probe.colo].filter(Boolean).join('/')
+          toast.show(
+            `${acc.name} 可用（${modeLabel} · ${acc.probe.exit_ip}${place ? ` · ${place}` : ''} · ${acc.probe.rtt_ms} ms）`,
+            'success',
+          )
+        } else if (acc.probe?.status === 'fail') {
+          toast.show(`${acc.name} 不可用：${acc.probe.error || '探测失败'}`, 'danger')
+        }
+      }
+    }
+    probingIds.value = stillProbing
+  } catch {
+    // Keep polling until deadline on transient network errors.
+  }
+  scheduleProbePoll()
+}
+
+async function probeAccount(account: WarpAccount): Promise<void> {
+  if (probingIds.value.has(account.id) || account.probe_run !== null) return
+  const nextSet = new Set(probingIds.value)
+  nextSet.add(account.id)
+  probingIds.value = nextSet
+  error.value = ''
+  try {
+    const chosenServer = probeServerId.value > 0 ? probeServerId.value : undefined
+    await probeWarpAccount(account.id, chosenServer)
+    pollDeadline = Date.now() + PROBE_POLL_TIMEOUT_MS
+    await refresh(true)
+    scheduleProbePoll()
+  } catch (err) {
+    const cleaned = new Set(probingIds.value)
+    cleaned.delete(account.id)
+    probingIds.value = cleaned
+    toast.show(errorMessage(err), 'danger')
+  }
+}
+
+async function refresh(silent = false): Promise<void> {
+  if (!silent) loading.value = true
   error.value = ''
   try {
     accounts.value = await listWarpAccounts()
+    if (accounts.value.some((a) => a.probe_run !== null)) {
+      if (pollDeadline < Date.now()) pollDeadline = Date.now() + PROBE_POLL_TIMEOUT_MS
+      scheduleProbePoll()
+    }
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -166,9 +270,22 @@ function statusInfo(status: WarpAccountStatus): { label: string; tone: 'success'
   }
 }
 
+function probeModeLabel(mode: string): string {
+  if (mode === 'plus') return 'WARP+'
+  if (mode === 'on') return 'WARP'
+  if (mode === 'off') return '直连'
+  return ''
+}
+
 onMounted(() => {
   void refresh()
   void loadSettings()
+  void loadServers()
+})
+
+onUnmounted(() => {
+  unmounted = true
+  clearPollTimer()
 })
 </script>
 
@@ -184,11 +301,29 @@ onMounted(() => {
         </p>
       </div>
       <div class="warp-acts">
+        <select
+          v-if="onlineServers.length > 0"
+          v-model.number="probeServerId"
+          class="probe-server-select"
+          aria-label="探测服务器"
+          title="选择执行 WARP 连通性检测的服务器（默认自动选择绑定服务器或在线服务器）"
+        >
+          <option :value="0">
+            探测节点：自动选择
+          </option>
+          <option
+            v-for="srv in onlineServers"
+            :key="srv.id"
+            :value="srv.id"
+          >
+            探测节点：{{ srv.name }}
+          </option>
+        </select>
         <button
           type="button"
           class="btn secondary small"
           :disabled="loading"
-          @click="refresh"
+          @click="refresh()"
         >
           <RefreshCw
             :size="13"
@@ -305,6 +440,7 @@ onMounted(() => {
         <tr>
           <th>名称</th>
           <th>状态</th>
+          <th>可用性检测</th>
           <th>隧道参数</th>
           <th>绑定节点</th>
           <th>更新时间</th>
@@ -329,6 +465,55 @@ onMounted(() => {
               variant="tag"
               v-bind="statusInfo(account.status)"
             />
+          </td>
+          <td class="probe-cell">
+            <template v-if="probingIds.has(account.id) || account.probe_run !== null">
+              <StatusBadge
+                variant="tag"
+                label="检测中…"
+                tone="warning"
+              />
+            </template>
+            <template v-else-if="account.probe">
+              <div class="probe-head">
+                <StatusBadge
+                  variant="tag"
+                  :label="account.probe.status === 'ok' ? '可用' : '不可用'"
+                  :tone="account.probe.status === 'ok' ? 'success' : 'danger'"
+                />
+                <span
+                  v-if="probeModeLabel(account.probe.warp_mode)"
+                  class="chip"
+                >{{ probeModeLabel(account.probe.warp_mode) }}</span>
+                <span
+                  v-if="account.probe.status === 'ok' && account.probe.rtt_ms > 0"
+                  class="mono text-secondary"
+                >{{ account.probe.rtt_ms }} ms</span>
+              </div>
+              <div
+                v-if="account.probe.status === 'ok'"
+                class="probe-meta mono text-secondary"
+              >
+                <span>{{ account.probe.exit_ip }}</span>
+                <span v-if="account.probe.loc || account.probe.colo">
+                  · {{ [account.probe.loc, account.probe.colo].filter(Boolean).join('/') }}
+                </span>
+              </div>
+              <div
+                v-else
+                class="probe-err"
+                :title="account.probe.error"
+              >
+                {{ account.probe.error || '连接失败' }}
+              </div>
+              <div class="probe-time text-faint">
+                {{ account.probe.server_name ? `${account.probe.server_name} · ` : '' }}{{ formatDateTime(account.probe.checked_at) }}
+              </div>
+            </template>
+            <span
+              v-else
+              class="text-faint"
+            >未检测</span>
           </td>
           <td>
             <span class="mono text-secondary">{{ account.endpoint }}:{{ account.endpoint_port }}</span>
@@ -357,6 +542,16 @@ onMounted(() => {
             {{ formatDateTime(account.updated_at) }}
           </td>
           <td class="warp-row-acts">
+            <button
+              type="button"
+              class="btn secondary small"
+              :disabled="probingIds.has(account.id) || account.probe_run !== null || onlineServers.length === 0"
+              :title="onlineServers.length === 0 ? '暂无在线服务器可执行探测' : '通过 Agent 走 WARP 隧道探测 Cloudflare trace'"
+              @click="probeAccount(account)"
+            >
+              <Activity :size="12" />
+              <span>{{ probingIds.has(account.id) || account.probe_run !== null ? '检测中' : '检测' }}</span>
+            </button>
             <button
               type="button"
               class="btn secondary small"
@@ -546,6 +741,47 @@ onMounted(() => {
 
 .warp-row-acts .danger {
   color: var(--color-danger, #c0392b);
+}
+
+.probe-server-select {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+}
+
+.probe-cell {
+  min-width: 180px;
+}
+
+.probe-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.probe-meta {
+  margin-top: 2px;
+  font-size: 11px;
+}
+
+.probe-err {
+  margin-top: 2px;
+  max-width: 220px;
+  color: var(--color-danger, #c0392b);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.probe-time {
+  margin-top: 2px;
+  font-size: 10.5px;
 }
 </style>
 

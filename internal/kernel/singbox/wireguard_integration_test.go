@@ -85,3 +85,22 @@ func TestRuntimeStartsWithWarpResolveAndRejectRules(t *testing.T) {
 		t.Fatalf("stop: %v", err)
 	}
 }
+
+func TestStartEphemeralWarpEndpoint(t *testing.T) {
+	dial, cleanup, err := singbox.StartEphemeralWarpEndpoint(singbox.WarpProbeEndpoint{
+		Address:       []string{"172.16.0.2/32"},
+		PrivateKey:    "QEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
+		Reserved:      []int{1, 2, 3},
+		PeerPublicKey: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=",
+		PeerAddress:   "127.0.0.1",
+		PeerPort:      39004,
+		MTU:           1280,
+	})
+	if err != nil {
+		t.Fatalf("start ephemeral warp endpoint: %v", err)
+	}
+	if dial == nil || cleanup == nil {
+		t.Fatal("dial and cleanup must be non-nil")
+	}
+	cleanup()
+}

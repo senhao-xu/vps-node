@@ -495,3 +495,164 @@ Endpoint = engage.cloudflareclient.com:2408`
 		t.Fatalf("paused warp account must keep direct rule and reject warp traffic: %s", string(cfgResp.Config.Singbox))
 	}
 }
+
+func TestWarpAccountProbeFlow(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+	serverID := e.seedServer(t, "jp-edge")
+	token := e.agentKey(t, cookie, serverID)
+
+	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("warp-probe-acc"), cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create account: %d %s", resp.StatusCode, body)
+	}
+	accountID := int64(jsonMap(t, body)["id"].(float64))
+
+	// Bind to an active node on jp-edge so agent offer includes endpoint_tag.
+	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
+		"server_id": serverID, "address": "w.example.com", "name": "n-warp",
+		"protocol": "shadowsocks", "port": 14001,
+		"settings":              map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
+		"chain_warp_account_id": accountID,
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create bound node: %d %s", resp.StatusCode, body)
+	}
+	nodeID := int64(jsonMap(t, body)["id"].(float64))
+
+	// Unauthenticated probe must be 401.
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/warp-accounts/%d/probe", accountID), nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated probe must be 401, got %d %s", resp.StatusCode, body)
+	}
+
+	// Server is offline before first heartbeat -> 422 validation.
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/warp-accounts/%d/probe", accountID), nil, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("offline server must reject probe with 422, got %d %s", resp.StatusCode, body)
+	}
+
+	// Bring agent online via heartbeat.
+	client, err := agentclient.New(e.ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetKey(token)
+	if _, err := client.Heartbeat(ctx, agentclient.HeartbeatRequest{Version: "1.0.0"}); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+
+	// Queue probe.
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/warp-accounts/%d/probe", accountID), nil, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("queue warp probe: %d %s", resp.StatusCode, body)
+	}
+	runID := int64(jsonMap(t, body)["run"].(map[string]any)["id"].(float64))
+
+	// Duplicate probe while pending -> 409 conflict.
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/warp-accounts/%d/probe", accountID), nil, cookie)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate warp probe must be 409, got %d %s", resp.StatusCode, body)
+	}
+
+	// Verify DB params_json and admin detections view NEVER contain private_key.
+	var storedParams string
+	if err := e.db.QueryRow(`SELECT params_json FROM detection_runs WHERE id = ?`, runID).Scan(&storedParams); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(storedParams, warpTestPrivateKey) || strings.Contains(storedParams, "private_key") {
+		t.Fatalf("detection_runs.params_json must never store secrets: %s", storedParams)
+	}
+	resp, body = e.do(t, "GET", fmt.Sprintf("/api/servers/%d/detections", serverID), nil, cookie)
+	if resp.StatusCode != http.StatusOK || strings.Contains(body, warpTestPrivateKey) {
+		t.Fatalf("admin detections response must not leak secrets: %d %s", resp.StatusCode, body)
+	}
+
+	// List accounts shows active probe_run and bound_server_id.
+	resp, body = e.do(t, "GET", "/api/warp-accounts", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list accounts: %d %s", resp.StatusCode, body)
+	}
+	accDTO := jsonMap(t, body)["items"].([]any)[0].(map[string]any)
+	if accDTO["bound_server_id"] != float64(serverID) || accDTO["probe_run"] == nil {
+		t.Fatalf("expected bound_server_id=%d and active probe_run, got %s", serverID, body)
+	}
+
+	// Agent fetches pending detections and receives hydrated wireguard params + endpoint_tag.
+	pending, err := client.DetectionPending(ctx)
+	if err != nil {
+		t.Fatalf("pending: %v", err)
+	}
+	if len(pending.Runs) != 1 || pending.Runs[0].Type != "warp" {
+		t.Fatalf("expected 1 pending warp run, got %+v", pending.Runs)
+	}
+	var offerParams map[string]any
+	if err := json.Unmarshal(pending.Runs[0].Params, &offerParams); err != nil {
+		t.Fatalf("decode offer params: %v", err)
+	}
+	if offerParams["private_key"] != warpTestPrivateKey || offerParams["endpoint_tag"] != fmt.Sprintf("warp-%d", nodeID) {
+		t.Fatalf("agent offer must carry decrypted wireguard params and live endpoint_tag: %+v", offerParams)
+	}
+
+	// Agent reports successful probe result.
+	itemBuf, _ := json.Marshal(agentclient.WarpResultItem{
+		AccountID: accountID,
+		Status:    "ok",
+		WarpMode:  "plus",
+		ExitIP:    "104.28.1.2",
+		Loc:       "JP",
+		Colo:      "NRT",
+		RTTMS:     31.5,
+	})
+	ack, err := client.DetectionResults(ctx, agentclient.DetectionResultRequest{
+		RunID:      runID,
+		Type:       "warp",
+		OK:         true,
+		StartedAt:  e.repo.CurrentTime().UTC(),
+		FinishedAt: e.repo.CurrentTime().UTC(),
+		Results:    []agentclient.DetectionItem{itemBuf},
+	})
+	if err != nil || !ack.Accepted || ack.RunState != "completed" {
+		t.Fatalf("report probe result: ack=%+v err=%v", ack, err)
+	}
+
+	// Account list now exposes the persisted probe snapshot and clears probe_run.
+	resp, body = e.do(t, "GET", "/api/warp-accounts", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list accounts after probe: %d %s", resp.StatusCode, body)
+	}
+	accDTO = jsonMap(t, body)["items"].([]any)[0].(map[string]any)
+	if accDTO["probe_run"] != nil {
+		t.Fatalf("probe_run must clear after completion: %s", body)
+	}
+	probe := accDTO["probe"].(map[string]any)
+	if probe["status"] != "ok" || probe["warp_mode"] != "plus" || probe["exit_ip"] != "104.28.1.2" || probe["server_name"] != "jp-edge" {
+		t.Fatalf("unexpected probe snapshot: %+v", probe)
+	}
+
+	// Queue a second probe and report a detector-level failure (e.g. old agent):
+	// failure reason must still persist onto warp_account_probes.
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/warp-accounts/%d/probe", accountID), nil, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("queue second probe: %d %s", resp.StatusCode, body)
+	}
+	runID2 := int64(jsonMap(t, body)["run"].(map[string]any)["id"].(float64))
+	ack, err = client.DetectionResults(ctx, agentclient.DetectionResultRequest{
+		RunID:      runID2,
+		Type:       "warp",
+		OK:         false,
+		Error:      "unknown detection type: warp",
+		StartedAt:  e.repo.CurrentTime().UTC(),
+		FinishedAt: e.repo.CurrentTime().UTC(),
+	})
+	if err != nil || !ack.Accepted || ack.RunState != "failed" {
+		t.Fatalf("report failed probe: ack=%+v err=%v", ack, err)
+	}
+	resp, body = e.do(t, "GET", "/api/warp-accounts", nil, cookie)
+	accDTO = jsonMap(t, body)["items"].([]any)[0].(map[string]any)
+	probe = accDTO["probe"].(map[string]any)
+	if probe["status"] != "fail" || !strings.Contains(probe["error"].(string), "unknown detection type: warp") {
+		t.Fatalf("detector-level failure must persist to probe snapshot: %+v", probe)
+	}
+}

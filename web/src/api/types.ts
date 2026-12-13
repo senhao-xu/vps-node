@@ -725,6 +725,26 @@ export type RunDetectionInput = {
 
 export type WarpAccountStatus = 'active' | 'paused' | 'revoked'
 
+export type WarpAccountProbe = {
+  server_id: number | null
+  server_name: string
+  status: 'ok' | 'fail'
+  warp_mode: 'on' | 'plus' | 'off' | ''
+  exit_ip: string
+  loc: string
+  colo: string
+  rtt_ms: number
+  error: string
+  checked_at: string
+}
+
+export type WarpProbeRun = {
+  id: number
+  state: DetectionRunState
+  server_id: number
+  requested_at: string
+}
+
 export type WarpAccount = {
   id: number
   name: string
@@ -739,6 +759,9 @@ export type WarpAccount = {
   has_license: boolean
   /** 节点绑定唯一；null = 空闲。 */
   bound_node_id: number | null
+  bound_server_id: number | null
+  probe: WarpAccountProbe | null
+  probe_run: WarpProbeRun | null
   created_at: string
   updated_at: string
 }
