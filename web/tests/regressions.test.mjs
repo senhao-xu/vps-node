@@ -564,6 +564,53 @@ test('a failed installer download never executes the shell', t => {
   }), err => err.status === 42)
 })
 
+test('docker uninstall stops and removes the container then the image', () => {
+  const cmds = installCommands()
+  const install = cmds.dockerInstallCommand('https://panel.example', 1, 'key')
+  const uninstall = cmds.dockerUninstallCommand()
+  const container = uninstall.match(/docker stop (\S+)/)?.[1]
+  assert.ok(container, 'uninstall must stop a named container')
+  assert.ok(install.includes(`--name ${container}`), 'stopped container must match the installed one')
+  const image = uninstall.match(/docker rmi (\S+)/)?.[1]
+  assert.ok(image, 'uninstall must remove the image')
+  assert.ok(install.includes(image), 'removed image must match the installed one')
+  const rmIdx = uninstall.indexOf(`docker rm ${container}`)
+  assert.ok(rmIdx > uninstall.indexOf('docker stop'), 'container removal must come after stop')
+  assert.ok(uninstall.indexOf('docker rmi') > rmIdx, 'image removal must come after container removal')
+  // 安装命令内置前置清理：更新时一键移除旧容器与镜像；全新安装时因 || true 自动跳过
+  const runIdx = install.indexOf('docker run -d')
+  assert.ok(runIdx > 0, 'install command must contain docker run')
+  for (const line of uninstall.split('\n')) {
+    const guarded = `${line} 2>/dev/null || true`
+    assert.ok(install.includes(guarded), `install must pre-clean with a guarded step: ${line}`)
+    assert.ok(install.indexOf(line) < runIdx, `cleanup must precede docker run: ${line}`)
+  }
+  // 独立卸载命令保持裸命令形态，便于单独执行卸载
+  assert.ok(!uninstall.includes('|| true'), 'standalone uninstall lines must not be guarded')
+})
+
+test('binary uninstall removes the systemd unit, binary and config dir', () => {
+  const cmds = installCommands()
+  const uninstall = cmds.binaryUninstallCommand()
+  execFileSync('/bin/sh', ['-n', '-c', uninstall], { encoding: 'utf8' })
+  const uninstallFragments = [
+    'systemctl stop panel-agent.service',
+    'systemctl disable panel-agent.service',
+    'rm -f /etc/systemd/system/panel-agent.service',
+    'rm -f /usr/local/bin/panel-agent',
+    'rm -rf /etc/panel-agent',
+  ]
+  for (const fragment of uninstallFragments) {
+    assert.ok(uninstall.includes(fragment), `uninstall must contain ${fragment}`)
+  }
+  assert.ok(uninstall.indexOf('rm -f /etc/systemd/system/panel-agent.service') < uninstall.indexOf('systemctl daemon-reload'), 'unit file must be removed before daemon-reload')
+  const install = cmds.binaryInstallCommand('https://panel.example', 1, 'key')
+  for (const line of uninstall.split('\n')) {
+    assert.ok(install.includes(`\n# ${line}`), `install command must embed the commented step: ${line}`)
+    assert.ok(!install.includes(`\n${line}`), `no executable uninstall line may leak: ${line}`)
+  }
+})
+
 test('UserVisits drills down from top host to filtered records and resets on user switch', async t => {
   const visitCalls = []
   const topCalls = []

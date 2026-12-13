@@ -9,7 +9,7 @@ import { useToastStore } from '@/stores/toast'
 import type { InstallTab } from '@/components/server-detail/types'
 import { useCopyFeedback } from '@/utils/clipboard'
 import { formatDateTime, formatRelative } from '@/utils/format'
-import { binaryInstallCommand, dockerInstallCommand } from '@/utils/installCommands'
+import { binaryInstallCommand, binaryUninstallCommand, dockerInstallCommand, dockerUninstallCommand } from '@/utils/installCommands'
 import { agentPanelVersionMismatch, serverStatusInfo, VERSION_MISMATCH_HINT } from '@/utils/labels'
 
 const props = defineProps<{
@@ -37,17 +37,26 @@ const installTabItems: Array<{ value: InstallTab; label: string }> = [
 
 const panelOrigin = window.location.origin
 const installNotes: Record<InstallTab, string> = {
-  binary: 'install 脚本随 release tarball 分发，脚本地址可按实际发布渠道替换。',
-  docker: '使用 host 网络模式，节点端口直接生效无需映射；--cap-add NET_RAW 供镜像内置的 mtr 回程探测使用；镜像从 ghcr.io 拉取。',
+  binary: 'install 脚本随 release tarball 分发，脚本地址可按实际发布渠道替换；末尾注释为卸载命令。更新时重新执行安装命令即可覆盖升级。',
+  docker: '使用 host 网络模式，节点端口直接生效无需映射；--cap-add NET_RAW 供镜像内置的 mtr 回程探测使用；镜像从 ghcr.io 拉取。命令会先清理旧容器与镜像，更新时直接重新执行即可。',
+}
+const uninstallNotes: Record<InstallTab, string> = {
+  binary: '停止并禁用 panel-agent 服务，移除 service 文件、二进制与 /etc/panel-agent 配置目录，彻底移除 Agent。',
+  docker: '依次停止并删除 panel-agent 容器，再删除本地镜像，彻底移除 Agent。',
 }
 
 const { copied: commandCopied, copy: copyCmd } = useCopyFeedback()
 const { copied: keyCopied, copy: copyKeyFn } = useCopyFeedback()
+const { copied: uninstallCopied, copy: copyUninstallFn } = useCopyFeedback()
 
 const activeInstallCommand = computed(() =>
   installTab.value === 'docker'
     ? dockerInstallCommand(panelOrigin, props.server.id, props.agentKey)
     : binaryInstallCommand(panelOrigin, props.server.id, props.agentKey),
+)
+
+const activeUninstallCommand = computed(() =>
+  installTab.value === 'docker' ? dockerUninstallCommand() : binaryUninstallCommand(),
 )
 
 const agentVersionMismatch = computed(() =>
@@ -57,6 +66,11 @@ const agentVersionMismatch = computed(() =>
 async function copyInstallCommand() {
   await copyCmd(activeInstallCommand.value)
   toast.show('安装命令已复制')
+}
+
+async function copyUninstallCommand() {
+  await copyUninstallFn(activeUninstallCommand.value)
+  toast.show('卸载命令已复制')
 }
 
 async function copyAgentKey() {
@@ -204,6 +218,26 @@ async function copyAgentKey() {
       <p class="form-help install-note">
         {{ installNotes[installTab] }}
       </p>
+
+      <div class="uninstall-block">
+        <h3 class="uninstall-title">
+          卸载 / 清理
+        </h3>
+        <div class="code-box">
+          <button
+            type="button"
+            class="btn secondary small code-copy-btn"
+            @click="copyUninstallCommand"
+          >
+            <Copy :size="12" />
+            {{ uninstallCopied ? '已复制' : '复制命令' }}
+          </button>
+          <pre class="mono">{{ activeUninstallCommand }}</pre>
+        </div>
+        <p class="form-help install-note">
+          {{ uninstallNotes[installTab] }}
+        </p>
+      </div>
     </section>
   </div>
 </template>
@@ -316,6 +350,19 @@ async function copyAgentKey() {
 
 .install-note {
   margin-top: 10px;
+}
+
+.uninstall-block {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-border);
+}
+
+.uninstall-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
 }
 
 @media (max-width: 1024px) {
