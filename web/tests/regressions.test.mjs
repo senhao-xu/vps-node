@@ -1645,6 +1645,20 @@ test('template and guard regression invariants stay intact', () => {
   assert.match(login, /!redirect\.startsWith\('\/\/'\)/)
   assert.match(login, /!redirect\.startsWith\('\/\\\\'\)/)
 
+  // A tab left open across a redeploy must not silently drop navigation when
+  // the old hashed chunk 404s: once-reload recovery has to stay wired.
+  const routerSource = readFileSync(new URL('../src/router/index.ts', import.meta.url), 'utf8')
+  assert.match(routerSource, /router\.onError\(/)
+  assert.match(routerSource, /failed to fetch dynamically imported module/)
+  assert.match(routerSource, /window\.location\.assign\(to\.fullPath\)/)
+
+  // Reorder drags start from the explicit handle only; a draggable whole row
+  // swallows the click that opens the detail page.
+  const table = readFileSync(new URL('../src/components/DataTable.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(table, /:draggable="props\.draggable"/)
+  const servers = readFileSync(new URL('../src/pages/ServersPage.vue', import.meta.url), 'utf8')
+  assert.match(servers, /class="drag-handle"\s+draggable="true"/)
+
   const userCreate = readFileSync(new URL('../src/components/UserCreateDialog.vue', import.meta.url), 'utf8')
   assert.match(userCreate, /v-if="!followGroupTemplate"\s+class="field"\s*>\s*<label>流量重置<\/label>/)
 })

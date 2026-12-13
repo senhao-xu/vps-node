@@ -17,7 +17,6 @@ const props = withDefaults(
     rows: T[]
     rowKey: (row: T) => string | number
     loading?: boolean
-    draggable?: boolean
     selectable?: boolean
     selected?: Array<string | number>
     sortKey?: string
@@ -26,6 +25,8 @@ const props = withDefaults(
     totalCount?: number
     bordered?: boolean
     clickable?: boolean
+    /** Rows accept reorder drops; render a `draggable="true"` handle in a cell slot so plain clicks are never swallowed by dragstart. */
+    draggable?: boolean
     minWidth?: string
     maxHeight?: string
     ariaLabel?: string
@@ -242,7 +243,6 @@ function display(value: unknown): string {
                 selected: props.selectable && selectedSet.has(props.rowKey(row)),
                 clickable: props.clickable,
               }"
-              :draggable="props.draggable"
               @dragstart="props.draggable && startDrag(row, $event)"
               @dragover="props.draggable && $event.preventDefault()"
               @drop="props.draggable && dropRow(row)"

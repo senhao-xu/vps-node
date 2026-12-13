@@ -108,6 +108,54 @@ router.beforeEach(async (to) => {
   return { name: 'login', query: { redirect: to.fullPath } }
 })
 
+// A tab kept open across a panel redeploy still holds the previous build's
+// hashed chunk names. Navigating to a page whose chunk was already replaced
+// fails the dynamic import; vue-router then drops the navigation silently,
+// which users experience as "clicked the link and nothing happened". Reload
+// the target route once so the fresh (no-cache) index.html points at the
+// current chunks. The flag survives the reload and stops further retries if
+// the chunk is genuinely missing (broken deploy) instead of looping.
+const CHUNK_RELOAD_FLAG = 'panel:chunk-reload'
+const CHUNK_ERROR_PATTERN =
+  /failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|failed to load module script/i
+
+function isChunkLoadError(error: unknown): boolean {
+  return error instanceof Error && CHUNK_ERROR_PATTERN.test(error.message)
+}
+
+function readChunkReloadFlag(): boolean {
+  try {
+    return sessionStorage.getItem(CHUNK_RELOAD_FLAG) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeChunkReloadFlag(value: boolean) {
+  try {
+    if (value) sessionStorage.setItem(CHUNK_RELOAD_FLAG, '1')
+    else sessionStorage.removeItem(CHUNK_RELOAD_FLAG)
+  } catch {
+    // sessionStorage can be unavailable (hardened browser settings); the
+    // in-memory guard below still prevents a reload loop.
+  }
+}
+
+let chunkReloadAttempted = false
+
+router.onError((error, to) => {
+  if (!isChunkLoadError(error) || !to || chunkReloadAttempted) return
+  if (readChunkReloadFlag()) {
+    // Already reloaded once and the chunk still failed: stop retrying.
+    writeChunkReloadFlag(false)
+    return
+  }
+  chunkReloadAttempted = true
+  writeChunkReloadFlag(true)
+  window.location.assign(to.fullPath)
+})
+
 router.afterEach((to) => {
+  writeChunkReloadFlag(false)
   document.title = to.meta.title ? `${to.meta.title} · VPS Node` : 'VPS Node'
 })

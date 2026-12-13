@@ -526,11 +526,15 @@ onBeforeUnmount(() => {
       >
         <template #cell-name="{ row }">
           <div class="server-identity">
-            <GripVertical
-              :size="15"
+            <span
               class="drag-handle"
-              aria-hidden="true"
-            />
+              draggable="true"
+            >
+              <GripVertical
+                :size="15"
+                aria-hidden="true"
+              />
+            </span>
             <span class="flag-badge">{{ regionCode(row.region, row.name) }}</span>
             <div class="server-name-col">
               <RouterLink
@@ -927,7 +931,9 @@ onBeforeUnmount(() => {
 }
 
 .drag-handle {
+  display: inline-flex;
   flex: none;
+  align-items: center;
   color: var(--color-text-faint);
   cursor: grab;
 }
