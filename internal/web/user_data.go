@@ -1,13 +1,15 @@
 package web
 
 import (
+	"context"
 	"net/http"
 
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 )
 
-func toNodeDTOs(nodes []repo.Node) []nodeDTO {
+func (h *Handler) toNodeDTOs(ctx context.Context, nodes []repo.Node) []nodeDTO {
+	h.populateRoutingRefs(ctx, nodes)
 	items := make([]nodeDTO, 0, len(nodes))
 	for _, n := range nodes {
 		items = append(items, toNodeDTO(n))

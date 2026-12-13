@@ -46,7 +46,9 @@ func TestNodeChainMigrationUpgrade(t *testing.T) {
 		t.Fatalf("seed exit node: %v", err)
 	}
 
-	if err := d.Migrate(ctx); err != nil {
+	// Stop at the 0007 era: later migrations (0033) legitimately drop the
+	// chain columns this test verifies.
+	if err := applyMigrationsThrough(ctx, d, 7); err != nil {
 		t.Fatalf("migrate to 0007: %v", err)
 	}
 

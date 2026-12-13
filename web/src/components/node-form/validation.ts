@@ -1,6 +1,5 @@
 import { SHADOWSOCKS_METHODS } from '@/utils/labels'
-import type { EgressPolicy, Protocol } from '@/api/types'
-import type { ChainMode } from './types'
+import type { Protocol } from '@/api/types'
 
 /**
  * Plain-value snapshot of the node form, assembled by NodeFormDialog.vue
@@ -35,15 +34,6 @@ export type NodeFormValidationSnapshot = {
   tlsCertificate: string
   tlsPrivateKey: string
   snellPSK: string
-  chainMode: ChainMode
-  chainNodeId: number | null
-  chainCustomNodeId: number | null
-  chainCustomEntryKey: string
-  chainWarpAccountId?: number | null
-  egressPolicy?: EgressPolicy
-  /** `customSourcesLoaded && !customSources.some(...)` — precomputed by the dialog. */
-  customSourceMissing: boolean
-  storedEntryUnsupported: boolean
 }
 
 /**
@@ -183,27 +173,6 @@ export function validateNodeForm(form: NodeFormValidationSnapshot): string {
   } else if (form.protocol === 'socks') {
     // SOCKS5 无协议设置，端口/地址等通用校验已在上方处理。
   }
-
-  if (form.chainMode === 'managed') {
-    if (form.chainNodeId === null) return '请选择出站节点'
-  } else if (form.chainMode === 'custom') {
-    if (form.chainCustomNodeId === null) return '请选择自定义线路来源'
-    if (form.customSourceMissing) return '所选自定义来源不可用，请重新选择'
-    if (!form.chainCustomEntryKey) return '请选择自定义线路'
-    if (form.storedEntryUnsupported) return '该线路类型不支持作为出口，请重新选择'
-  } else if (form.chainMode === 'warp') {
-    if (form.chainWarpAccountId == null) return '请选择 WARP 账户'
-    const rules = form.egressPolicy?.rules ?? []
-    for (let i = 0; i < rules.length; i++) {
-      const rule = rules[i]
-      const hasMatcher =
-        rule.domains_suffix.length > 0 ||
-        rule.rule_sets.length > 0 ||
-        rule.geoip.length > 0 ||
-        rule.ip_cidr.length > 0 ||
-        rule.ip_is_private
-      if (!hasMatcher) return `第 ${i + 1} 条分流规则至少需要配置一项匹配条件`
-    }
-  }
+  // 出口已迁移至独立分流规则模块，节点表单不再校验出口字段。
   return ''
 }

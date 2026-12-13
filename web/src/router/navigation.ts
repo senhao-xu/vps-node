@@ -6,6 +6,7 @@ import {
   Server,
   Settings,
   Users,
+  Split,
   Waypoints,
   type LucideIcon,
 } from 'lucide-vue-next'
@@ -35,6 +36,13 @@ export const navigationItems: NavigationItem[] = [
     label: '权限组',
     keywords: 'groups quanxianzu fenzu permission plan',
     icon: Layers,
+  },
+  {
+    to: '/routing',
+    label: '分流规则',
+    keywords: 'routing rules fenliu chukou shunt egress warp',
+    icon: Split,
+    group: '资源',
   },
   {
     to: '/custom-nodes',

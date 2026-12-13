@@ -64,10 +64,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "resource not found")
 	case errors.Is(err, repo.ErrConflict):
 		httpx.WriteError(w, http.StatusConflict, "conflict", "resource conflict")
-	case errors.Is(err, repo.ErrInvalidChainTarget):
-		httpx.WriteError(w, http.StatusUnprocessableEntity, "validation", "chain_node_id refers to an invalid chain exit")
 	case errors.Is(err, repo.ErrChainTargetReferenced):
-		httpx.WriteError(w, http.StatusConflict, "conflict", "resource is the chain exit of other nodes; unlink those nodes first")
+		httpx.WriteError(w, http.StatusConflict, "conflict", "resource is still referenced as a routing exit; retarget those rulesets first")
 	default:
 		httpx.WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
 	}

@@ -51,7 +51,7 @@ func TestNodesChainCustomExitMigrationUpgrade(t *testing.T) {
 		t.Fatalf("seed other node: %v", err)
 	}
 
-	if err := d.Migrate(ctx); err != nil {
+	if err := applyMigrationsThrough(ctx, d, 12); err != nil {
 		t.Fatalf("migrate to 0012: %v", err)
 	}
 
@@ -89,8 +89,8 @@ func TestNodesChainCustomExitMigrationUpgrade(t *testing.T) {
 		t.Fatal("foreign_key_check reported a violation")
 	}
 
-	// Re-running the migration is a no-op.
-	if err := d.Migrate(ctx); err != nil {
+	// Re-running the migration era is a no-op.
+	if err := applyMigrationsThrough(ctx, d, 12); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
 	if _, err := d.ExecContext(ctx, `UPDATE nodes SET chain_custom_node_id = NULL, chain_custom_entry_key = '' WHERE id = 1`); err != nil {

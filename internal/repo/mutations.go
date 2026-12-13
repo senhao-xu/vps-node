@@ -420,147 +420,26 @@ func (r *Repo) SetNodeUsersAndBump(ctx context.Context, nodeID int64, userIDs []
 	return unique, nil
 }
 
-// ErrInvalidChainTarget is returned when a chain exit reference is missing,
-// disabled, self-referential, or would close a cycle. Callers map it to 422.
-var ErrInvalidChainTarget = errors.New("invalid chain target")
-
-// ErrChainTargetReferenced is returned when deleting a chain exit that entry
-// nodes still reference. Callers map it to 409.
-var ErrChainTargetReferenced = errors.New("chain target is still referenced by entry nodes")
+// ErrChainTargetReferenced is returned when deleting a node that routing
+// rulesets still reference as a managed exit (or a custom source referenced
+// as a custom exit). Callers map it to 409.
+var ErrChainTargetReferenced = errors.New("routing exit is still referenced by rulesets")
 
 func (r *Repo) CreateNodeAndBump(ctx context.Context, n NewNode) (int64, error) {
 	var id int64
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		var err error
-		id, err = createNodeExec(ctx, tx, n)
+		id, err = insertNodeExec(ctx, tx, n)
 		if err != nil {
 			return err
 		}
-		serverIDs := []int64{n.ServerID}
-		if n.ChainNodeID != nil {
-			exitServerID, err := nodeServerIDExec(ctx, tx, *n.ChainNodeID)
-			if err != nil {
-				return err
-			}
-			serverIDs = append(serverIDs, exitServerID)
-		}
-		return bumpServersExec(ctx, tx, serverIDs...)
+		return bumpRevisionExec(ctx, tx, n.ServerID)
 	})
 	if err != nil {
 		return 0, err
 	}
 	BumpContentEpoch()
 	return id, nil
-}
-
-// createNodeExec validates chain exit references and inserts the node inside
-// the caller's transaction, without touching server revisions.
-func createNodeExec(ctx context.Context, q execer, n NewNode) (int64, error) {
-	if n.ChainNodeID != nil {
-		if err := validateChainTargetExec(ctx, q, 0, *n.ChainNodeID); err != nil {
-			return 0, err
-		}
-	}
-	if n.ChainCustomNodeID != nil {
-		if err := validateCustomChainTargetExec(ctx, q, *n.ChainCustomNodeID); err != nil {
-			return 0, err
-		}
-	}
-	if n.ChainWarpAccountID != nil {
-		if err := validateWarpChainTargetExec(ctx, q, 0, *n.ChainWarpAccountID); err != nil {
-			return 0, err
-		}
-	}
-	return insertNodeExec(ctx, q, n)
-}
-
-// validateChainTargetExec verifies a managed chain exit inside the caller's
-// transaction: the target must exist, be active, and not close a chain loop.
-// Every rejection surfaces as ErrInvalidChainTarget.
-func validateChainTargetExec(ctx context.Context, q execer, nodeID, chainNodeID int64) error {
-	target, err := validateNodeChainExec(ctx, q, nodeID, chainNodeID)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrChainCycle) {
-			return ErrInvalidChainTarget
-		}
-		return err
-	}
-	if target.Status != NodeStatusActive {
-		return ErrInvalidChainTarget
-	}
-	return nil
-}
-
-// validateCustomChainTargetExec verifies an external chain exit inside the
-// caller's transaction: the source must exist and be active.
-func validateCustomChainTargetExec(ctx context.Context, q execer, customNodeID int64) error {
-	var status string
-	err := q.QueryRowContext(ctx, `SELECT status FROM custom_nodes WHERE id = ?`, customNodeID).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrInvalidChainTarget
-	}
-	if err != nil {
-		return mapErr(err)
-	}
-	if status != CustomNodeStatusActive {
-		return ErrInvalidChainTarget
-	}
-	return nil
-}
-
-// validateWarpChainTargetExec verifies a WARP chain exit inside the caller's
-// transaction: the account must exist and not be bound to another node. A
-// paused account binds fine and fail-closes at runtime by design (D6).
-func validateWarpChainTargetExec(ctx context.Context, q execer, nodeID, accountID int64) error {
-	var one int
-	err := q.QueryRowContext(ctx, `SELECT 1 FROM warp_accounts WHERE id = ?`, accountID).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrInvalidChainTarget
-	}
-	if err != nil {
-		return mapErr(err)
-	}
-	var existingNodeID int64
-	err = q.QueryRowContext(ctx, `SELECT id FROM nodes WHERE chain_warp_account_id = ? LIMIT 1`, accountID).Scan(&existingNodeID)
-	if err == nil && existingNodeID != nodeID {
-		return ErrWarpAccountBound
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return mapErr(err)
-	}
-	return nil
-}
-
-// validateNodeChainExec is the transaction-capable walk behind ValidateNodeChain.
-func validateNodeChainExec(ctx context.Context, q execer, nodeID, chainNodeID int64) (Node, error) {
-	target, err := getNodeExec(ctx, q, chainNodeID)
-	if err != nil {
-		return Node{}, err
-	}
-	if nodeID != 0 && chainNodeID == nodeID {
-		return target, ErrChainCycle
-	}
-	var total int64
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes`).Scan(&total); err != nil {
-		return target, mapErr(err)
-	}
-	current := target
-	for step := int64(0); step <= total; step++ {
-		if current.ChainNodeID == nil {
-			return target, nil
-		}
-		next, err := getNodeExec(ctx, q, *current.ChainNodeID)
-		if err != nil {
-			// A dangling reference cannot close a loop on nodeID.
-			return target, nil
-		}
-		if nodeID != 0 && next.ID == nodeID {
-			return target, ErrChainCycle
-		}
-		current = next
-	}
-	// Walked further than the number of nodes: a pre-existing loop.
-	return target, ErrChainCycle
 }
 
 // nodeServerIDExec resolves a node's owning server inside a transaction.
@@ -573,44 +452,6 @@ func nodeServerIDExec(ctx context.Context, q execer, nodeID int64) (int64, error
 	return serverID, mapErr(err)
 }
 
-// chainTargetServerIDExec resolves the server owning the node's current chain
-// exit (nil when the node is unlinked).
-func chainTargetServerIDExec(ctx context.Context, q execer, nodeID int64) (*int64, error) {
-	var serverID sql.NullInt64
-	err := q.QueryRowContext(ctx,
-		`SELECT x.server_id FROM nodes n JOIN nodes x ON x.id = n.chain_node_id WHERE n.id = ?`, nodeID).Scan(&serverID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	if !serverID.Valid {
-		return nil, nil
-	}
-	return &serverID.Int64, nil
-}
-
-// chainReferencingServerIDsExec lists the servers owning nodes that chain to
-// nodeID; their configs embed nodeID as an exit and must refresh whenever the
-// exit node changes.
-func chainReferencingServerIDsExec(ctx context.Context, q execer, nodeID int64) ([]int64, error) {
-	rows, err := q.QueryContext(ctx, `SELECT DISTINCT server_id FROM nodes WHERE chain_node_id = ?`, nodeID)
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	defer rows.Close()
-	ids := []int64{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, mapErr(err)
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
 // bumpServersExec bumps every affected server revision exactly once.
 func bumpServersExec(ctx context.Context, q execer, serverIDs ...int64) error {
 	for _, serverID := range dedupeInt64(serverIDs) {
@@ -621,66 +462,34 @@ func bumpServersExec(ctx context.Context, q execer, serverIDs ...int64) error {
 	return nil
 }
 
-func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, address, name, protocol, ipv6Address string, ipv6Enabled bool, port int, settings string, secretEnc []byte, rate float64, tags string, chainNodeID *int64, chainCustomNodeID *int64, chainCustomEntryKey string, chainWarpAccountID *int64, status *string) error {
+func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, address, name, protocol, ipv6Address string, ipv6Enabled bool, port int, settings string, secretEnc []byte, rate float64, tags string, status *string) error {
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		// Chain exit references are re-validated inside the write transaction
-		// so a concurrent disable/delete of the target cannot slip past the
-		// handler's pre-check. Unlinking (nil) needs no validation, and an
-		// unchanged target is skipped too: validation only guards newly added
-		// or rewired references, so admins can still edit or disable an entry
-		// node after its exit was deactivated.
-		current, err := getNodeExec(ctx, tx, nodeID)
+		if _, err := getNodeExec(ctx, tx, nodeID); err != nil {
+			return err
+		}
+		// Node spec changes are visible to every enabled ruleset targeting
+		// this node as a managed exit (dial address, port, credentials), so
+		// those rulesets' bound servers must resync too.
+		referencingRulesets, err := queryInt64s(ctx, tx,
+			`SELECT DISTINCT e.ruleset_id FROM routing_ruleset_exits e
+			 JOIN routing_rulesets rs ON rs.id = e.ruleset_id AND rs.enabled = 1
+			 WHERE e.node_id = ?`, nodeID)
 		if err != nil {
 			return err
 		}
-		chainChanged := chainNodeID != nil && (current.ChainNodeID == nil || *current.ChainNodeID != *chainNodeID)
-		if chainChanged {
-			if err := validateChainTargetExec(ctx, tx, nodeID, *chainNodeID); err != nil {
-				return err
-			}
-		}
-		customChanged := chainCustomNodeID != nil && (current.ChainCustomNodeID == nil || *current.ChainCustomNodeID != *chainCustomNodeID)
-		if customChanged {
-			if err := validateCustomChainTargetExec(ctx, tx, *chainCustomNodeID); err != nil {
-				return err
-			}
-		}
-		warpChanged := chainWarpAccountID != nil && (current.ChainWarpAccountID == nil || *current.ChainWarpAccountID != *chainWarpAccountID)
-		if warpChanged {
-			if err := validateWarpChainTargetExec(ctx, tx, nodeID, *chainWarpAccountID); err != nil {
-				return err
-			}
-		}
-		// Chain writes/rewires and exit-node changes affect both ends: bump
-		// the owning server, both chain-target servers, and every server
-		// whose nodes chain through this node. An external custom exit has no
-		// owning server, so only the entry node's own server is affected —
-		// same for a WARP exit (the account has no owning server).
 		affected := []int64{serverID}
-		oldExitServer, err := chainTargetServerIDExec(ctx, tx, nodeID)
-		if err != nil {
-			return err
-		}
-		if oldExitServer != nil {
-			affected = append(affected, *oldExitServer)
-		}
-		if chainNodeID != nil {
-			newExitServer, err := nodeServerIDExec(ctx, tx, *chainNodeID)
+		if len(referencingRulesets) > 0 {
+			boundServers, err := r.listRuleSetBoundServersExec(ctx, tx, referencingRulesets)
 			if err != nil {
 				return err
 			}
-			affected = append(affected, newExitServer)
+			affected = append(affected, boundServers...)
 		}
-		referencing, err := chainReferencingServerIDsExec(ctx, tx, nodeID)
-		if err != nil {
-			return err
-		}
-		affected = append(affected, referencing...)
 
 		if status != nil {
 			res, err := tx.ExecContext(ctx,
-				`UPDATE nodes SET address = ?, ipv6_enabled = ?, ipv6_address = ?, name = ?, protocol = ?, port = ?, protocol_settings = ?, secret_enc = ?, rate = ?, tags = ?, chain_node_id = ?, chain_custom_node_id = ?, chain_custom_entry_key = ?, chain_warp_account_id = ?, status = ?, updated_at = ? WHERE id = ?`,
-				address, ipv6EnabledInt(ipv6Enabled), ipv6Address, name, protocol, port, settings, secretEnc, rate, tags, chainNodeID, chainCustomNodeID, chainCustomEntryKey, chainWarpAccountID, *status, nowUnix(), nodeID)
+				`UPDATE nodes SET address = ?, ipv6_enabled = ?, ipv6_address = ?, name = ?, protocol = ?, port = ?, protocol_settings = ?, secret_enc = ?, rate = ?, tags = ?, status = ?, updated_at = ? WHERE id = ?`,
+				address, ipv6EnabledInt(ipv6Enabled), ipv6Address, name, protocol, port, settings, secretEnc, rate, tags, *status, nowUnix(), nodeID)
 			if err != nil {
 				return mapErr(err)
 			}
@@ -689,8 +498,8 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 			}
 		} else {
 			res, err := tx.ExecContext(ctx,
-				`UPDATE nodes SET address = ?, ipv6_enabled = ?, ipv6_address = ?, name = ?, protocol = ?, port = ?, protocol_settings = ?, secret_enc = ?, rate = ?, tags = ?, chain_node_id = ?, chain_custom_node_id = ?, chain_custom_entry_key = ?, chain_warp_account_id = ?, updated_at = ? WHERE id = ?`,
-				address, ipv6EnabledInt(ipv6Enabled), ipv6Address, name, protocol, port, settings, secretEnc, rate, tags, chainNodeID, chainCustomNodeID, chainCustomEntryKey, chainWarpAccountID, nowUnix(), nodeID)
+				`UPDATE nodes SET address = ?, ipv6_enabled = ?, ipv6_address = ?, name = ?, protocol = ?, port = ?, protocol_settings = ?, secret_enc = ?, rate = ?, tags = ?, updated_at = ? WHERE id = ?`,
+				address, ipv6EnabledInt(ipv6Enabled), ipv6Address, name, protocol, port, settings, secretEnc, rate, tags, nowUnix(), nodeID)
 			if err != nil {
 				return mapErr(err)
 			}
@@ -707,29 +516,50 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 	return nil
 }
 
+// listRuleSetBoundServersExec returns the servers owning nodes bound to the
+// given rulesets (transaction-scoped helper).
+func (r *Repo) listRuleSetBoundServersExec(ctx context.Context, q execer, rulesetIDs []int64) ([]int64, error) {
+	if len(rulesetIDs) == 0 {
+		return nil, nil
+	}
+	servers := []int64{}
+	for _, id := range rulesetIDs {
+		rows, err := q.QueryContext(ctx,
+			`SELECT DISTINCT n.server_id FROM routing_ruleset_nodes rn JOIN nodes n ON n.id = rn.node_id WHERE rn.ruleset_id = ?`, id)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		for rows.Next() {
+			var serverID int64
+			if err := rows.Scan(&serverID); err != nil {
+				rows.Close()
+				return nil, mapErr(err)
+			}
+			servers = append(servers, serverID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, mapErr(err)
+		}
+		rows.Close()
+	}
+	return servers, nil
+}
+
 func (r *Repo) DeleteNodeAndBump(ctx context.Context, nodeID, serverID int64) error {
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		// Re-check inside the write transaction: a node that is still the
-		// chain exit of an entry node must not be deleted (409 semantics).
+		// Re-check inside the write transaction: a node still referenced as a
+		// routing exit must not be deleted (409 semantics); the FK on
+		// routing_ruleset_exits would block it anyway.
 		var ref int
 		err := tx.QueryRowContext(ctx,
-			`SELECT 1 FROM nodes WHERE chain_node_id = ? LIMIT 1`, nodeID).Scan(&ref)
+			`SELECT 1 FROM routing_ruleset_exits WHERE node_id = ? LIMIT 1`, nodeID).Scan(&ref)
 		switch {
 		case err == nil:
 			return ErrChainTargetReferenced
 		case errors.Is(err, sql.ErrNoRows):
 		default:
 			return mapErr(err)
-		}
-		// Removing a chained entry node drops the relay pseudo user from its
-		// exit server's inbounds, so the exit server must resync too.
-		affected := []int64{serverID}
-		exitServer, err := chainTargetServerIDExec(ctx, tx, nodeID)
-		if err != nil {
-			return err
-		}
-		if exitServer != nil {
-			affected = append(affected, *exitServer)
 		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, nodeID)
 		if err != nil {
@@ -738,7 +568,7 @@ func (r *Repo) DeleteNodeAndBump(ctx context.Context, nodeID, serverID int64) er
 		if rowsAffected(res) == 0 {
 			return ErrNotFound
 		}
-		return bumpServersExec(ctx, tx, affected...)
+		return bumpRevisionExec(ctx, tx, serverID)
 	})
 	if err != nil {
 		return err
@@ -792,35 +622,22 @@ func (r *Repo) UpdateServerAndBump(ctx context.Context, id int64, name, status s
 
 func (r *Repo) DeleteServerCascade(ctx context.Context, id int64) error {
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		// Nodes on other servers may chain into this server's nodes; the
-		// chain_node_id FK (NO ACTION) would otherwise block the cascade.
-		// Unlink them and bump their servers so the entry agents resync.
-		// Exclude this server itself so we never try to bump a deleted server.
-		rows, err := tx.QueryContext(ctx,
-			`SELECT DISTINCT n.server_id FROM nodes n JOIN nodes x ON x.id = n.chain_node_id WHERE x.server_id = ? AND n.server_id != ?`, id, id)
+		// Routing rulesets on other servers may target this server's nodes as
+		// managed exits: the FK on routing_ruleset_exits.node_id would block
+		// the node cascade. Drop those exit rows (the rules degrade to their
+		// next rule / default / direct) and bump the affected rulesets' bound
+		// servers so their agents resync. Exclude this server itself so we
+		// never try to bump a deleted server.
+		exitRows, err := tx.QueryContext(ctx,
+			`SELECT DISTINCT rn2.server_id
+			 FROM routing_ruleset_exits e
+			 JOIN nodes x ON x.id = e.node_id AND x.server_id = ?
+			 JOIN routing_ruleset_nodes rn ON rn.ruleset_id = e.ruleset_id
+			 JOIN nodes rn2 ON rn2.id = rn.node_id AND rn2.server_id != ?`, id, id)
 		if err != nil {
 			return mapErr(err)
 		}
 		referencing := []int64{}
-		for rows.Next() {
-			var serverID int64
-			if err := rows.Scan(&serverID); err != nil {
-				rows.Close()
-				return mapErr(err)
-			}
-			referencing = append(referencing, serverID)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return mapErr(err)
-		}
-		// Remote exit servers chained from this server's nodes must also be
-		// bumped so their agents drop stale relay pseudo-users.
-		exitRows, err := tx.QueryContext(ctx,
-			`SELECT DISTINCT x.server_id FROM nodes n JOIN nodes x ON x.id = n.chain_node_id WHERE n.server_id = ? AND x.server_id != ?`, id, id)
-		if err != nil {
-			return mapErr(err)
-		}
 		for exitRows.Next() {
 			var serverID int64
 			if err := exitRows.Scan(&serverID); err != nil {
@@ -834,8 +651,11 @@ func (r *Repo) DeleteServerCascade(ctx context.Context, id int64) error {
 			return mapErr(err)
 		}
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE nodes SET chain_node_id = NULL, updated_at = ? WHERE chain_node_id IN (SELECT id FROM nodes WHERE server_id = ?)`,
-			nowUnix(), id); err != nil {
+			`DELETE FROM routing_ruleset_exits WHERE node_id IN (SELECT id FROM nodes WHERE server_id = ?)`, id); err != nil {
+			return mapErr(err)
+		}
+		// The machine's WARP tunnel account returns to the pool unbound.
+		if _, err := tx.ExecContext(ctx, `UPDATE warp_accounts SET server_id = NULL, updated_at = ? WHERE server_id = ?`, nowUnix(), id); err != nil {
 			return mapErr(err)
 		}
 

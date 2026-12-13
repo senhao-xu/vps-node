@@ -16,7 +16,7 @@ func TestNodeUpdateChangesProtocolAndReplacesSettings(t *testing.T) {
 	nodeID := createHTTPNode(t, e, cookie, serverID, "proxy", 8443, map[string]any{
 		"tls":         map[string]any{"server_name": "proxy.example.com"},
 		"certificate": cert, "private_key": key,
-	}, nil)
+	})
 	path := fmt.Sprintf("/api/nodes/%d", nodeID)
 	before := e.revision(t, serverID)
 

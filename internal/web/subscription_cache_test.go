@@ -212,8 +212,7 @@ func TestSubscriptionCacheNodeRenameInvalidatesImmediately(t *testing.T) {
 	if err := e.repo.UpdateNodeAndBump(ctx,
 		current.ID, current.ServerID, current.Address, "fresh-node-name", current.Protocol,
 		current.IPv6Address, current.IPv6Enabled, current.Port, current.ProtocolSettings,
-		current.SecretEnc, current.Rate, current.Tags, current.ChainNodeID,
-		current.ChainCustomNodeID, current.ChainCustomEntryKey, nil, nil); err != nil {
+		current.SecretEnc, current.Rate, current.Tags, nil); err != nil {
 		t.Fatal(err)
 	}
 

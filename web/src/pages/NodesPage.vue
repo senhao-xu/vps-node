@@ -194,10 +194,8 @@ function toggleCollapse(serverId: number) {
   collapsedServers.value = next
 }
 
-function chainLabel(row: NodeBrief): string {
-  if (row.chain_node) return `${row.chain_node.server_name} · ${row.chain_node.name}`
-  if (row.chain_custom_node_name) return `自定义 · ${row.chain_custom_node_name}`
-  if (row.chain_warp_name) return `WARP · ${row.chain_warp_name}`
+function routingLabel(row: NodeBrief): string {
+  if (row.routing_ruleset) return `分流 · ${row.routing_ruleset.name}`
   return ''
 }
 
@@ -633,11 +631,11 @@ onMounted(() => {
               <div class="node-name-col">
                 <strong>{{ row.name }}</strong>
                 <span
-                  v-if="chainLabel(row)"
+                  v-if="routingLabel(row)"
                   class="chain-meta"
                 >
                   <Link2 :size="12" />
-                  链式 → {{ chainLabel(row) }}
+                  {{ routingLabel(row) }}
                 </span>
               </div>
             </template>
@@ -744,11 +742,11 @@ onMounted(() => {
         <div class="node-name-col">
           <strong>{{ row.name }}</strong>
           <span
-            v-if="chainLabel(row)"
+            v-if="routingLabel(row)"
             class="chain-meta"
           >
             <Link2 :size="12" />
-            链式 → {{ chainLabel(row) }}
+            {{ routingLabel(row) }}
           </span>
         </div>
       </template>

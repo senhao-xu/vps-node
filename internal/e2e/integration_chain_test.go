@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -41,11 +42,19 @@ func TestEmbeddedSingBoxValidatesChainedPayload(t *testing.T) {
 		resp, out := env.do("POST", "/api/nodes", map[string]any{
 			"server_id": relayServerID, "address": "relay.example.com", "name": "relay-" + protocol,
 			"protocol": "shadowsocks", "port": port,
-			"settings":      map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
-			"chain_node_id": exitIDs[protocol],
+			"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
 		}, cookie)
 		if resp.StatusCode != 201 {
-			t.Fatalf("create chained node for %s: %v %v", protocol, resp.StatusCode, out)
+			t.Fatalf("create relay node for %s: %v %v", protocol, resp.StatusCode, out)
+		}
+		relayNodeID := int64(out["id"].(float64))
+		exitJSON, _ := json.Marshal(map[string]any{"type": "managed", "node_id": exitIDs[protocol]})
+		resp, out = env.do("POST", "/api/routing-rulesets", map[string]any{
+			"name": "chain-" + protocol, "enabled": true, "node_ids": []int64{relayNodeID},
+			"default_exit": json.RawMessage(exitJSON), "rules": []any{},
+		}, cookie)
+		if resp.StatusCode != 201 {
+			t.Fatalf("create chain ruleset for %s: %v %v", protocol, resp.StatusCode, out)
 		}
 	}
 
@@ -121,12 +130,21 @@ func TestEmbeddedSingBoxValidatesExternalExitPayload(t *testing.T) {
 		resp, created := env.do("POST", "/api/nodes", map[string]any{
 			"server_id": entryServerID, "address": "ext-entry.example.com", "name": "ext-" + entry["name"].(string),
 			"protocol": "shadowsocks", "port": port,
-			"settings":               map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
-			"chain_custom_node_id":   sourceID,
-			"chain_custom_entry_key": entry["key"].(string),
+			"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
 		}, cookie)
 		if resp.StatusCode != 201 {
 			t.Fatalf("create external entry for %v: %v %v", entry["name"], resp.StatusCode, created)
+		}
+		extNodeID := int64(created["id"].(float64))
+		exitJSON, _ := json.Marshal(map[string]any{
+			"type": "custom", "custom_node_id": sourceID, "entry_key": entry["key"].(string),
+		})
+		resp, created = env.do("POST", "/api/routing-rulesets", map[string]any{
+			"name": "ext-" + entry["name"].(string), "enabled": true, "node_ids": []int64{extNodeID},
+			"default_exit": json.RawMessage(exitJSON), "rules": []any{},
+		}, cookie)
+		if resp.StatusCode != 201 {
+			t.Fatalf("create external ruleset for %v: %v %v", entry["name"], resp.StatusCode, created)
 		}
 	}
 

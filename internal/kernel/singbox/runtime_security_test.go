@@ -19,7 +19,7 @@ var runtimeTestAppKey = make([]byte, 32)
 
 func renderRuntimeConfig(t *testing.T, nodes []renderer.Node) []byte {
 	t.Helper()
-	config, err := renderer.Render(runtimeTestAppKey, nodes, nil, nil)
+	config, err := renderer.Render(runtimeTestAppKey, nodes, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}

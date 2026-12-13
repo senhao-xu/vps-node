@@ -177,129 +177,8 @@ func TestCreateNodeDoesNotBumpRevision(t *testing.T) {
 	}
 }
 
-func seedChainPair(t *testing.T, r *repo.Repo) (entryServer, exitServer, exit int64) {
-	t.Helper()
-	entryServer = mustCreateServer(t, r, "entry")
-	exitServer = mustCreateServer(t, r, "exit")
-	exit = mustCreateNode(t, r, exitServer, "exit", 2001)
-	if _, err := r.CreateNode(context.Background(), repo.NewNode{
-		ServerID: entryServer, Name: "entry", Protocol: repo.ProtocolShadowsocks, Port: 1001,
-		ChainNodeID: &exit,
-	}); err != nil {
-		t.Fatalf("create entry: %v", err)
-	}
-	return entryServer, exitServer, exit
-}
-
-func TestUpdateNodeAndBumpValidatesChainTargetInTx(t *testing.T) {
-	r := newTestRepo(t)
-	ctx := context.Background()
-	entryServer, exitServer, exit := seedChainPair(t, r)
-
-	seededEntries, err := r.ListNodesByChainTarget(ctx, exit)
-	if err != nil || len(seededEntries) != 1 {
-		t.Fatalf("seeded chain entry missing: %+v %v", seededEntries, err)
-	}
-	seededEntry := seededEntries[0].ID
-
-	if err := r.UpdateNodeAndBump(ctx, exit, exitServer, "exit.example.com", "exit", "shadowsocks", "", false, 2001, "{}", nil, 1, "[]", ptrInt64(exit), nil, "", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
-		t.Fatalf("self chain must be rejected in tx, got %v", err)
-	}
-
-	// Disabling the exit must invalidate the entry's next chain write.
-	if err := r.SetNodeStatus(ctx, exit, repo.NodeStatusDisabled); err != nil {
-		t.Fatalf("disable exit: %v", err)
-	}
-	entry := mustCreateNode(t, r, entryServer, "entry2", 1002)
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", ptrInt64(exit), nil, "", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
-		t.Fatalf("disabled chain target must be rejected in tx, got %v", err)
-	}
-
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", ptrInt64(99999), nil, "", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
-		t.Fatalf("missing chain target must be rejected in tx, got %v", err)
-	}
-
-	// Chaining exit→seededEntry closes the loop seededEntry→exit→seededEntry.
-	if err := r.UpdateNodeAndBump(ctx, exit, exitServer, "exit.example.com", "exit", "shadowsocks", "", false, 2001, "{}", nil, 1, "[]", ptrInt64(seededEntry), nil, "", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
-		t.Fatalf("cycle must be rejected in tx, got %v", err)
-	}
-
-	custom := mustCreateCustomNode(t, r, "tx-custom", repo.CustomNodeSourceLinks)
-	if err := r.UpdateCustomNode(ctx, custom, repo.UpdateCustomNodeParams{
-		Name: "tx-custom", Status: repo.CustomNodeStatusDisabled,
-	}); err != nil {
-		t.Fatalf("disable custom: %v", err)
-	}
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", nil, ptrInt64(custom), "key", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
-		t.Fatalf("disabled custom chain target must be rejected in tx, got %v", err)
-	}
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", nil, ptrInt64(99999), "key", nil, nil); !errors.Is(err, repo.ErrInvalidChainTarget) {
-		t.Fatalf("missing custom chain target must be rejected in tx, got %v", err)
-	}
-
-	// A valid target still passes and the unlink path needs no validation.
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", nil, nil, "", nil, nil); err != nil {
-		t.Fatalf("unlink must not need chain validation: %v", err)
-	}
-	if err := r.SetNodeStatus(ctx, exit, repo.NodeStatusActive); err != nil {
-		t.Fatalf("re-enable exit: %v", err)
-	}
-	if err := r.UpdateNodeAndBump(ctx, entry, entryServer, "entry.example.com", "entry2", "shadowsocks", "", false, 1002, "{}", nil, 1, "[]", ptrInt64(exit), nil, "", nil, nil); err != nil {
-		t.Fatalf("re-enabled target must validate: %v", err)
-	}
-}
-
 func ptrInt64(v int64) *int64 {
 	return &v
-}
-
-func TestCreateNodeValidatesChainTargetInTx(t *testing.T) {
-	r := newTestRepo(t)
-	ctx := context.Background()
-	serverID := mustCreateServer(t, r, "s1")
-
-	if _, err := r.CreateNode(ctx, repo.NewNode{ServerID: serverID, Name: "bad", Protocol: repo.ProtocolShadowsocks, Port: 1001, ChainNodeID: ptrInt64(99999)}); !errors.Is(err, repo.ErrInvalidChainTarget) {
-		t.Fatalf("missing chain target on create must be rejected, got %v", err)
-	}
-	custom := mustCreateCustomNode(t, r, "create-custom", repo.CustomNodeSourceLinks)
-	if err := r.UpdateCustomNode(ctx, custom, repo.UpdateCustomNodeParams{
-		Name: "create-custom", Status: repo.CustomNodeStatusDisabled,
-	}); err != nil {
-		t.Fatalf("disable custom: %v", err)
-	}
-	if _, err := r.CreateNode(ctx, repo.NewNode{ServerID: serverID, Name: "bad-custom", Protocol: repo.ProtocolShadowsocks, Port: 1002, ChainCustomNodeID: ptrInt64(custom), ChainCustomEntryKey: "key"}); !errors.Is(err, repo.ErrInvalidChainTarget) {
-		t.Fatalf("disabled custom chain target on create must be rejected, got %v", err)
-	}
-	if nodes, err := r.ListNodesByServer(ctx, serverID); err != nil || len(nodes) != 0 {
-		t.Fatalf("rejected creates must leave no rows, got %+v %v", nodes, err)
-	}
-}
-
-func TestDeleteNodeAndBumpRejectsReferencedExit(t *testing.T) {
-	r := newTestRepo(t)
-	ctx := context.Background()
-	_, exitServer, exit := seedChainPair(t, r)
-
-	if err := r.DeleteNodeAndBump(ctx, exit, exitServer); !errors.Is(err, repo.ErrChainTargetReferenced) {
-		t.Fatalf("referenced exit delete must be rejected in tx, got %v", err)
-	}
-	if _, err := r.GetNode(ctx, exit); err != nil {
-		t.Fatalf("referenced exit must survive, got %v", err)
-	}
-
-	// After unlinking the entry the delete succeeds.
-	entries, err := r.ListNodesByChainTarget(ctx, exit)
-	if err != nil || len(entries) == 0 {
-		t.Fatalf("expected referencing entries, got %+v %v", entries, err)
-	}
-	for _, e := range entries {
-		if err := r.UpdateNodeAndBump(ctx, e.ID, e.ServerID, e.Address, e.Name, e.Protocol, e.IPv6Address, e.IPv6Enabled, e.Port, e.ProtocolSettings, e.SecretEnc, e.Rate, e.Tags, nil, nil, "", nil, nil); err != nil {
-			t.Fatalf("unlink entry %d: %v", e.ID, err)
-		}
-	}
-	if err := r.DeleteNodeAndBump(ctx, exit, exitServer); err != nil {
-		t.Fatalf("unreferenced exit delete must succeed: %v", err)
-	}
 }
 
 func TestDeleteCustomNodeRejectsReferencedSource(t *testing.T) {
@@ -308,12 +187,17 @@ func TestDeleteCustomNodeRejectsReferencedSource(t *testing.T) {
 	serverID := mustCreateServer(t, r, "s1")
 	custom := mustCreateCustomNode(t, r, "referenced", repo.CustomNodeSourceLinks)
 
-	entry, err := r.CreateNode(ctx, repo.NewNode{
-		ServerID: serverID, Name: "entry", Protocol: repo.ProtocolShadowsocks, Port: 1001,
-		ChainCustomNodeID: ptrInt64(custom), ChainCustomEntryKey: "key",
-	})
-	if err != nil {
-		t.Fatalf("create chained entry: %v", err)
+	node := mustCreateNode(t, r, serverID, "entry", 1001)
+	key := "a"
+	for i := 0; i < 63; i++ {
+		key += "a"
+	}
+	if _, err := r.CreateRuleSetAndBump(ctx, repo.NewRuleSet{
+		Name: "rs", Enabled: true, DefaultExit: `{"type":"direct"}`,
+		Rules:   `[{"exit":{"type":"custom","custom_node_id":` + itoa64(custom) + `,"entry_key":"` + key + `"},"rule_sets":["cn"]}]`,
+		NodeIDs: []int64{node},
+	}); err != nil {
+		t.Fatalf("create referencing ruleset: %v", err)
 	}
 
 	if err := r.DeleteCustomNode(ctx, custom); !errors.Is(err, repo.ErrChainTargetReferenced) {
@@ -323,8 +207,12 @@ func TestDeleteCustomNodeRejectsReferencedSource(t *testing.T) {
 		t.Fatalf("referenced custom node must survive, got %v", err)
 	}
 
-	if err := r.DeleteNode(ctx, entry); err != nil {
-		t.Fatalf("delete entry: %v", err)
+	ruleSets, err := r.ListRuleSets(ctx)
+	if err != nil || len(ruleSets) != 1 {
+		t.Fatalf("list rulesets: %v %v", ruleSets, err)
+	}
+	if err := r.DeleteRuleSetAndBump(ctx, ruleSets[0].ID); err != nil {
+		t.Fatalf("delete ruleset: %v", err)
 	}
 	if err := r.DeleteCustomNode(ctx, custom); err != nil {
 		t.Fatalf("unreferenced custom delete must succeed: %v", err)

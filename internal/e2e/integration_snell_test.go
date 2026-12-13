@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -79,11 +80,19 @@ func TestEmbeddedSingBoxRuntimeStartsSnellChain(t *testing.T) {
 	resp, created := env.do("POST", "/api/nodes", map[string]any{
 		"server_id": entryServerID, "address": "entry.example.com", "name": "snell-entry",
 		"protocol": "shadowsocks", "port": 34001,
-		"settings":      map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
-		"chain_node_id": exitID,
+		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
 	}, admin)
 	if resp.StatusCode != 201 {
 		t.Fatalf("create chained entry: %v %v", resp.StatusCode, created)
+	}
+	entryID := int64(created["id"].(float64))
+	exitJSON, _ := json.Marshal(map[string]any{"type": "managed", "node_id": exitID})
+	resp, created = env.do("POST", "/api/routing-rulesets", map[string]any{
+		"name": "snell-chain", "enabled": true, "node_ids": []int64{entryID},
+		"default_exit": json.RawMessage(exitJSON), "rules": []any{},
+	}, admin)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create snell chain ruleset: %v %v", resp.StatusCode, created)
 	}
 	startEntryConfig(t, env, entryKey, "snell chain entry")
 }
@@ -123,12 +132,21 @@ func TestEmbeddedSingBoxRuntimeStartsExternalSnellExit(t *testing.T) {
 	resp, created := env.do("POST", "/api/nodes", map[string]any{
 		"server_id": entryServerID, "address": "ext-entry.example.com", "name": "ext-snell-entry",
 		"protocol": "shadowsocks", "port": 34003,
-		"settings":               map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
-		"chain_custom_node_id":   sourceID,
-		"chain_custom_entry_key": entry["key"].(string),
+		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
 	}, admin)
 	if resp.StatusCode != 201 {
 		t.Fatalf("create external snell entry: %v %v", resp.StatusCode, created)
+	}
+	extNodeID := int64(created["id"].(float64))
+	extExitJSON, _ := json.Marshal(map[string]any{
+		"type": "custom", "custom_node_id": sourceID, "entry_key": entry["key"].(string),
+	})
+	resp, created = env.do("POST", "/api/routing-rulesets", map[string]any{
+		"name": "ext-snell-chain", "enabled": true, "node_ids": []int64{extNodeID},
+		"default_exit": json.RawMessage(extExitJSON), "rules": []any{},
+	}, admin)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create external snell ruleset: %v %v", resp.StatusCode, created)
 	}
 	startEntryConfig(t, env, entryKey, "external snell exit")
 }

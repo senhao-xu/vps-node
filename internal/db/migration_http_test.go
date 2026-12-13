@@ -79,7 +79,7 @@ func TestNodesHTTPProtocolMigrationUpgrade(t *testing.T) {
 		t.Fatalf("seed device: %v", err)
 	}
 
-	if err := d.Migrate(ctx); err != nil {
+	if err := applyMigrationsThrough(ctx, d, 13); err != nil {
 		t.Fatalf("migrate to 0013: %v", err)
 	}
 
@@ -160,8 +160,8 @@ func TestNodesHTTPProtocolMigrationUpgrade(t *testing.T) {
 		t.Fatal("foreign_key_check reported a violation")
 	}
 
-	// Applying the migration again is a no-op.
-	if err := d.Migrate(ctx); err != nil {
+	// Applying the migration era again is a no-op.
+	if err := applyMigrationsThrough(ctx, d, 13); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
 	var nodes int

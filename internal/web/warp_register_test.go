@@ -100,6 +100,7 @@ func TestWarpAccountRegisterEndpoint(t *testing.T) {
 		o.WarpAPIURL = fake.URL
 	})
 	cookie := e.login(t)
+	serverID := e.seedServer(t, "register-srv")
 
 	// 401 without a session.
 	resp, body := e.do(t, "POST", "/api/warp-accounts/register", map[string]any{"name": "n"}, nil)
@@ -108,7 +109,7 @@ func TestWarpAccountRegisterEndpoint(t *testing.T) {
 	}
 
 	resp, body = e.do(t, "POST", "/api/warp-accounts/register", map[string]any{
-		"name": "registered-1", "license_key": "plus-key",
+		"name": "registered-1", "license_key": "plus-key", "server_id": serverID,
 	}, cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("register: %d %s", resp.StatusCode, body)
@@ -137,8 +138,9 @@ func TestWarpAccountRegisterEndpoint(t *testing.T) {
 		o.WarpAPIURL = refusing.URL
 	})
 	cookieRefuse := eRefuse.login(t)
+	refuseServer := eRefuse.seedServer(t, "refuse-srv")
 	resp, body = eRefuse.do(t, "POST", "/api/warp-accounts/register", map[string]any{
-		"name": "registered-2", "license_key": "bad-key",
+		"name": "registered-2", "license_key": "bad-key", "server_id": refuseServer,
 	}, cookieRefuse)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("refused license must still create the account, got %d %s", resp.StatusCode, body)
@@ -159,7 +161,8 @@ func TestWarpAccountRegisterEndpoint(t *testing.T) {
 		o.WarpAPIURL = retrying.URL
 	})
 	cookieRetry := e2.login(t)
-	resp, body = e2.do(t, "POST", "/api/warp-accounts/register", map[string]any{"name": "retry"}, cookieRetry)
+	retryServer := e2.seedServer(t, "retry-srv")
+	resp, body = e2.do(t, "POST", "/api/warp-accounts/register", map[string]any{"name": "retry", "server_id": retryServer}, cookieRetry)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("429 must be retried, got %d %s", resp.StatusCode, body)
 	}
@@ -178,14 +181,15 @@ func TestWarpAccountRegisterEndpoint(t *testing.T) {
 			o.WarpAPIURL = upstream.URL
 		})
 		cookieUpstream := eUpstream.login(t)
-		resp, body = eUpstream.do(t, "POST", "/api/warp-accounts/register", map[string]any{"name": "err-" + tc.mode}, cookieUpstream)
+		upstreamServer := eUpstream.seedServer(t, "upstream-srv")
+		resp, body = eUpstream.do(t, "POST", "/api/warp-accounts/register", map[string]any{"name": "err-" + tc.mode, "server_id": upstreamServer}, cookieUpstream)
 		if resp.StatusCode != http.StatusBadGateway || errorCode(t, body) != "upstream_error" || !strings.Contains(body, tc.message) {
 			t.Fatalf("upstream %s must map to 502 upstream_error with message %q, got %d %s", tc.mode, tc.message, resp.StatusCode, body)
 		}
 	}
 
 	// Malformed name fails validation before any network IO.
-	resp, body = e.do(t, "POST", "/api/warp-accounts/register", map[string]any{"name": ""}, cookie)
+	resp, body = e.do(t, "POST", "/api/warp-accounts/register", map[string]any{"name": "", "server_id": serverID}, cookie)
 	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
 		t.Fatalf("empty name must be 422 validation, got %d %s", resp.StatusCode, body)
 	}

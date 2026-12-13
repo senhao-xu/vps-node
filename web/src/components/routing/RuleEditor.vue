@@ -3,11 +3,29 @@ import { ref, toRaw } from 'vue'
 import { Plus, Trash2 } from 'lucide-vue-next'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
-import { emptyEgressRule, type EgressPolicy, type EgressRule } from './types'
+import AppSelect from '@/components/ui/AppSelect.vue'
+import type { RoutingExit, RoutingRule, RoutingRuleSet } from '@/api/types'
+import type { CustomNode, CustomNodeEntries } from '@/api/types'
 
-const policy = defineModel<EgressPolicy>('policy', { required: true })
+const props = defineProps<{
+  /** 托管节点候选（active，全部节点）；由页面加载。 */
+  nodeOptions: Array<{ value: number; label: string }>
+  /** 自定义来源（active）；由页面加载。 */
+  customSources: CustomNode[]
+  /** 按来源缓存的无网络 IO 线路列表；页面在 source-selected 时加载。 */
+  entriesBySource: Record<number, CustomNodeEntries | undefined>
+  /** 正在加载线路的来源 id（null = 无）。 */
+  loadingEntriesFor: number | null
+}>()
 
-/** 与后端 internal/singbox/egress.go 的 allowlist 保持一致。 */
+const emit = defineEmits<{
+  /** 规则选中（或切换）了自定义来源：页面据此加载该来源的线路缓存。 */
+  (e: 'source-selected', sourceID: number): void
+}>()
+
+const policy = defineModel<Pick<RoutingRuleSet, 'default_exit' | 'rules'>>('policy', { required: true })
+
+/** 与后端 internal/singbox/routing.go 的 allowlist 保持一致。 */
 const GEOSITE_PRESETS: Array<{ key: string; label: string }> = [
   { key: 'openai', label: 'OpenAI / ChatGPT' },
   { key: 'netflix', label: 'Netflix' },
@@ -32,14 +50,55 @@ const GEOIP_PRESETS: Array<{ key: string; label: string }> = [
   { key: 'sg', label: '新加坡' },
 ]
 
-const exitItems: Array<{ value: 'direct' | 'warp'; label: string }> = [
+type ExitKind = 'direct' | 'warp' | 'managed' | 'custom'
+
+function exitKind(exit: RoutingExit): ExitKind {
+  return exit.type
+}
+
+function setExitKind(rule: RoutingRule, kind: ExitKind): void {
+  if (kind === 'managed') rule.exit = { type: 'managed', node_id: firstNodeID() }
+  else if (kind === 'custom') rule.exit = { type: 'custom', custom_node_id: firstSourceID(), entry_key: firstEntryKey() }
+  else rule.exit = { type: kind }
+}
+
+function firstNodeID(): number {
+  return props.nodeOptions.length > 0 ? props.nodeOptions[0].value : 0
+}
+
+function firstSourceID(): number {
+  return props.customSources.length > 0 ? props.customSources[0].id : 0
+}
+
+function firstEntryKey(): string {
+  const entries = entriesFor(firstSourceID())
+  for (const entry of entries) {
+    if (entry.chain_supported) return entry.key
+  }
+  return entries.length > 0 ? entries[0].key : ''
+}
+
+function entriesFor(sourceID: number) {
+  return props.entriesBySource[sourceID]?.entries ?? []
+}
+
+const exitKindItems: Array<{ value: ExitKind; label: string }> = [
   { value: 'direct', label: '直连' },
   { value: 'warp', label: 'WARP' },
+  { value: 'managed', label: '托管节点' },
+  { value: 'custom', label: '自定义线路' },
 ]
 
 function addRule(): void {
   if (policy.value.rules.length >= 32) return
-  policy.value.rules.push(emptyEgressRule())
+  policy.value.rules.push({
+    exit: { type: 'direct' },
+    domains_suffix: [],
+    rule_sets: [],
+    geoip: [],
+    ip_cidr: [],
+    ip_is_private: false,
+  })
 }
 
 function removeRule(index: number): void {
@@ -53,21 +112,51 @@ function move(index: number, delta: number): void {
   ;[rules[index], rules[target]] = [rules[target], rules[index]]
 }
 
-function togglePreset(rule: EgressRule, key: string): void {
+function togglePreset(rule: RoutingRule, key: string): void {
   const at = rule.rule_sets.indexOf(key)
   if (at >= 0) rule.rule_sets.splice(at, 1)
   else rule.rule_sets.push(key)
 }
 
-function toggleGeoIP(rule: EgressRule, key: string): void {
+function toggleGeoIP(rule: RoutingRule, key: string): void {
   const at = rule.geoip.indexOf(key)
   if (at >= 0) rule.geoip.splice(at, 1)
   else rule.geoip.push(key)
 }
 
+/** managed 目标的节点 id 绑定（v-model 辅助）。 */
+function managedNodeID(rule: RoutingRule): number {
+  return rule.exit.type === 'managed' ? rule.exit.node_id : 0
+}
+
+function setManagedNodeID(rule: RoutingRule, id: number): void {
+  if (rule.exit.type === 'managed') rule.exit.node_id = id
+}
+
+/** custom 目标的来源/线路绑定（v-model 辅助）。 */
+function customSourceID(rule: RoutingRule): number {
+  return rule.exit.type === 'custom' ? rule.exit.custom_node_id : 0
+}
+
+function setCustomSourceID(rule: RoutingRule, id: number): void {
+  if (rule.exit.type === 'custom') {
+    rule.exit.custom_node_id = id
+    rule.exit.entry_key = ''
+    if (id > 0) emit('source-selected', id)
+  }
+}
+
+function customEntryKey(rule: RoutingRule): string {
+  return rule.exit.type === 'custom' ? rule.exit.entry_key : ''
+}
+
+function setCustomEntryKey(rule: RoutingRule, key: string): void {
+  if (rule.exit.type === 'custom') rule.exit.entry_key = key
+}
+
 type CsvField = 'domains_suffix' | 'ip_cidr'
 
-const drafts = new WeakMap<EgressRule, Partial<Record<CsvField, string>>>()
+const drafts = new WeakMap<RoutingRule, Partial<Record<CsvField, string>>>()
 const draftTick = ref(0)
 
 function parseCsv(raw: string): string[] {
@@ -77,7 +166,7 @@ function parseCsv(raw: string): string[] {
     .filter((item) => item !== '')
 }
 
-function csv(rule: EgressRule, field: CsvField): string {
+function csv(rule: RoutingRule, field: CsvField): string {
   void draftTick.value
   const entry = drafts.get(toRaw(rule))
   if (entry && entry[field] !== undefined) {
@@ -86,7 +175,7 @@ function csv(rule: EgressRule, field: CsvField): string {
   return rule[field].join(', ')
 }
 
-function writeCsv(rule: EgressRule, field: CsvField, raw: string): void {
+function writeCsv(rule: RoutingRule, field: CsvField, raw: string): void {
   const rawRule = toRaw(rule)
   const entry = drafts.get(rawRule) ?? {}
   entry[field] = raw
@@ -95,7 +184,7 @@ function writeCsv(rule: EgressRule, field: CsvField, raw: string): void {
   rule[field] = parseCsv(raw)
 }
 
-function syncCsvDraft(rule: EgressRule, field: CsvField): void {
+function syncCsvDraft(rule: RoutingRule, field: CsvField): void {
   const rawRule = toRaw(rule)
   const entry = drafts.get(rawRule)
   if (!entry || entry[field] === undefined) return
@@ -103,7 +192,7 @@ function syncCsvDraft(rule: EgressRule, field: CsvField): void {
   draftTick.value += 1
 }
 
-function summary(rule: EgressRule): string {
+function summary(rule: RoutingRule): string {
   const parts: string[] = []
   if (rule.rule_sets.length > 0) parts.push(`分类×${rule.rule_sets.length}`)
   if (rule.geoip.length > 0) parts.push(`地区×${rule.geoip.length}`)
@@ -112,22 +201,50 @@ function summary(rule: EgressRule): string {
   if (rule.ip_is_private) parts.push('私网')
   return parts.length > 0 ? parts.join(' + ') : '未配置匹配条件'
 }
+
+function exitLabel(rule: RoutingRule): string {
+  const kind = exitKind(rule.exit)
+  if (kind === 'managed') {
+    const found = props.nodeOptions.find((option) => option.value === (rule.exit as { node_id: number }).node_id)
+    return found ? found.label : '托管节点（未选）'
+  }
+  return kind === 'warp' ? 'WARP' : kind === 'custom' ? '自定义线路' : '直连'
+}
+
+function sourceOptionsFor(): Array<{ value: number; label: string }> {
+  return [
+    { value: 0, label: '请选择自定义来源' },
+    ...props.customSources.map((source) => ({ value: source.id, label: source.name })),
+  ]
+}
+
+function entryOptionsFor(rule: RoutingRule): Array<{ value: string; label: string; disabled?: boolean }> {
+  const entries = entriesFor(customSourceID(rule))
+  return entries.map((entry) => ({
+    value: entry.key,
+    label: `${entry.name} · ${entry.type} :${entry.port}${entry.chain_supported ? '' : '（不支持作为出口）'}`,
+    disabled: !entry.chain_supported,
+  }))
+}
 </script>
 
 <template>
-  <div class="egress-editor">
+  <div class="rule-editor">
     <div class="field">
-      <label>未命中规则的出口</label>
+      <label>未命中规则的出口（默认出口）</label>
       <SegmentedControl
-        :model-value="policy.default_exit"
-        :items="exitItems"
+        :model-value="policy.default_exit.type"
+        :items="exitKindItems.filter((i) => i.value === 'direct' || i.value === 'warp')"
         aria-label="默认出口"
-        @update:model-value="policy.default_exit = $event as 'direct' | 'warp'"
+        @update:model-value="policy.default_exit = { type: $event as 'direct' | 'warp' }"
       />
+      <p class="field-hint">
+        默认出口仅支持直连或所在服务器的 WARP 隧道；托管节点/自定义线路请用规则表达。
+      </p>
     </div>
 
     <div class="rules-head">
-      <span class="rules-title">分流规则（自上而下，首条命中生效）</span>
+      <span class="rules-title">分流规则（自上而下，首条命中生效；最多 32 条）</span>
       <button
         type="button"
         class="btn secondary small"
@@ -151,7 +268,7 @@ function summary(rule: EgressRule): string {
       class="rule-card"
     >
       <div class="rule-head">
-        <span class="rule-index">#{{ index + 1 }} {{ summary(rule) }}</span>
+        <span class="rule-index">#{{ index + 1 }} {{ summary(rule) }} → {{ exitLabel(rule) }}</span>
         <div class="rule-acts">
           <button
             type="button"
@@ -178,15 +295,70 @@ function summary(rule: EgressRule): string {
           </button>
         </div>
       </div>
+
       <div class="field">
         <label :for="`rule-exit-${index}`">命中后出口</label>
         <SegmentedControl
           :id="`rule-exit-${index}`"
-          :model-value="rule.exit"
-          :items="exitItems"
-          @update:model-value="rule.exit = $event as 'direct' | 'warp'"
+          :model-value="exitKind(rule.exit)"
+          :items="exitKindItems"
+          @update:model-value="setExitKind(rule, $event as ExitKind)"
         />
       </div>
+
+      <div
+        v-if="exitKind(rule.exit) === 'managed'"
+        class="field"
+      >
+        <label :for="`rule-node-${index}`">出站节点</label>
+        <AppSelect
+          :id="`rule-node-${index}`"
+          :model-value="managedNodeID(rule)"
+          :options="nodeOptions"
+          label="出站节点"
+          @update:model-value="setManagedNodeID(rule, $event)"
+        />
+      </div>
+
+      <template v-if="exitKind(rule.exit) === 'custom'">
+        <div class="field">
+          <label :for="`rule-src-${index}`">自定义线路来源</label>
+          <AppSelect
+            :id="`rule-src-${index}`"
+            :model-value="customSourceID(rule)"
+            :options="sourceOptionsFor()"
+            label="自定义线路来源"
+            @update:model-value="setCustomSourceID(rule, $event)"
+          />
+        </div>
+        <div
+          v-if="customSourceID(rule) > 0"
+          class="field"
+        >
+          <label :for="`rule-entry-${index}`">线路</label>
+          <div
+            v-if="loadingEntriesFor === customSourceID(rule)"
+            class="text-secondary small"
+          >
+            正在加载线路…
+          </div>
+          <AppSelect
+            v-else-if="entryOptionsFor(rule).length > 0"
+            :id="`rule-entry-${index}`"
+            :model-value="customEntryKey(rule)"
+            :options="entryOptionsFor(rule)"
+            label="自定义线路"
+            @update:model-value="setCustomEntryKey(rule, $event)"
+          />
+          <div
+            v-else
+            class="text-secondary small"
+          >
+            该来源暂无可选线路（订阅来源请先在自定义节点页更新订阅）。
+          </div>
+        </div>
+      </template>
+
       <div class="field">
         <label>预设分类</label>
         <div class="preset-grid">
@@ -256,11 +428,10 @@ function summary(rule: EgressRule): string {
 </template>
 
 <style scoped>
-.egress-editor {
+.rule-editor {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-md);
-  margin-top: var(--spacing-sm);
 }
 
 .rules-head {
@@ -314,6 +485,13 @@ function summary(rule: EgressRule): string {
   color: var(--color-danger, #c0392b);
 }
 
+.field-hint {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
 .preset-grid {
   display: flex;
   flex-wrap: wrap;
@@ -334,5 +512,13 @@ function summary(rule: EgressRule): string {
   border-color: var(--color-brand, #5b7cfa);
   background: var(--color-brand-soft, rgba(91, 124, 250, 0.14));
   font-weight: 600;
+}
+
+.text-secondary {
+  color: var(--color-text-secondary);
+}
+
+.small {
+  font-size: 11.5px;
 }
 </style>

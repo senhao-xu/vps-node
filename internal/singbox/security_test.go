@@ -10,7 +10,7 @@ import (
 	"vps-node/internal/singbox"
 )
 
-func TestRenderOmitsUnauthorizedHTTPAndSOCKSAndTheirRoutes(t *testing.T) {
+func TestRenderOmitsUnauthorizedHTTPAndSOCKS(t *testing.T) {
 	nodes := []singbox.Node{
 		{ID: 1, Protocol: singbox.ProtocolHTTP, Port: 10001},
 		{ID: 2, Protocol: singbox.ProtocolSocks, Port: 10002},
@@ -18,11 +18,7 @@ func TestRenderOmitsUnauthorizedHTTPAndSOCKSAndTheirRoutes(t *testing.T) {
 		{ID: 4, Protocol: singbox.ProtocolSocks, Port: 10004, Relays: []singbox.Relay{{EntryServerID: 8}}},
 		{ID: 5, Protocol: singbox.ProtocolShadowsocks, Port: 10005, Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm}},
 	}
-	var chains []singbox.ChainExit
-	for _, node := range nodes[:4] {
-		chains = append(chains, singbox.ChainExit{EntryNodeID: node.ID, Outbound: map[string]any{"type": "direct"}})
-	}
-	config, err := singbox.Render(testAppKey, nodes, chains, nil)
+	config, err := singbox.Render(testAppKey, nodes, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -36,12 +32,11 @@ func TestRenderOmitsUnauthorizedHTTPAndSOCKSAndTheirRoutes(t *testing.T) {
 		}
 	}
 	outbounds := config["outbounds"].([]map[string]any)
-	if len(outbounds) != 3 || outbounds[1]["tag"] != "chain-3" || outbounds[2]["tag"] != "chain-4" {
-		t.Fatalf("skipped inbounds must have no chain outbounds, got %+v", outbounds)
+	if len(outbounds) != 1 || outbounds[0]["tag"] != "direct" {
+		t.Fatalf("unauthorized inbounds must contribute nothing beyond direct, got %+v", outbounds)
 	}
-	rules := config["route"].(map[string]any)["rules"].([]map[string]any)
-	if len(rules) != 2 || rules[0]["inbound"].([]string)[0] != "http-3" || rules[1]["inbound"].([]string)[0] != "socks-4" {
-		t.Fatalf("skipped inbounds must have no route rules, got %+v", rules)
+	if _, has := config["route"].(map[string]any)["rules"]; has {
+		t.Fatal("no route rules must render without rulesets")
 	}
 }
 
@@ -54,7 +49,7 @@ func TestRenderRejectsManagedShadowsocksChaChaWithoutChangingNode(t *testing.T) 
 			} else if credentials == "relay" {
 				node.Relays = []singbox.Relay{{EntryServerID: 3}}
 			}
-			_, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
+			_, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil, nil)
 			if !errors.Is(err, singbox.ErrUnrenderable) || !strings.Contains(err.Error(), "node 13") || !strings.Contains(err.Error(), singbox.SSMethod2022Chacha20) {
 				t.Fatalf("unsupported managed cipher must fail clearly, got %v", err)
 			}
@@ -69,7 +64,7 @@ func TestSupportedManagedShadowsocksMethodsStartMultiUserRuntime(t *testing.T) {
 	for _, cipher := range []string{singbox.SSMethod2022Aes128Gcm, singbox.SSMethod2022Aes256Gcm} {
 		t.Run(cipher, func(t *testing.T) {
 			node := singbox.Node{ID: 11, Protocol: singbox.ProtocolShadowsocks, Settings: map[string]any{"cipher": cipher}, Users: []singbox.User{{ID: 1, UUID: "uuid-1"}, {ID: 2, UUID: "uuid-2"}}, Relays: []singbox.Relay{{EntryServerID: 3}}}
-			config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
+			config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil, nil)
 			if err != nil {
 				t.Fatalf("render supported cipher: %v", err)
 			}

@@ -191,7 +191,7 @@ func (h *Handler) handleServerGet(w http.ResponseWriter, r *http.Request) {
 		serverDTO: toServerDTO(s, nodeCounts[id], onlineUsers[id]),
 		Revision:  revision,
 		Agent:     agent,
-		Nodes:     toNodeDTOs(nodes),
+		Nodes:     h.toNodeDTOs(r.Context(), nodes),
 	}
 	dto.PanelVersion = h.panelVersion
 	if at, ok := h.publicIPRefresh.refreshedAt(id); ok {

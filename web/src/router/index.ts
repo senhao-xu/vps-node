@@ -56,6 +56,11 @@ export const router = createRouter({
       meta: { title: '节点' },
     },
     {
+      path: '/routing',
+      name: 'routing',
+      component: () => import('@/pages/RoutingPage.vue'),
+    },
+    {
       path: '/custom-nodes',
       name: 'custom-nodes',
       component: () => import('@/pages/CustomNodesPage.vue'),

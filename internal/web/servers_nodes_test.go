@@ -1271,70 +1271,79 @@ func TestNodeIPv6Entry(t *testing.T) {
 	}
 }
 
-func TestNodeDTOIncludesExternalChainFieldsOnEveryPath(t *testing.T) {
+func TestNodeDTOIncludesRoutingRulesetOnEveryPath(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
 	ctx := context.Background()
-	serverID := e.seedServer(t, "external-paths")
+	serverID := e.seedServer(t, "routing-paths")
 
-	sourceID := createLinksCustomNode(t, e, cookie, "paths-links", testExternalSSLink)
-	key := customNodeEntry(t, e, cookie, sourceID, "EXT-SS")["key"].(string)
+	entryID := seedSSNode(t, e, cookie, serverID, "paths-entry", 8388)
+	exitID := seedSSNode(t, e, cookie, serverID, "paths-exit", 8389)
+	rulesetID := seedRuleSet(t, e, cookie, "paths-rs", []int64{entryID}, managedExitBody(exitID), nil)
 
-	resp, body := e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "paths.example.com", "name": "paths-ext",
-		"protocol": "shadowsocks", "port": 8388,
-		"settings":               map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
-		"chain_custom_node_id":   sourceID,
-		"chain_custom_entry_key": key,
-	}, cookie)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create: %d %s", resp.StatusCode, body)
-	}
-	nodeID := int64(jsonMap(t, body)["id"].(float64))
-
-	assertExternal := func(label, body string, node map[string]any) {
+	assertBound := func(label, body string, node map[string]any) {
 		t.Helper()
-		id, ok := node["chain_custom_node_id"].(float64)
-		if !ok || int64(id) != sourceID {
-			t.Fatalf("%s: chain_custom_node_id missing, got %s", label, body)
+		routing := node["routing_ruleset"]
+		if routing == nil {
+			t.Fatalf("%s: routing_ruleset missing, got %s", label, body)
 		}
-		if node["chain_custom_entry_key"] != key {
-			t.Fatalf("%s: chain_custom_entry_key missing, got %s", label, body)
-		}
-		if node["chain_custom_node_name"] != "paths-links" {
-			t.Fatalf("%s: chain_custom_node_name missing, got %s", label, body)
+		ref := routing.(map[string]any)
+		if int64(ref["id"].(float64)) != rulesetID || ref["name"] != "paths-rs" || ref["enabled"] != true {
+			t.Fatalf("%s: unexpected routing_ruleset: %s", label, body)
 		}
 	}
 
-	assertExternal("create", body, jsonMap(t, body))
-
-	resp, body = e.do(t, "GET", "/api/nodes", nil, cookie)
+	resp, body := e.do(t, "GET", "/api/nodes", nil, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("list: %d %s", resp.StatusCode, body)
 	}
-	assertExternal("list", body, jsonMap(t, body)["items"].([]any)[0].(map[string]any))
+	for _, raw := range jsonMap(t, body)["items"].([]any) {
+		item := raw.(map[string]any)
+		if int64(item["id"].(float64)) == entryID {
+			assertBound("list", body, item)
+		}
+	}
 
-	resp, body = e.do(t, "GET", fmt.Sprintf("/api/nodes/%d", nodeID), nil, cookie)
+	resp, body = e.do(t, "GET", fmt.Sprintf("/api/nodes/%d", entryID), nil, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("detail: %d %s", resp.StatusCode, body)
 	}
-	assertExternal("detail", body, jsonMap(t, body))
+	assertBound("detail", body, jsonMap(t, body))
 
 	resp, body = e.do(t, "GET", fmt.Sprintf("/api/servers/%d", serverID), nil, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("server detail: %d %s", resp.StatusCode, body)
 	}
-	assertExternal("server", body, jsonMap(t, body)["nodes"].([]any)[0].(map[string]any))
+	for _, raw := range jsonMap(t, body)["nodes"].([]any) {
+		item := raw.(map[string]any)
+		if int64(item["id"].(float64)) == entryID {
+			assertBound("server", body, item)
+		}
+	}
 
-	userID := e.seedUser(t, "ext-paths-user")
-	if err := e.repo.AuthorizeUserNode(ctx, userID, nodeID); err != nil {
+	userID := e.seedUser(t, "paths-user")
+	if err := e.repo.AuthorizeUserNode(ctx, userID, entryID); err != nil {
 		t.Fatalf("authorize: %v", err)
 	}
 	resp, body = e.do(t, "GET", fmt.Sprintf("/api/users/%d/nodes", userID), nil, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("user nodes: %d %s", resp.StatusCode, body)
 	}
-	assertExternal("user nodes", body, jsonMap(t, body)["nodes"].([]any)[0].(map[string]any))
+	for _, raw := range jsonMap(t, body)["nodes"].([]any) {
+		item := raw.(map[string]any)
+		if int64(item["id"].(float64)) == entryID {
+			assertBound("user nodes", body, item)
+		}
+	}
+
+	// Unbound nodes stay silent on the key (direct routing).
+	resp, body = e.do(t, "GET", fmt.Sprintf("/api/nodes/%d", exitID), nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("exit detail: %d %s", resp.StatusCode, body)
+	}
+	if _, has := jsonMap(t, body)["routing_ruleset"]; has {
+		t.Fatalf("unbound node must not carry routing_ruleset: %s", body)
+	}
 }
 
 func TestNodeListServerAddressFamilies(t *testing.T) {

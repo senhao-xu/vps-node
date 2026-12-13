@@ -27,6 +27,7 @@ var register429Backoff = []time.Duration{3 * time.Second, 9 * time.Second}
 type registerWarpRequest struct {
 	Name       string `json:"name"`
 	LicenseKey string `json:"license_key"`
+	ServerID   int64  `json:"server_id"`
 }
 
 func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +42,18 @@ func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	licenseKey := strings.TrimSpace(req.LicenseKey)
+	if req.ServerID < 1 {
+		writeErr(w, errValidation("server_id is required: a WARP account runs on one machine"))
+		return
+	}
+	if _, err := h.repo.GetServer(r.Context(), req.ServerID); err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			writeErr(w, errValidation("unknown server_id"))
+			return
+		}
+		writeErr(w, err)
+		return
+	}
 
 	params := warp.Defaults()
 	if raw, err := h.repo.GetSettingOr(r.Context(), settingsKeyWarpAPIParams, ""); err == nil && raw != "" {
@@ -127,6 +140,7 @@ func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Reque
 		endpointPort = warp.DefaultEndpointPort
 	}
 
+	serverID := req.ServerID
 	newAcc := repo.NewWarpAccount{
 		Name:          name,
 		DeviceID:      registration.ID,
@@ -137,6 +151,7 @@ func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Reque
 		Endpoint:      endpointHost,
 		EndpointPort:  endpointPort,
 		Status:        repo.WarpAccountStatusActive,
+		ServerID:      &serverID,
 	}
 	if err := validateWarpAccountFields(newAcc, privateKey); err != nil {
 		writeErr(w, err)
@@ -168,6 +183,10 @@ func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Reque
 
 	id, err := h.repo.CreateWarpAccount(r.Context(), newAcc)
 	if err != nil {
+		if errors.Is(err, repo.ErrConflict) {
+			writeErr(w, errConflict("this server already has a warp account bound"))
+			return
+		}
 		writeErr(w, err)
 		return
 	}
@@ -178,7 +197,7 @@ func (h *Handler) handleWarpAccountRegister(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	hasLicense := licenseKey != "" && licenseError == ""
-	dto := toWarpAccountDTO(created, 0, hasLicense)
+	dto := toWarpAccountDTO(created, hasLicense)
 	dto.LicenseError = licenseError
 	httpx.WriteJSON(w, http.StatusCreated, dto)
 }

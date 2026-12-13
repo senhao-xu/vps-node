@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,12 +64,19 @@ func TestCustomNodeRefresherDueSkipAndContentDiffRevisionBump(t *testing.T) {
 	subDisabled := seedCustomSub(t, store, appKey, "disabled-sub", "https://sub.example.com/b", repo.CustomNodeStatusDisabled, true, 30)
 	subOff := seedCustomSub(t, store, appKey, "off-sub", "https://sub.example.com/c", repo.CustomNodeStatusActive, false, 30)
 
-	if _, err := store.CreateNodeAndBump(ctx, repo.NewNode{
+	nodeID, err := store.CreateNodeAndBump(ctx, repo.NewNode{
 		ServerID: serverID, Address: "a.example.com", Name: "entry-1", Protocol: repo.ProtocolShadowsocks,
 		Port: 8388, ProtocolSettings: `{"cipher":"2022-blake3-aes-128-gcm"}`, Rate: 1, Tags: "[]",
-		ChainCustomNodeID: &subDue, ChainCustomEntryKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatalf("create entry node: %v", err)
+	}
+	entryKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	rules := `[{"exit":{"type":"custom","custom_node_id":` + strconv.FormatInt(subDue, 10) + `,"entry_key":"` + entryKey + `"},"rule_sets":["cn"]}]`
+	if _, err := store.CreateRuleSetAndBump(ctx, repo.NewRuleSet{
+		Name: "refresh-rs", Enabled: true, DefaultExit: `{"type":"direct"}`, Rules: rules, NodeIDs: []int64{nodeID},
 	}); err != nil {
-		t.Fatalf("create chained node: %v", err)
+		t.Fatalf("create routing ruleset: %v", err)
 	}
 	revStart, err := store.GetServerRevision(ctx, serverID)
 	if err != nil {

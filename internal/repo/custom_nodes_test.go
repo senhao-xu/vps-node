@@ -506,8 +506,8 @@ func TestCustomNodeAutoRefreshRepo(t *testing.T) {
 	}
 }
 
-// seedChainedServer returns a server owning one node whose external chain exit
-// is the given custom node, so revision bumps can be observed.
+// seedChainedServer returns a server owning one node bound to a ruleset that
+// exits through the given custom node, so revision bumps can be observed.
 func seedChainedServer(t *testing.T, r *repo.Repo, customNodeID int64, name string) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -516,12 +516,18 @@ func seedChainedServer(t *testing.T, r *repo.Repo, customNodeID int64, name stri
 		t.Fatalf("create server %s: %v", name, err)
 	}
 	entryKey := strings.Repeat("ab", 32)
-	if _, err := r.CreateNodeAndBump(ctx, repo.NewNode{
+	nodeID, err := r.CreateNodeAndBump(ctx, repo.NewNode{
 		ServerID: serverID, Address: "entry.example.com", Name: name + "-entry", Protocol: repo.ProtocolShadowsocks,
 		Port: 8388, ProtocolSettings: `{"cipher":"2022-blake3-aes-128-gcm"}`, Rate: 1, Tags: "[]",
-		ChainCustomNodeID: &customNodeID, ChainCustomEntryKey: entryKey,
+	})
+	if err != nil {
+		t.Fatalf("create node for %s: %v", name, err)
+	}
+	rules := `[{"exit":{"type":"custom","custom_node_id":` + itoa64(customNodeID) + `,"entry_key":"` + entryKey + `"},"rule_sets":["cn"]}]`
+	if _, err := r.CreateRuleSetAndBump(ctx, repo.NewRuleSet{
+		Name: name + "-rs", Enabled: true, DefaultExit: `{"type":"direct"}`, Rules: rules, NodeIDs: []int64{nodeID},
 	}); err != nil {
-		t.Fatalf("create chained node for %s: %v", name, err)
+		t.Fatalf("create ruleset for %s: %v", name, err)
 	}
 	return serverID
 }

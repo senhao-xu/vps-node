@@ -289,45 +289,43 @@ func (r *Repo) UpdateCustomNodeCache(ctx context.Context, id int64, content, use
 }
 
 // bumpServersChainingCustomNodeExec bumps, inside the caller's transaction,
-// every server owning a node whose external chain exit is customNodeID.
+// every server owning a node bound to a ruleset that references the source as
+// a custom exit: their rendered outbounds embed the resolved line.
 func bumpServersChainingCustomNodeExec(ctx context.Context, q execer, customNodeID int64) error {
-	serverIDs, err := listServersChainingCustomNodeExec(ctx, q, customNodeID)
-	if err != nil {
-		return err
-	}
-	for _, serverID := range serverIDs {
-		if err := bumpRevisionExec(ctx, q, serverID); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func listServersChainingCustomNodeExec(ctx context.Context, q execer, customNodeID int64) ([]int64, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT DISTINCT server_id FROM nodes WHERE chain_custom_node_id = ? ORDER BY server_id`, customNodeID)
+		`SELECT DISTINCT n.server_id
+		 FROM routing_ruleset_exits e
+		 JOIN routing_rulesets rs ON rs.id = e.ruleset_id AND rs.enabled = 1
+		 JOIN routing_ruleset_nodes rn ON rn.ruleset_id = e.ruleset_id
+		 JOIN nodes n ON n.id = rn.node_id
+		 WHERE e.custom_node_id = ?`, customNodeID)
 	if err != nil {
-		return nil, mapErr(err)
+		return mapErr(err)
 	}
 	ids := []int64{}
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return nil, mapErr(err)
+			return mapErr(err)
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return nil, mapErr(err)
+		return mapErr(err)
 	}
 	// Close before the caller's revision writes: SQLite allows only one
 	// statement at a time per connection.
 	if err := rows.Close(); err != nil {
-		return nil, mapErr(err)
+		return mapErr(err)
 	}
-	return ids, nil
+	for _, serverID := range ids {
+		if err := bumpRevisionExec(ctx, q, serverID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type CustomNodeEntryOverride struct {
@@ -475,11 +473,11 @@ func upsertCustomNodeEntryOverrideExec(ctx context.Context, q execer, customNode
 
 func (r *Repo) DeleteCustomNode(ctx context.Context, id int64) error {
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		// Re-check inside the write transaction: a source that is still the
-		// external chain exit of a node must not be deleted (409 semantics).
+		// Re-check inside the write transaction: a source still referenced as
+		// a routing exit must not be deleted (409 semantics).
 		var ref int
 		txErr := tx.QueryRowContext(ctx,
-			`SELECT 1 FROM nodes WHERE chain_custom_node_id = ? LIMIT 1`, id).Scan(&ref)
+			`SELECT 1 FROM routing_ruleset_exits WHERE custom_node_id = ? LIMIT 1`, id).Scan(&ref)
 		switch {
 		case txErr == nil:
 			return ErrChainTargetReferenced

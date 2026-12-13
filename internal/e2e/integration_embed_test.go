@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -73,11 +74,19 @@ func TestEmbeddedSingBoxRuntimeStartsRealityChain(t *testing.T) {
 	resp, created := env.do("POST", "/api/nodes", map[string]any{
 		"server_id": entryServerID, "address": "reality-entry.example.com", "name": "reality-entry",
 		"protocol": "shadowsocks", "port": 33000,
-		"settings":      map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
-		"chain_node_id": vlessExitID,
+		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
 	}, cookie)
 	if resp.StatusCode != 201 {
 		t.Fatalf("create reality chained entry: %v %v", resp.StatusCode, created)
+	}
+	entryNodeID := int64(created["id"].(float64))
+	exitJSON, _ := json.Marshal(map[string]any{"type": "managed", "node_id": vlessExitID})
+	resp, created = env.do("POST", "/api/routing-rulesets", map[string]any{
+		"name": "reality-chain", "enabled": true, "node_ids": []int64{entryNodeID},
+		"default_exit": json.RawMessage(exitJSON), "rules": []any{},
+	}, cookie)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create reality chain ruleset: %v %v", resp.StatusCode, created)
 	}
 
 	client, err := agentclient.New(env.ts.URL)

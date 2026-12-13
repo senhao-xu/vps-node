@@ -911,35 +911,17 @@ func (h *Handler) handleCustomNodeDelete(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
-	// The chain-exit reference check lives inside the repo's write transaction
-	// (ErrChainTargetReferenced); the names here are display-only context for
-	// the conflict message.
+	// The routing-exit reference check lives inside the repo's write
+	// transaction (ErrChainTargetReferenced).
 	if err := h.repo.DeleteCustomNode(r.Context(), id); err != nil {
 		if errors.Is(err, repo.ErrChainTargetReferenced) {
-			writeErr(w, errConflict(fmt.Sprintf("custom node is the chain exit of %s; unlink those nodes first", h.customChainExitReferencingNames(r.Context(), id))))
+			writeErr(w, errConflict("custom node is a routing exit of active rulesets; retarget those rulesets first"))
 			return
 		}
 		writeErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// customChainExitReferencingNames lists the nodes that still use the custom
-// node as their external chain exit, for the delete-conflict message.
-func (h *Handler) customChainExitReferencingNames(ctx context.Context, id int64) string {
-	referencing, err := h.repo.ListNodesByCustomChainTarget(ctx, id)
-	if err != nil {
-		return "other nodes"
-	}
-	names := make([]string, 0, len(referencing))
-	for _, ref := range referencing {
-		names = append(names, ref.Name)
-	}
-	if len(names) == 0 {
-		return "other nodes"
-	}
-	return strings.Join(names, ", ")
 }
 
 // customNodeEntrySelectionDTO is one source's entry-key whitelist. It is

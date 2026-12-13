@@ -68,7 +68,7 @@ func TestNodesSocksProtocolMigrationUpgrade(t *testing.T) {
 		t.Fatalf("seed device: %v", err)
 	}
 
-	if err := d.Migrate(ctx); err != nil {
+	if err := applyMigrationsThrough(ctx, d, 11); err != nil {
 		t.Fatalf("migrate to 0011: %v", err)
 	}
 
@@ -141,8 +141,8 @@ func TestNodesSocksProtocolMigrationUpgrade(t *testing.T) {
 		t.Fatal("foreign_key_check reported a violation")
 	}
 
-	// Applying the migration again is a no-op.
-	if err := d.Migrate(ctx); err != nil {
+	// Applying the migration era again is a no-op.
+	if err := applyMigrationsThrough(ctx, d, 11); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
 	var nodes int

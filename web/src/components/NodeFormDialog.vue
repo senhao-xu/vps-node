@@ -1,20 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { createNode, getNode, listNodes, updateNode } from '@/api/nodes'
-import { listWarpAccounts, registerWarpAccount } from '@/api/warp'
+import { createNode, getNode, updateNode } from '@/api/nodes'
 import { errorMessage } from '@/api/http'
-import { useToastStore } from '@/stores/toast'
-import { getCustomNodeEntries, listCustomNodes } from '@/api/customNodes'
 import { fetchAllPages } from '@/api/pagination'
 import { listServers } from '@/api/servers'
 import type {
-  CustomNode,
-  CustomNodeEntries,
   Hysteria2BandwidthInput,
   Hysteria2ObfsInput,
   NodeBrief,
-  WarpAccount,
-  EgressPolicy,
   NodeSettings,
   NodeSettingsInput,
   Protocol,
@@ -31,7 +24,6 @@ import AnytlsSection from '@/components/node-form/AnytlsSection.vue'
 import Hysteria2Section from '@/components/node-form/Hysteria2Section.vue'
 import HttpSection from '@/components/node-form/HttpSection.vue'
 import NodeBasicFields from '@/components/node-form/NodeBasicFields.vue'
-import NodeChainExitFields from '@/components/node-form/NodeChainExitFields.vue'
 import RealitySection from '@/components/node-form/RealitySection.vue'
 import ShadowsocksSection from '@/components/node-form/ShadowsocksSection.vue'
 import SnellSection from '@/components/node-form/SnellSection.vue'
@@ -41,7 +33,6 @@ import {
   normaliseServerPort,
   validateNodeForm,
 } from '@/components/node-form/validation'
-import type { ChainMode, ChainPayload } from '@/components/node-form/types'
 import { SHADOWSOCKS_METHODS, protocolLabel } from '@/utils/labels'
 
 /**
@@ -152,102 +143,15 @@ watch([ipv6Enabled, serverV6], ([enabled, v6]) => {
   if (enabled && v6 && ipv6Address.value.trim() === '') ipv6Address.value = v6
 })
 
-const chainNodeId = ref<number | null>(null)
-const chainCandidates = ref<NodeBrief[]>([])
-const loadingChainCandidates = ref(false)
-
-const chainMode = ref<ChainMode>('direct')
-const chainCustomNodeId = ref<number | null>(null)
-const chainCustomEntryKey = ref('')
-const chainWarpAccountId = ref<number | null>(null)
-const egressPolicy = ref<EgressPolicy>({ default_exit: 'direct', rules: [] })
-const toast = useToastStore()
-const warpAccounts = ref<WarpAccount[]>([])
-const loadingWarpAccounts = ref(false)
 let sessionSeq = 0
 let detailSeq = 0
-let entriesSeq = 0
-
-async function loadWarpAccounts(): Promise<void> {
-  const session = sessionSeq
-  loadingWarpAccounts.value = true
-  try {
-    const items = await listWarpAccounts()
-    if (session !== sessionSeq || !props.open) return
-    warpAccounts.value = items
-  } catch {
-    if (session !== sessionSeq || !props.open) return
-    warpAccounts.value = []
-  } finally {
-    if (session === sessionSeq) loadingWarpAccounts.value = false
-  }
-}
-
-const registeringWarpAccount = ref(false)
-
-async function onRegisterWarpAccount(): Promise<void> {
-  if (registeringWarpAccount.value) return
-  const session = sessionSeq
-  registeringWarpAccount.value = true
-  error.value = ''
-  try {
-    const account = await registerWarpAccount({ name: `warp-${formatStamp()}` })
-    if (session !== sessionSeq || !props.open) return
-    await loadWarpAccounts()
-    if (session !== sessionSeq || !props.open) return
-    chainMode.value = 'warp'
-    chainWarpAccountId.value = account.id
-    toast.show('WARP 账户已注册并选中', 'success')
-  } catch (err) {
-    if (session !== sessionSeq || !props.open) return
-    error.value = errorMessage(err)
-  } finally {
-    if (session === sessionSeq) registeringWarpAccount.value = false
-  }
-}
-
-function formatStamp(): string {
-  const now = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
-}
-
-const customSources = ref<CustomNode[]>([])
-const loadingCustomSources = ref(false)
-const customSourcesLoaded = ref(false)
-
-const customEntriesResult = ref<CustomNodeEntries | null>(null)
-const loadingCustomEntries = ref(false)
-
-// Picking 自定义线路 as the exit needs its source list; switching to WARP on
-// a node without prior egress rules defaults to full-tunnel WARP so an admin
-// binding an account doesn't accidentally keep an all-direct default.
-watch(chainMode, (mode) => {
-  if (mode === 'custom') void ensureCustomSources()
-  if (mode === 'warp' && egressPolicy.value.rules.length === 0 && !originalSettings.value?.egress) {
-    egressPolicy.value.default_exit = 'warp'
-  }
-})
-
-const customSourceMissing = computed(
-  () => customSourcesLoaded.value && !customSources.value.some((source) => source.id === chainCustomNodeId.value),
-)
-
-const storedEntryUnsupported = computed(() => {
-  const entries = customEntriesResult.value?.entries ?? []
-  const matched = entries.find((entry) => entry.key === chainCustomEntryKey.value)
-  return matched !== undefined && !matched.chain_supported
-})
 
 watch(
   () => props.open,
   (open) => {
     sessionSeq += 1
     detailSeq += 1
-    entriesSeq += 1
     loadingDetail.value = false
-    loadingCustomEntries.value = false
-    registeringWarpAccount.value = false
     if (!open) return
     error.value = ''
     isEdit.value = props.node !== null
@@ -264,29 +168,8 @@ watch(
     advancedOpen.value = isEdit.value
     resetProtocolFields(isEdit.value ? null : 443)
     serverChoice.value = null
-    chainNodeId.value = props.node?.chain_node_id ?? null
-    chainCustomNodeId.value = props.node?.chain_custom_node_id ?? null
-    chainCustomEntryKey.value = props.node?.chain_custom_entry_key ?? ''
-    chainWarpAccountId.value = props.node?.chain_warp_account_id ?? null
-    egressPolicy.value = {
-      default_exit: chainWarpAccountId.value !== null ? 'warp' : 'direct',
-      rules: [],
-    }
-    if (chainCustomNodeId.value !== null) chainMode.value = 'custom'
-    else if (chainWarpAccountId.value !== null) chainMode.value = 'warp'
-    else if (chainNodeId.value !== null) chainMode.value = 'managed'
-    else chainMode.value = 'direct'
-    customSources.value = []
-    customSourcesLoaded.value = false
-    customEntriesResult.value = null
     detailLoaded.value = false
     originalSettings.value = null
-    void loadChainCandidates()
-    void loadWarpAccounts()
-    if (chainMode.value === 'custom') {
-      void ensureCustomSources()
-      if (chainCustomNodeId.value !== null) void loadCustomEntries(chainCustomNodeId.value)
-    }
     if (isEdit.value && props.node) {
       void loadNodeDetail(props.node.id)
     } else if (!isEdit.value) {
@@ -323,95 +206,6 @@ function resetProtocolFields(serverPort: string | number | null) {
   tlsPrivateKey.value = ''
   httpAllowInsecure.value = false
   // SOCKS5 无协议设置状态，无需额外重置。
-}
-
-async function loadChainCandidates() {
-  const session = sessionSeq
-  loadingChainCandidates.value = true
-  try {
-    // Page through the whole active list: the backend caps page_size at 100,
-    // so a single oversized request would silently drop later nodes from the
-    // chain selector.
-    const result = await fetchAllPages((page) => listNodes({ status: 'active', page, pageSize: 100 }))
-    if (session !== sessionSeq || !props.open) return
-    chainCandidates.value = result.items
-  } catch (err) {
-    if (session !== sessionSeq || !props.open) return
-    error.value = errorMessage(err)
-  } finally {
-    if (session === sessionSeq) loadingChainCandidates.value = false
-  }
-}
-
-/** Load the active custom node sources available as external chain exits. */
-async function ensureCustomSources() {
-  if (customSourcesLoaded.value || loadingCustomSources.value) return
-  const session = sessionSeq
-  loadingCustomSources.value = true
-  try {
-    const result = await listCustomNodes()
-    if (session !== sessionSeq || !props.open) return
-    customSources.value = result.items.filter((source) => source.status === 'active')
-    customSourcesLoaded.value = true
-  } catch (err) {
-    if (session !== sessionSeq || !props.open) return
-    error.value = errorMessage(err)
-  } finally {
-    if (session === sessionSeq) loadingCustomSources.value = false
-  }
-}
-
-/** Load a source's stored lines without any network IO (reads the local cache). */
-async function loadCustomEntries(customNodeId: number) {
-  const seq = ++entriesSeq
-  const session = sessionSeq
-  loadingCustomEntries.value = true
-  customEntriesResult.value = null
-  try {
-    const result = await getCustomNodeEntries(customNodeId)
-    if (seq !== entriesSeq || session !== sessionSeq || !props.open) return
-    customEntriesResult.value = result
-  } catch (err) {
-    if (seq !== entriesSeq || session !== sessionSeq || !props.open) return
-    error.value = errorMessage(err)
-  } finally {
-    if (seq === entriesSeq && session === sessionSeq) {
-      loadingCustomEntries.value = false
-    }
-  }
-}
-
-/** Mirrors the old `customSourceSelectValue` setter (0 = 未选择). */
-function onCustomSourceSelect(value: number) {
-  const next = value === 0 ? null : value
-  chainCustomNodeId.value = next
-  chainCustomEntryKey.value = ''
-  customEntriesResult.value = null
-  if (next !== null) {
-    void loadCustomEntries(next)
-  } else {
-    entriesSeq += 1
-    loadingCustomEntries.value = false
-  }
-}
-
-function applyEgressSettings(settings: NodeSettings) {
-  const egress = settings.egress as unknown as EgressPolicy | undefined
-  if (egress && typeof egress === 'object') {
-    egressPolicy.value = {
-      default_exit: egress.default_exit === 'warp' ? 'warp' : 'direct',
-      rules: Array.isArray(egress.rules)
-        ? egress.rules.map((rule) => ({
-            exit: rule.exit === 'direct' ? 'direct' : 'warp',
-            domains_suffix: [...(rule.domains_suffix ?? [])],
-            rule_sets: [...(rule.rule_sets ?? [])],
-            geoip: [...(rule.geoip ?? [])],
-            ip_cidr: [...(rule.ip_cidr ?? [])],
-            ip_is_private: rule.ip_is_private ?? false,
-          }))
-        : [],
-    }
-  }
 }
 
 function applyNodeSettings(settings: NodeSettings) {
@@ -462,11 +256,8 @@ async function loadNodeDetail(nodeId: number) {
     if (seq !== detailSeq || session !== sessionSeq || !props.open || props.node?.id !== nodeId) return
     nodeServer.value = detail.server
     originalSettings.value = detail.settings ?? null
-    if (detail.settings) {
-      applyEgressSettings(detail.settings)
-      if (protocol.value === detail.protocol) {
-        applyNodeSettings(detail.settings)
-      }
+    if (detail.settings && protocol.value === detail.protocol) {
+      applyNodeSettings(detail.settings)
     }
     detailLoaded.value = true
   } catch (err) {
@@ -562,8 +353,7 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
     payload.mode = snellMode.value
   } else if (protocol.value === 'http') {
     // Optional TLS. With no TLS fields at all the node is a plaintext HTTP
-    // proxy and still submits an explicit `{}` (or `{ egress }` when WARP is
-    // configured).
+    // proxy and still submits an explicit `{}`.
     if (tlsServerName.value.trim() || tlsCertificate.value || tlsPrivateKey.value) {
       const tls: TLSSettingsInput = {}
       if (tlsServerName.value.trim()) tls.server_name = tlsServerName.value.trim()
@@ -573,15 +363,7 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
       if (tlsPrivateKey.value) payload.private_key = tlsPrivateKey.value
     }
   } else if (protocol.value === 'socks') {
-    // SOCKS5 has no protocol-specific fields; egress still attaches below.
-  }
-  // Egress policy travels with settings for every protocol; switching away
-  // from WARP resets a previously saved egress policy to all-direct so the
-  // backend unbind validation passes cleanly.
-  if (chainMode.value === 'warp') {
-    payload.egress = egressPolicy.value
-  } else if (isEdit.value && originalSettings.value?.egress) {
-    payload.egress = { default_exit: 'direct', rules: [] }
+    // SOCKS5 has no protocol-specific fields.
   }
   if (Object.keys(payload).length === 0) {
     return protocol.value === 'http' || protocol.value === 'socks' ? {} : undefined
@@ -617,14 +399,6 @@ const validationMessage = computed(() =>
     tlsCertificate: tlsCertificate.value,
     tlsPrivateKey: tlsPrivateKey.value,
     snellPSK: snellPSK.value,
-    chainMode: chainMode.value,
-    chainNodeId: chainNodeId.value,
-    chainCustomNodeId: chainCustomNodeId.value,
-    chainCustomEntryKey: chainCustomEntryKey.value,
-    chainWarpAccountId: chainWarpAccountId.value,
-    egressPolicy: egressPolicy.value,
-    customSourceMissing: customSourceMissing.value,
-    storedEntryUnsupported: storedEntryUnsupported.value,
   }),
 )
 
@@ -636,33 +410,6 @@ function changeProtocol(next: Protocol) {
     applyNodeSettings(originalSettings.value)
   }
   error.value = ''
-}
-
-/**
- * Map the selected mode to the mutually-exclusive chain fields. Managed exits
- * send only `chain_node_id` (the backend clears any external target); custom
- * exits clear the managed target and pin the entry key; warp exits send only
- * `chain_warp_account_id`.
- */
-function chainPayload(): ChainPayload {
-  if (chainMode.value === 'managed') {
-    return { chain_node_id: chainNodeId.value }
-  }
-  if (chainMode.value === 'custom') {
-    return {
-      chain_node_id: null,
-      chain_custom_node_id: chainCustomNodeId.value,
-      chain_custom_entry_key: chainCustomEntryKey.value,
-    }
-  }
-  if (chainMode.value === 'warp') {
-    return {
-      chain_node_id: null,
-      chain_custom_node_id: null,
-      chain_warp_account_id: chainWarpAccountId.value,
-    }
-  }
-  return { chain_node_id: null, chain_custom_node_id: null, chain_warp_account_id: null }
 }
 
 async function submit() {
@@ -687,7 +434,6 @@ async function submit() {
         tags: tagsPayload.value,
         settings: settingsPayload.value,
         status: status.value,
-        ...chainPayload(),
       })
     } else {
       await createNode({
@@ -701,7 +447,6 @@ async function submit() {
         rate: rate.value ?? undefined,
         tags: tagsPayload.value,
         settings: settingsPayload.value,
-        ...chainPayload(),
       })
     }
     emit('saved')
@@ -754,26 +499,6 @@ async function submit() {
           :servers="servers"
           @protocol-change="changeProtocol"
         >
-          <NodeChainExitFields
-            v-model:chain-node-id="chainNodeId"
-            v-model:entry-key="chainCustomEntryKey"
-            v-model:mode="chainMode"
-            v-model:chain-warp-account-id="chainWarpAccountId"
-            v-model:policy="egressPolicy"
-            v-model:registering-account="registeringWarpAccount"
-            :candidates="chainCandidates"
-            :chain-custom-node-id="chainCustomNodeId"
-            :custom-sources="customSources"
-            :entries-result="customEntriesResult"
-            :loading-candidates="loadingChainCandidates"
-            :loading-custom-entries="loadingCustomEntries"
-            :loading-custom-sources="loadingCustomSources"
-            :warp-accounts="warpAccounts"
-            :loading-warp-accounts="loadingWarpAccounts"
-            :self-id="props.node?.id ?? null"
-            :stored-entry-unsupported="storedEntryUnsupported"
-            @register-account="onRegisterWarpAccount"
-            @select-source="onCustomSourceSelect"
           />
         </NodeBasicFields>
       </section>

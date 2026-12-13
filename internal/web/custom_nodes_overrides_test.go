@@ -61,7 +61,7 @@ func TestCustomNodeEntryOverridesLinksEndToEnd(t *testing.T) {
 		t.Fatalf("authorize user: %d %s", resp.StatusCode, body)
 	}
 
-	// Create a managed server + node chaining through custom entry key1.
+	// Create a managed server + node bound to a ruleset exiting through custom entry key1.
 	resp, body = e.do(t, "POST", "/api/servers", map[string]any{"name": "entry-srv"}, cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create server: %d %s", resp.StatusCode, body)
@@ -73,14 +73,25 @@ func TestCustomNodeEntryOverridesLinksEndToEnd(t *testing.T) {
 	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
 		"server_id": serverID, "address": "entry.example.com", "name": "entry-ss",
 		"protocol": "shadowsocks", "port": 28388,
-		"settings":               map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
-		"chain_custom_node_id":   sourceID,
-		"chain_custom_entry_key": key1,
+		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
 	}, cookie)
 	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create chained node: %d %s", resp.StatusCode, body)
+		t.Fatalf("create entry node: %d %s", resp.StatusCode, body)
 	}
 	nodeID := int64(jsonMap(t, body)["id"].(float64))
+	{
+		rules := []any{map[string]any{
+			"exit":      map[string]any{"type": "custom", "custom_node_id": sourceID, "entry_key": key1},
+			"rule_sets": []any{"cn"},
+		}}
+		rsResp, rsBody := e.do(t, "POST", "/api/routing-rulesets", map[string]any{
+			"name": "override-rs", "enabled": true, "node_ids": []int64{nodeID},
+			"default_exit": map[string]any{"type": "direct"}, "rules": rules,
+		}, cookie)
+		if rsResp.StatusCode != http.StatusCreated {
+			t.Fatalf("create ruleset: %d %s", rsResp.StatusCode, rsBody)
+		}
+	}
 
 	// Pull initial agent config to record revision before override.
 	resp, body = e.doWithHeader(t, "GET", "/api/agent/config", nil, "Authorization", "Bearer "+agentKey)
@@ -182,7 +193,7 @@ func TestCustomNodeEntryOverridesLinksEndToEnd(t *testing.T) {
 	sbConfig := cfgPayload["config"].(map[string]any)["singbox"].(map[string]any)
 	outbounds := sbConfig["outbounds"].([]any)
 	foundChain := false
-	wantTag := "chain-" + formatID(nodeID)
+	wantTag := "exit-custom-" + formatID(sourceID) + "-" + key1
 	for _, raw := range outbounds {
 		ob := raw.(map[string]any)
 		if ob["tag"] == wantTag {

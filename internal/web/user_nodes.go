@@ -38,7 +38,7 @@ func (h *Handler) handleUserNodesGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, userNodesResponse{NodeIDs: nodeIDs, GroupNodeIDs: groupNodeIDs, Nodes: toNodeDTOs(nodes)})
+	httpx.WriteJSON(w, http.StatusOK, userNodesResponse{NodeIDs: nodeIDs, GroupNodeIDs: groupNodeIDs, Nodes: h.toNodeDTOs(r.Context(), nodes)})
 }
 
 func (h *Handler) handleUserNodesPut(w http.ResponseWriter, r *http.Request) {
@@ -78,5 +78,5 @@ func (h *Handler) handleUserNodesPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, userNodesResponse{NodeIDs: nodeIDs, GroupNodeIDs: groupNodeIDs, Nodes: toNodeDTOs(nodes)})
+	httpx.WriteJSON(w, http.StatusOK, userNodesResponse{NodeIDs: nodeIDs, GroupNodeIDs: groupNodeIDs, Nodes: h.toNodeDTOs(r.Context(), nodes)})
 }

@@ -16,7 +16,7 @@ import (
 // to 32 decoded bytes below; the tests only care about shape, not validity.
 const warpTestPrivateKey = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
 
-func warpAccountPayload(name string) map[string]any {
+func warpAccountPayload(name string, serverID int64) map[string]any {
 	return map[string]any{
 		"name":            name,
 		"private_key":     warpTestPrivateKey,
@@ -24,19 +24,21 @@ func warpAccountPayload(name string) map[string]any {
 		"address_v4":      "172.16.0.2/32",
 		"address_v6":      "2606:4700:110:8b36::1/128",
 		"peer_public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=",
+		"server_id":       serverID,
 	}
 }
 
 func TestWarpAccountAdminMatrix(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
+	serverID := e.seedServer(t, "warp-matrix")
 
 	resp, body := e.do(t, "GET", "/api/warp-accounts", nil, nil)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("list without session must be 401, got %d %s", resp.StatusCode, body)
 	}
 
-	resp, body = e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("acc-1"), cookie)
+	resp, body = e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("acc-1", serverID), cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create: %d %s", resp.StatusCode, body)
 	}
@@ -77,6 +79,15 @@ func TestWarpAccountAdminMatrix(t *testing.T) {
 		t.Fatalf("update must apply status and license: %s", body)
 	}
 
+	// Deleting a server-bound account is protected; rebinding to null frees it.
+	resp, body = e.do(t, "DELETE", fmt.Sprintf("/api/warp-accounts/%d", accountID), nil, cookie)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("delete bound account must be 409, got %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/warp-accounts/%d", accountID), map[string]any{"server_id": nil}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unbind: %d %s", resp.StatusCode, body)
+	}
 	resp, body = e.do(t, "DELETE", fmt.Sprintf("/api/warp-accounts/%d", accountID), nil, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("delete unbound: %d %s", resp.StatusCode, body)
@@ -88,6 +99,8 @@ func TestWarpProfileImport(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
 
+	serverID := e.seedServer(t, "import-srv")
+	server2 := e.seedServer(t, "import-srv-2")
 	ini := `[Interface]
 PrivateKey = QUFBUUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=
 Address = 172.16.0.2/32
@@ -99,7 +112,7 @@ PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=
 AllowedIPs = 0.0.0.0/0
 AllowedIPs = ::/0
 Endpoint = engage.cloudflareclient.com:2408`
-	resp, body := e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "ini", "profile": ini}, cookie)
+	resp, body := e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "ini", "profile": ini, "server_id": serverID}, cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("ini import: %d %s", resp.StatusCode, body)
 	}
@@ -113,7 +126,7 @@ Endpoint = engage.cloudflareclient.com:2408`
 		"interface":{"addresses":{"v4":"172.16.0.3/32","v6":"2606:4700:110:8b36::2/128"}},
 		"peers":[{"public_key":"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=","endpoint":{"host":"engage.cloudflareclient.com","port":2408}}]},
 		"private_key":"` + warpTestPrivateKey + `"}`
-	resp, body = e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "identity", "profile": identity}, cookie)
+	resp, body = e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "identity", "profile": identity, "server_id": server2}, cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("identity import: %d %s", resp.StatusCode, body)
 	}
@@ -122,60 +135,43 @@ Endpoint = engage.cloudflareclient.com:2408`
 		t.Fatalf("identity client_id must become reserved bytes: %s", body)
 	}
 
-	resp, body = e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "junk", "profile": "not a profile"}, cookie)
+	resp, body = e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "junk", "profile": "not a profile", "server_id": server2}, cookie)
 	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
 		t.Fatalf("junk profile must be 422 validation, got %d %s", resp.StatusCode, body)
 	}
 }
 
-// TestWarpEgressNodeRendering covers the whole path: account → node binding →
-// agent config → rendered endpoints + route rule.
-func TestWarpEgressNodeRendering(t *testing.T) {
+// TestWarpEgressServerRendering covers the whole path: server-bound account →
+// ruleset routing to warp → agent config → rendered endpoint + route rule,
+// plus delete protection and the release-by-rebind flow.
+func TestWarpEgressServerRendering(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
 	ctx := context.Background()
 	serverID := e.seedServer(t, "s1")
 	token := e.agentKey(t, cookie, serverID)
 
-	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("exit-warp"), cookie)
+	rev0 := e.revision(t, serverID)
+	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("exit-warp", serverID), cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create account: %d %s", resp.StatusCode, body)
 	}
 	accountID := int64(jsonMap(t, body)["id"].(float64))
-
-	rev0 := e.revision(t, serverID)
-	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "warp.example.com", "name": "warp-exit",
-		"protocol": "shadowsocks", "port": 11001,
-		"settings":              map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
-		"chain_warp_account_id": accountID,
-	}, cookie)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create warp node: %d %s", resp.StatusCode, body)
-	}
-	node := jsonMap(t, body)
-	nodeID := int64(node["id"].(float64))
-	if node["chain_warp_account_id"] != float64(accountID) || node["chain_warp_name"] != "exit-warp" {
-		t.Fatalf("dto must echo the warp binding: %s", body)
+	if jsonMap(t, body)["server_id"] != float64(serverID) {
+		t.Fatalf("dto must echo the server binding: %s", body)
 	}
 	if rev := e.revision(t, serverID); rev <= rev0 {
-		t.Fatal("creating a warp-bound node must bump the server revision")
+		t.Fatal("binding an account to a server must bump its revision")
 	}
 
-	// Binding rejects unknown accounts and chain conflicts.
-	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "w2.example.com", "name": "warp-bad", "protocol": "shadowsocks", "port": 11002,
-		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"}, "chain_warp_account_id": 99999,
-	}, cookie)
-	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
-		t.Fatalf("unknown account must be 422 validation, got %d %s", resp.StatusCode, body)
+	// A second account on the same machine is refused (one tunnel per server).
+	resp, body = e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("second-warp", serverID), cookie)
+	if resp.StatusCode != http.StatusConflict || errorCode(t, body) != "conflict" {
+		t.Fatalf("second account on one server must be 409, got %d %s", resp.StatusCode, body)
 	}
-	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "w3.example.com", "name": "warp-both", "protocol": "shadowsocks", "port": 11003,
-		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
-	}, cookie)
-	_ = resp
-	_ = body
+
+	nodeID := seedSSNode(t, e, cookie, serverID, "warp-exit", 11001)
+	seedRuleSet(t, e, cookie, "warp-full", []int64{nodeID}, warpExitBody(), nil)
 
 	client, err := agentclient.New(e.ts.URL)
 	if err != nil {
@@ -195,7 +191,7 @@ func TestWarpEgressNodeRendering(t *testing.T) {
 		t.Fatalf("config must carry one wireguard endpoint: %s", string(cfgResp.Config.Singbox))
 	}
 	ep := endpoints[0].(map[string]any)
-	if ep["type"] != "wireguard" || ep["tag"] != fmt.Sprintf("warp-%d", nodeID) {
+	if ep["type"] != "wireguard" || ep["tag"] != fmt.Sprintf("warp-%d", serverID) {
 		t.Fatalf("unexpected endpoint: %+v", ep)
 	}
 	if ep["private_key"] == "" || ep["address"] == nil {
@@ -207,21 +203,22 @@ func TestWarpEgressNodeRendering(t *testing.T) {
 	}
 	rules := rendered["route"].(map[string]any)["rules"].([]any)
 	rule := rules[0].(map[string]any)
-	if rule["outbound"] != fmt.Sprintf("warp-%d", nodeID) {
+	if rule["outbound"] != fmt.Sprintf("warp-%d", serverID) {
 		t.Fatalf("route rule must point at the warp endpoint: %+v", rule)
 	}
-	entryTag := fmt.Sprintf("%s-%d", node["protocol"].(string), nodeID)
+	entryTag := fmt.Sprintf("shadowsocks-%d", nodeID)
 	if rule["inbound"].([]any)[0].(string) != entryTag {
 		t.Fatalf("rule must scope the entry inbound: rule=%v entry=%v", rule["inbound"], entryTag)
 	}
 
-	// Deleting the bound account is refused until the node unbinds.
+	// Deleting the bound account is refused while a server holds it.
 	resp, body = e.do(t, "DELETE", fmt.Sprintf("/api/warp-accounts/%d", accountID), nil, cookie)
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("delete bound account must be 409, got %d %s", resp.StatusCode, body)
 	}
-	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{
-		"chain_warp_account_id": nil,
+	// Rebinding to null (back to the pool) frees it.
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/warp-accounts/%d", accountID), map[string]any{
+		"server_id": nil,
 	}, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("unbind: %d %s", resp.StatusCode, body)
@@ -232,73 +229,35 @@ func TestWarpEgressNodeRendering(t *testing.T) {
 	}
 }
 
-// TestWarpEgressRules covers the batch-2 ordered-rule engine: validation
-// matrix, rendering with rule sets, and the binding↔egress coupling.
+// TestWarpEgressRules covers the ruleset-driven warp engine: ordered rules
+// with rule sets render against the server tunnel, and a paused account
+// fails closed while direct rules stay active.
 func TestWarpEgressRules(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
+	ctx := context.Background()
 	serverID := e.seedServer(t, "s1")
+	token := e.agentKey(t, cookie, serverID)
 
-	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("egress-warp"), cookie)
+	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("egress-warp", serverID), cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create account: %d %s", resp.StatusCode, body)
 	}
 	accountID := int64(jsonMap(t, body)["id"].(float64))
 
-	validEgress := map[string]any{
-		"default_exit": "direct",
-		"rules": []map[string]any{
-			{"exit": "direct", "rule_sets": []string{"cn"}},
-			{"exit": "warp", "rule_sets": []string{"openai"}, "domains_suffix": []string{"example.ai"}},
-		},
+	nodeID := seedSSNode(t, e, cookie, serverID, "egress-node", 12003)
+	rules := []any{
+		map[string]any{"exit": map[string]any{"type": "direct"}, "rule_sets": []any{"cn"}},
+		map[string]any{"exit": map[string]any{"type": "warp"}, "rule_sets": []any{"openai"}, "domains_suffix": []any{"example.ai"}},
 	}
-
-	// Egress with warp exits but no binding must be rejected outright.
-	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "e0.example.com", "name": "egress-unbound",
-		"protocol": "shadowsocks", "port": 12001,
-		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm", "egress": validEgress},
-	}, cookie)
-	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
-		t.Fatalf("unbound egress must be 422 validation, got %d %s", resp.StatusCode, body)
-	}
-	if !strings.Contains(body, "chain_warp_account_id") {
-		t.Fatalf("rejection must point at the binding: %s", body)
-	}
-
-	// Unknown presets fail validation.
-	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "e1.example.com", "name": "egress-bad-preset", "protocol": "shadowsocks", "port": 12002,
-		"settings": map[string]any{
-			"cipher": "2022-blake3-aes-128-gcm",
-			"egress": map[string]any{"default_exit": "warp", "rules": []map[string]any{
-				{"exit": "warp", "rule_sets": []string{"pornography"}},
-			}},
-		},
-		"chain_warp_account_id": accountID,
-	}, cookie)
-	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
-		t.Fatalf("unknown preset must be 422 validation, got %d %s", resp.StatusCode, body)
-	}
-
-	// A full valid policy binds and renders ordered rules + rule sets.
-	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "e2.example.com", "name": "egress-ok",
-		"protocol": "shadowsocks", "port": 12003,
-		"settings":              map[string]any{"cipher": "2022-blake3-aes-128-gcm", "egress": validEgress},
-		"chain_warp_account_id": accountID,
-	}, cookie)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create egress node: %d %s", resp.StatusCode, body)
-	}
-	nodeID := int64(jsonMap(t, body)["id"].(float64))
+	seedRuleSet(t, e, cookie, "warp-rules", []int64{nodeID}, map[string]any{"type": "direct"}, rules)
 
 	client, err := agentclient.New(e.ts.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.SetKey(e.agentKey(t, cookie, serverID))
-	cfgResp, err := client.Config(context.Background(), 0)
+	client.SetKey(token)
+	cfgResp, err := client.Config(ctx, 0)
 	if err != nil {
 		t.Fatalf("config poll: %v", err)
 	}
@@ -306,46 +265,35 @@ func TestWarpEgressRules(t *testing.T) {
 	if err := json.Unmarshal(cfgResp.Config.Singbox, &rendered); err != nil {
 		t.Fatalf("decode singbox: %v", err)
 	}
-	ruleSets, ok := rendered["route"].(map[string]any)["rule_set"].([]any)
-	if !ok || len(ruleSets) != 2 {
+	ruleSetDefs, ok := rendered["route"].(map[string]any)["rule_set"].([]any)
+	if !ok || len(ruleSetDefs) != 2 {
 		t.Fatalf("config must carry cn+openai rule sets: %s", string(cfgResp.Config.Singbox))
 	}
-	rules := rendered["route"].(map[string]any)["rules"].([]any)
-	if len(rules) != 2 || rules[0].(map[string]any)["outbound"] != "direct" || rules[1].(map[string]any)["outbound"] != fmt.Sprintf("warp-%d", nodeID) {
-		t.Fatalf("egress rules must be ordered first-match: %s", string(cfgResp.Config.Singbox))
+	renderedRules := rendered["route"].(map[string]any)["rules"].([]any)
+	if len(renderedRules) != 2 || renderedRules[0].(map[string]any)["outbound"] != "direct" || renderedRules[1].(map[string]any)["outbound"] != fmt.Sprintf("warp-%d", serverID) {
+		t.Fatalf("warp rules must be ordered first-match: %s", string(cfgResp.Config.Singbox))
 	}
 
-	// Unbinding while the retained egress still routes to warp is refused.
-	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{
-		"chain_warp_account_id": nil,
-	}, cookie)
-	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
-		t.Fatalf("unbind with warp-referencing egress must be 422, got %d %s", resp.StatusCode, body)
-	}
-
-	// An unrelated partial update retains the egress policy verbatim.
-	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{"name": "renamed"}, cookie)
+	// Pausing the account tears the tunnel down: the warp rule rejects while
+	// the direct rule stays active.
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/warp-accounts/%d", accountID), map[string]any{"status": "paused"}, cookie)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("partial update: %d %s", resp.StatusCode, body)
+		t.Fatalf("pause account: %d %s", resp.StatusCode, body)
 	}
-	resp, body = e.do(t, "GET", fmt.Sprintf("/api/nodes/%d", nodeID), nil, cookie)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("detail: %d %s", resp.StatusCode, body)
+	cfgResp, err = client.Config(ctx, 0)
+	if err != nil {
+		t.Fatalf("config poll after pause: %v", err)
 	}
-	settings := jsonMap(t, body)["settings"].(map[string]any)
-	egress, has := settings["egress"].(map[string]any)
-	if !has || egress["default_exit"] != "direct" {
-		t.Fatalf("partial update must retain the egress policy: %s", body)
+	rendered = map[string]any{}
+	if err := json.Unmarshal(cfgResp.Config.Singbox, &rendered); err != nil {
+		t.Fatalf("decode singbox: %v", err)
 	}
-
-	// Replacing the policy with an all-direct one unblocks the unbind.
-	allDirect := map[string]any{"default_exit": "direct"}
-	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{
-		"settings":              map[string]any{"egress": allDirect},
-		"chain_warp_account_id": nil,
-	}, cookie)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("all-direct unbind: %d %s", resp.StatusCode, body)
+	if _, has := rendered["endpoints"]; has {
+		t.Fatalf("paused warp account must tear down the endpoint: %s", string(cfgResp.Config.Singbox))
+	}
+	renderedRules = rendered["route"].(map[string]any)["rules"].([]any)
+	if len(renderedRules) != 2 || renderedRules[0].(map[string]any)["outbound"] != "direct" || renderedRules[1].(map[string]any)["action"] != "reject" {
+		t.Fatalf("paused warp account must keep direct rule and reject warp traffic: %s", string(cfgResp.Config.Singbox))
 	}
 }
 
@@ -354,7 +302,6 @@ func TestWarpPausedFailCloseAndEdgeCases(t *testing.T) {
 	cookie := e.login(t)
 	ctx := context.Background()
 	serverID := e.seedServer(t, "s1")
-	token := e.agentKey(t, cookie, serverID)
 
 	// Malformed JSON / wrong Content-Type must return 400 (never empty 200).
 	req, err := http.NewRequest("POST", e.ts.URL+"/api/warp-accounts", strings.NewReader("{bad"))
@@ -373,13 +320,14 @@ func TestWarpPausedFailCloseAndEdgeCases(t *testing.T) {
 	}
 
 	// Single-line comma-separated Address in INI and bare IP + host:port in identity JSON.
+	serverB := e.seedServer(t, "s2")
 	ini := `[Interface]
 PrivateKey = ` + warpTestPrivateKey + `
 Address = 172.16.0.2/32, 2606:4700:110:8b36::1/128
 [Peer]
 PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=
 Endpoint = engage.cloudflareclient.com:2408`
-	resp, body := e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "comma-ini", "profile": ini}, cookie)
+	resp, body := e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "comma-ini", "profile": ini, "server_id": serverID}, cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("comma-separated INI must succeed: %d %s", resp.StatusCode, body)
 	}
@@ -392,7 +340,7 @@ Endpoint = engage.cloudflareclient.com:2408`
 		"interface":{"addresses":{"v4":"172.16.0.5","v6":"2606:4700:110::5"}},
 		"peers":[{"public_key":"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=","endpoint":{"host":"engage.cloudflareclient.com:2408","ports":[500,2408]}}]},
 		"private_key":"` + warpTestPrivateKey + `"}`
-	resp, body = e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "bare-id", "profile": bareIdentity}, cookie)
+	resp, body = e.do(t, "POST", "/api/warp-accounts", map[string]any{"name": "bare-id", "profile": bareIdentity, "server_id": serverB}, cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("identity JSON with bare IPs and host:port must succeed: %d %s", resp.StatusCode, body)
 	}
@@ -407,10 +355,10 @@ Endpoint = engage.cloudflareclient.com:2408`
 		name string
 		body map[string]any
 	}{
-		{"non-cidr v4", map[string]any{"name": "x", "private_key": warpTestPrivateKey, "peer_public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=", "address_v4": "172.16.0.2"}},
-		{"2-byte reserved", map[string]any{"name": "x", "private_key": warpTestPrivateKey, "peer_public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=", "address_v4": "172.16.0.2/32", "reserved": "1,2"}},
-		{"missing peer key", map[string]any{"name": "x", "private_key": warpTestPrivateKey, "address_v4": "172.16.0.2/32"}},
-		{"missing address", map[string]any{"name": "x", "private_key": warpTestPrivateKey, "peer_public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ="}},
+		{"non-cidr v4", map[string]any{"name": "x", "server_id": serverID, "private_key": warpTestPrivateKey, "peer_public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=", "address_v4": "172.16.0.2"}},
+		{"2-byte reserved", map[string]any{"name": "x", "server_id": serverID, "private_key": warpTestPrivateKey, "peer_public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=", "address_v4": "172.16.0.2/32", "reserved": "1,2"}},
+		{"missing peer key", map[string]any{"name": "x", "server_id": serverID, "private_key": warpTestPrivateKey, "address_v4": "172.16.0.2/32"}},
+		{"missing address", map[string]any{"name": "x", "server_id": serverID, "private_key": warpTestPrivateKey, "peer_public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ="}},
 	} {
 		resp, body = e.do(t, "POST", "/api/warp-accounts", tc.body, cookie)
 		if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
@@ -418,45 +366,13 @@ Endpoint = engage.cloudflareclient.com:2408`
 		}
 	}
 
-	// Bind account to a node with split egress.
-	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "w.example.com", "name": "warp-node",
-		"protocol": "shadowsocks", "port": 13001,
-		"settings": map[string]any{
-			"cipher": "2022-blake3-aes-128-gcm",
-			"egress": map[string]any{
-				"default_exit": "warp",
-				"rules":        []map[string]any{{"exit": "direct", "rule_sets": []string{"cn"}}},
-			},
-		},
-		"chain_warp_account_id": accountID,
-	}, cookie)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create warp node: %d %s", resp.StatusCode, body)
-	}
-	nodeID := int64(jsonMap(t, body)["id"].(float64))
-
-	// Binding a second node to the same account must return 409 naming WARP (not port conflict).
-	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "w2.example.com", "name": "warp-node-2",
-		"protocol": "shadowsocks", "port": 13002,
-		"settings":              map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
-		"chain_warp_account_id": accountID,
-	}, cookie)
-	if resp.StatusCode != http.StatusConflict || !strings.Contains(strings.ToLower(body), "warp") {
-		t.Fatalf("second binding must return 409 mentioning warp account, got %d %s", resp.StatusCode, body)
-	}
-
-	// Copying the WARP-bound node strips egress so the copy stays editable.
-	resp, body = e.do(t, "POST", fmt.Sprintf("/api/nodes/%d/copy", nodeID), nil, cookie)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("copy node: %d %s", resp.StatusCode, body)
-	}
-	copyID := int64(jsonMap(t, body)["id"].(float64))
-	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", copyID), map[string]any{"port": 13009, "status": "active"}, cookie)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("editing/enabling copied warp node must succeed: %d %s", resp.StatusCode, body)
-	}
+	// A node on the bare-id account's server whose ruleset routes through
+	// warp: split rules stay direct while warp traffic fail-closes when the
+	// account pauses below.
+	nodeID := seedSSNode(t, e, cookie, serverB, "warp-node", 13001)
+	seedRuleSet(t, e, cookie, "paused-rs", []int64{nodeID}, warpExitBody(), []any{
+		map[string]any{"exit": map[string]any{"type": "direct"}, "rule_sets": []any{"cn"}},
+	})
 
 	// Invalid status on PUT must return 422 validation (not 500).
 	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/warp-accounts/%d", accountID), map[string]any{"status": "bogus"}, cookie)
@@ -464,21 +380,21 @@ Endpoint = engage.cloudflareclient.com:2408`
 		t.Fatalf("invalid status must return 422 validation, got %d %s", resp.StatusCode, body)
 	}
 
-	// Pausing the account must echo its real bound_node_id and fail-close the agent config.
+	// Pausing the account must echo its server binding and fail-close the agent config.
 	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/warp-accounts/%d", accountID), map[string]any{"status": "paused"}, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("pause account: %d %s", resp.StatusCode, body)
 	}
 	pausedDTO := jsonMap(t, body)
-	if pausedDTO["bound_node_id"] != float64(nodeID) {
-		t.Fatalf("PUT response must preserve bound_node_id=%d, got %s", nodeID, body)
+	if pausedDTO["server_id"] != float64(serverB) {
+		t.Fatalf("PUT response must preserve server_id=%d, got %s", serverB, body)
 	}
 
 	client, err := agentclient.New(e.ts.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.SetKey(token)
+	client.SetKey(e.agentKey(t, cookie, serverB))
 	cfgResp, err := client.Config(ctx, 0)
 	if err != nil {
 		t.Fatalf("config poll: %v", err)
@@ -503,23 +419,11 @@ func TestWarpAccountProbeFlow(t *testing.T) {
 	serverID := e.seedServer(t, "jp-edge")
 	token := e.agentKey(t, cookie, serverID)
 
-	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("warp-probe-acc"), cookie)
+	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("warp-probe-acc", serverID), cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create account: %d %s", resp.StatusCode, body)
 	}
 	accountID := int64(jsonMap(t, body)["id"].(float64))
-
-	// Bind to an active node on jp-edge so agent offer includes endpoint_tag.
-	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "w.example.com", "name": "n-warp",
-		"protocol": "shadowsocks", "port": 14001,
-		"settings":              map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
-		"chain_warp_account_id": accountID,
-	}, cookie)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create bound node: %d %s", resp.StatusCode, body)
-	}
-	nodeID := int64(jsonMap(t, body)["id"].(float64))
 
 	// Unauthenticated probe must be 401.
 	resp, body = e.do(t, "POST", fmt.Sprintf("/api/warp-accounts/%d/probe", accountID), nil, nil)
@@ -575,7 +479,7 @@ func TestWarpAccountProbeFlow(t *testing.T) {
 		t.Fatalf("list accounts: %d %s", resp.StatusCode, body)
 	}
 	accDTO := jsonMap(t, body)["items"].([]any)[0].(map[string]any)
-	if accDTO["bound_server_id"] != float64(serverID) || accDTO["probe_run"] == nil {
+	if accDTO["server_id"] != float64(serverID) || accDTO["probe_run"] == nil {
 		t.Fatalf("expected bound_server_id=%d and active probe_run, got %s", serverID, body)
 	}
 
@@ -591,7 +495,7 @@ func TestWarpAccountProbeFlow(t *testing.T) {
 	if err := json.Unmarshal(pending.Runs[0].Params, &offerParams); err != nil {
 		t.Fatalf("decode offer params: %v", err)
 	}
-	if offerParams["private_key"] != warpTestPrivateKey || offerParams["endpoint_tag"] != fmt.Sprintf("warp-%d", nodeID) {
+	if offerParams["private_key"] != warpTestPrivateKey || offerParams["endpoint_tag"] != fmt.Sprintf("warp-%d", serverID) {
 		t.Fatalf("agent offer must carry decrypted wireguard params and live endpoint_tag: %+v", offerParams)
 	}
 
@@ -663,14 +567,15 @@ func TestWarpDetectionResultsRejectIDORAndMultipleItems(t *testing.T) {
 	ctx := context.Background()
 	serverID := e.seedServer(t, "idor-edge")
 	token := e.agentKey(t, cookie, serverID)
+	serverBID := e.seedServer(t, "idor-edge-2")
 
-	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("acc-a"), cookie)
+	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("acc-a", serverID), cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create acc-a: %d %s", resp.StatusCode, body)
 	}
 	accAID := int64(jsonMap(t, body)["id"].(float64))
 
-	resp, body = e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("acc-b"), cookie)
+	resp, body = e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("acc-b", serverBID), cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create acc-b: %d %s", resp.StatusCode, body)
 	}
@@ -793,27 +698,16 @@ func TestWarpExitFailClosedOnCorruptOrIncompleteAccount(t *testing.T) {
 			serverID := e.seedServer(t, "failclose")
 			token := e.agentKey(t, cookie, serverID)
 
-			resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("fc-acc"), cookie)
+			resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("fc-acc", serverID), cookie)
 			if resp.StatusCode != http.StatusCreated {
 				t.Fatalf("create account: %d %s", resp.StatusCode, body)
 			}
 			accountID := int64(jsonMap(t, body)["id"].(float64))
 
-			resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-				"server_id": serverID, "address": "fc.example.com", "name": "fc-node",
-				"protocol": "shadowsocks", "port": 15001,
-				"settings": map[string]any{
-					"cipher": "2022-blake3-aes-128-gcm",
-					"egress": map[string]any{
-						"default_exit": "warp",
-						"rules":        []map[string]any{{"exit": "direct", "rule_sets": []string{"cn"}}},
-					},
-				},
-				"chain_warp_account_id": accountID,
-			}, cookie)
-			if resp.StatusCode != http.StatusCreated {
-				t.Fatalf("create node: %d %s", resp.StatusCode, body)
-			}
+			nodeID := seedSSNode(t, e, cookie, serverID, "fc-node", 15001)
+			seedRuleSet(t, e, cookie, "fc-rs", []int64{nodeID}, warpExitBody(), []any{
+				map[string]any{"exit": map[string]any{"type": "direct"}, "rule_sets": []any{"cn"}},
+			})
 
 			tc.mutate(t, e, accountID)
 
@@ -848,7 +742,7 @@ func TestWarpUndecryptableSecretDoesNotStarvePendingDetections(t *testing.T) {
 	serverID := e.seedServer(t, "pending-edge")
 	token := e.agentKey(t, cookie, serverID)
 
-	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("corrupt-probe-acc"), cookie)
+	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("corrupt-probe-acc", serverID), cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create account: %d %s", resp.StatusCode, body)
 	}

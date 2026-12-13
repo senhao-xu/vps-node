@@ -133,21 +133,19 @@ type nodeDTO struct {
 	Server      nodeRefDTO `json:"server"`
 	// ServerStatus is the server's effective status (active/disabled/offline)
 	// computed at query time; empty when the caller has no server context.
-	ServerStatus string       `json:"server_status,omitempty"`
-	ChainNodeID  *int64       `json:"chain_node_id"`
-	ChainNode    *chainRefDTO `json:"chain_node"`
-	// ChainCustomNodeID/ChainCustomEntryKey select a single line inside a
-	// custom node source as the external chain exit; ChainCustomNodeName is a
-	// display-only join and empty when the caller has no source context.
-	ChainCustomNodeID   *int64 `json:"chain_custom_node_id"`
-	ChainCustomEntryKey string `json:"chain_custom_entry_key"`
-	ChainCustomNodeName string `json:"chain_custom_node_name"`
-	// ChainWarpAccountID chains the node's egress through a managed WARP
-	// tunnel; ChainWarpName is a display-only join, same caveat as above.
-	ChainWarpAccountID *int64       `json:"chain_warp_account_id"`
-	ChainWarpName      string       `json:"chain_warp_name"`
-	ChainWarp          *chainRefDTO `json:"chain_warp"`
-	CreatedAt          string       `json:"created_at"`
+	ServerStatus string `json:"server_status,omitempty"`
+	// RoutingRuleset identifies the effective traffic-split policy of the
+	// node (first enabled ruleset in position order containing it); nil when
+	// the node routes directly. Display-only.
+	RoutingRuleset *routingRulesetRefDTO `json:"routing_ruleset,omitempty"`
+	CreatedAt      string                `json:"created_at"`
+}
+
+// routingRulesetRefDTO is the display reference for a node's effective policy.
+type routingRulesetRefDTO struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
 }
 
 type nodeDetailDTO struct {
@@ -170,35 +168,28 @@ type nodeShareDTO struct {
 }
 
 func toNodeDTO(n repo.Node) nodeDTO {
-	dto := nodeDTO{
-		ID:                  n.ID,
-		ServerID:            n.ServerID,
-		Address:             n.Address,
-		IPv6Enabled:         n.IPv6Enabled,
-		IPv6Address:         n.IPv6Address,
-		Name:                n.Name,
-		Protocol:            n.Protocol,
-		SNI:                 n.SNI,
-		Port:                n.Port,
-		Rate:                n.Rate,
-		Tags:                nodeTags(n.Tags),
-		Status:              n.Status,
-		Server:              nodeRefDTO{ID: n.ServerID, Name: n.ServerName, IP: n.ServerIP, IPv6: n.ServerIPv6, ObservedIP: n.ServerObservedIP, ObservedIPv6: n.ServerObservedIPv6},
-		ChainNodeID:         n.ChainNodeID,
-		ChainCustomNodeID:   n.ChainCustomNodeID,
-		ChainCustomEntryKey: n.ChainCustomEntryKey,
-		ChainCustomNodeName: n.ChainCustomNodeName,
-		ChainWarpAccountID:  n.ChainWarpAccountID,
-		ChainWarpName:       n.ChainWarpName,
-		CreatedAt:           rfc3339(n.CreatedAt),
+	return nodeDTO{
+		ID:          n.ID,
+		ServerID:    n.ServerID,
+		Address:     n.Address,
+		IPv6Enabled: n.IPv6Enabled,
+		IPv6Address: n.IPv6Address,
+		Name:        n.Name,
+		Protocol:    n.Protocol,
+		SNI:         n.SNI,
+		Port:        n.Port,
+		Rate:        n.Rate,
+		Tags:        nodeTags(n.Tags),
+		Status:      n.Status,
+		Server:      nodeRefDTO{ID: n.ServerID, Name: n.ServerName, IP: n.ServerIP, IPv6: n.ServerIPv6, ObservedIP: n.ServerObservedIP, ObservedIPv6: n.ServerObservedIPv6},
+		RoutingRuleset: func() *routingRulesetRefDTO {
+			if n.RoutingRulesetID == 0 {
+				return nil
+			}
+			return &routingRulesetRefDTO{ID: n.RoutingRulesetID, Name: n.RoutingRulesetName, Enabled: n.RoutingRulesetEnabled}
+		}(),
+		CreatedAt: rfc3339(n.CreatedAt),
 	}
-	if n.ChainNodeID != nil && n.ChainNodeName != "" {
-		dto.ChainNode = &chainRefDTO{ID: *n.ChainNodeID, Name: n.ChainNodeName, ServerName: n.ChainServerName}
-	}
-	if n.ChainWarpAccountID != nil && n.ChainWarpName != "" {
-		dto.ChainWarp = &chainRefDTO{ID: *n.ChainWarpAccountID, Name: n.ChainWarpName}
-	}
-	return dto
 }
 
 func nodeTags(raw string) []string {

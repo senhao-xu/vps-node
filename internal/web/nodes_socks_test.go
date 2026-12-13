@@ -11,14 +11,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func createSocksNode(t *testing.T, e *testEnv, cookie *http.Cookie, serverID int64, name string, port int, chainNodeID any) int64 {
+func createSocksNode(t *testing.T, e *testEnv, cookie *http.Cookie, serverID int64, name string, port int) int64 {
 	t.Helper()
 	body := map[string]any{
 		"server_id": serverID, "address": name + ".example.com", "name": name,
 		"protocol": "socks", "port": port, "settings": map[string]any{},
-	}
-	if chainNodeID != nil {
-		body["chain_node_id"] = chainNodeID
 	}
 	resp, raw := e.do(t, "POST", "/api/nodes", body, cookie)
 	if resp.StatusCode != http.StatusCreated {
@@ -64,7 +61,7 @@ func TestSocksAgentConfigAndCredential(t *testing.T) {
 	cookie := e.login(t)
 	ctx := context.Background()
 	serverID := e.seedServer(t, "socks")
-	nodeID := createSocksNode(t, e, cookie, serverID, "socks", 1080, nil)
+	nodeID := createSocksNode(t, e, cookie, serverID, "socks", 1080)
 
 	userID := e.seedUser(t, "socks-user")
 	if err := e.repo.AuthorizeUserNode(ctx, userID, nodeID); err != nil {
@@ -105,7 +102,7 @@ func TestSocksSubscriptionOutput(t *testing.T) {
 	cookie := e.login(t)
 	ctx := context.Background()
 	serverID := e.seedServer(t, "sub")
-	nodeID := createSocksNode(t, e, cookie, serverID, "socks", 1080, nil)
+	nodeID := createSocksNode(t, e, cookie, serverID, "socks", 1080)
 
 	userID := e.seedUser(t, "sub-user")
 	if err := e.repo.AuthorizeUserNode(ctx, userID, nodeID); err != nil {
@@ -158,8 +155,9 @@ func TestSocksChainExitRendersOutbound(t *testing.T) {
 	serverA := e.seedServer(t, "entry-server")
 	serverB := e.seedServer(t, "exit-server")
 
-	exitID := createSocksNode(t, e, cookie, serverB, "socks-exit", 20001, nil)
-	entryID := seedSSNode(t, e, cookie, serverA, "entry", 10001, exitID)
+	exitID := createSocksNode(t, e, cookie, serverB, "socks-exit", 20001)
+	entryID := seedSSNode(t, e, cookie, serverA, "entry", 10001)
+	seedRuleSet(t, e, cookie, "exit-via-socks", []int64{entryID}, managedExitBody(exitID), nil)
 
 	keyA := e.agentKey(t, cookie, serverA)
 	resp, body := e.doAgent(t, "GET", "/api/agent/config?version=0", nil, keyA)
@@ -170,7 +168,7 @@ func TestSocksChainExitRendersOutbound(t *testing.T) {
 	var chain map[string]any
 	for _, raw := range config["outbounds"].([]any) {
 		ob := raw.(map[string]any)
-		if ob["tag"] == fmt.Sprintf("chain-%d", entryID) {
+		if ob["tag"] == fmt.Sprintf("exit-managed-%d", exitID) {
 			chain = ob
 		}
 	}

@@ -87,25 +87,9 @@ var nodeSettingsSchemas = map[string]map[string]settingField{
 	},
 }
 
-// egressSettingsField injects the protocol-independent egress policy section
-// into every protocol's schema at init: an entry node of any inbound type can
-// route its matched traffic through a WARP account.
-func egressSettingsField(value any) (any, error) {
-	egress, err := singbox.ParseEgress(value)
-	if err != nil {
-		return nil, errValidation(err.Error())
-	}
-	return egress.Normalize(), nil
-}
-
 func init() {
-	for protocol, schema := range nodeSettingsSchemas {
-		if schema == nil {
-			nodeSettingsSchemas[protocol] = map[string]settingField{"egress": {validate: egressSettingsField}}
-			continue
-		}
-		schema["egress"] = settingField{validate: egressSettingsField}
-	}
+	// Protocol schemas are static tables; no cross-protocol injection is
+	// needed anymore (the former egress section lives in routing rulesets).
 }
 
 func (h *Handler) buildNodeSettings(protocol string, raw json.RawMessage, currentSettings string, currentSecret []byte) (string, []byte, error) {

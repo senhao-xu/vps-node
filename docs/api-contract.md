@@ -519,10 +519,10 @@ Detection overview for one server: the recent runs plus the latest stored snapsh
 Query (all optional, combinable): `server_id` (exact match), `protocol` (`shadowsocks|vless|hysteria2|anytls|socks|http|snell`), `status` (`active|disabled`), `q` (case-insensitive substring match on node name), plus `page` / `page_size`. Invalid enum values return `400 invalid_request`. Paginated node DTOs:
 
 ```json
-{ "id": 1, "server_id": 1, "address": "hk01.example.com", "ipv6_enabled": false, "ipv6_address": "", "name": "HK-SS", "protocol": "shadowsocks", "sni": "", "port": 8388, "rate": 1, "tags": [], "status": "active", "server": { "id": 1, "name": "HK-1", "ip": "103.21.244.18", "ipv6": "2001:db8::1", "observed_ip": "103.21.244.18" }, "chain_node_id": null, "chain_node": null, "chain_custom_node_id": null, "chain_custom_entry_key": "", "chain_custom_node_name": "", "created_at": "..." }
+{ "id": 1, "server_id": 1, "address": "hk01.example.com", "ipv6_enabled": false, "ipv6_address": "", "name": "HK-SS", "protocol": "shadowsocks", "sni": "", "port": 8388, "rate": 1, "tags": [], "status": "active", "server": { "id": 1, "name": "HK-1", "ip": "103.21.244.18", "ipv6": "2001:db8::1", "observed_ip": "103.21.244.18" }, "routing_ruleset": { "id": 1, "name": "cn-direct-ai-warp", "enabled": true }, "created_at": "..." }
 ```
 
-Every node DTO carries `server: { id, name, ip, ipv6, observed_ip }` referencing its owning server. The address fields let the admin node list label the server's configured or observed IPv4/IPv6 families even when the node connection address is a domain. `address` is the user-facing connection host used to render subscriptions. `sni` is the safe display value extracted from `reality_settings.server_name` or `tls.server_name` without exposing protocol secrets. `rate` is the traffic multiplier (default `1`) and `tags` is a string array. `ipv6_enabled` (default `false`) advertises an extra IPv6 entry in subscriptions and `ipv6_address` is its connection host (an IPv6 literal or a domain resolving to AAAA); when empty or disabled the subscription renders only `address`. `chain_node_id` links the node to another managed node (any server) used as its chain exit; when set, the DTO also carries `chain_node: { id, name, server_name }` for display. `chain_custom_node_id` + `chain_custom_entry_key` select a single line inside a custom node source as the external chain exit; when set, the DTO also carries the display-only `chain_custom_node_name`. `chain_warp_account_id` links the node to a managed Cloudflare WARP tunnel (`/api/warp-accounts`) used as its egress: all traffic of that node exits through the WARP tunnel, and the DTO carries `chain_warp_account_id`, `chain_warp_name` and `chain_warp: { id, name }` for display. The three chain targets are mutually exclusive (`422 validation` when more than one is set). Chained nodes are transparent to subscriptions (only the entry node is rendered).
+Every node DTO carries `server: { id, name, ip, ipv6, observed_ip }` referencing its owning server. The address fields let the admin node list label the server's configured or observed IPv4/IPv6 families even when the node connection address is a domain. `address` is the user-facing connection host used to render subscriptions. `sni` is the safe display value extracted from `reality_settings.server_name` or `tls.server_name` without exposing protocol secrets. `rate` is the traffic multiplier (default `1`) and `tags` is a string array. `ipv6_enabled` (default `false`) advertises an extra IPv6 entry in subscriptions and `ipv6_address` is its connection host (an IPv6 literal or a domain resolving to AAAA); when empty or disabled the subscription renders only `address`. `routing_ruleset` is the display-only reference to the node's **effective traffic-split policy** (see Routing Rulesets): the first enabled ruleset in position order containing the node. It is omitted when the node belongs to no enabled ruleset (direct routing). Nodes no longer carry per-node exit fields — exits live entirely in routing rulesets. Nodes are transparent to subscriptions (only the node itself is rendered).
 
 Protocol secrets are never exposed.
 
@@ -536,18 +536,12 @@ Protocol secrets are never exposed.
 
 `settings` is the protocol settings object, validated against a per-protocol allowlist; unknown keys in a validated section return `422 validation`, and validated sections deep-merge leaf by leaf. The reserved free-form sections `tls_settings`, `network_settings`, `multiplex`, `utls` (vless) and `obfs_settings` (shadowsocks) accept arbitrary JSON objects: a supplied section replaces the stored one as a whole, is preserved verbatim, and is never rendered, so it is an extension placeholder rather than runtime configuration. Public values are stored in `nodes.protocol_settings`; private material is encrypted at rest by Panel and never echoed.
 
-`chain_node_id` is an optional id of another managed node used as this node's chain exit. The target must exist and be `active`, must not be the node itself, and must not close a chain loop (A→B→A at any depth) — violations return `422 validation`. Setting or clearing the link bumps the revisions of both the entry and the exit server. The exit node's inbound carries a derived pseudo user (`relay-<entry server id>`) whose traffic is never attributed to a panel user.
-
-`chain_custom_node_id` + `chain_custom_entry_key` select a **single line inside a custom node source** (external exit) instead of a managed node; the two targeting modes are mutually exclusive (`422 validation` when both are non-null). The source must exist and be `active` (`422` otherwise) and the key must be the 64-character lowercase hex entry `key` from `GET /api/custom-nodes/:id/nodes` (`422` otherwise). The entry-node agent dials the external server with the line's own credentials (no relay user is injected, no panel-side traffic/device/visit accounting for the exit hop); entries the renderer cannot resolve (missing/changed key, disabled source, no subscription cache, unsupported type) fall back to a direct outbound. Only the entry node's owning server revision is bumped (there is no managed exit server).
-
-`chain_warp_account_id` selects a **WARP egress** (`/api/warp-accounts`) instead of a managed node or a custom line — the third mutually exclusive target (`422 validation` when more than one is set). The account must exist (`422` otherwise). The node's whole egress is a wireguard endpoint whose tunnel parameters come from the account; a paused or revoked account fail-closes the matched traffic by design (no direct fallback), and an unresolvable account at config-build time degrades that node to the direct outbound. Only the entry node's owning server revision is bumped.
-
 - `shadowsocks`: required `cipher` (one of `2022-blake3-aes-128-gcm`, `2022-blake3-aes-256-gcm`); optional `obfs`, `obfs_settings`, `plugin`, `plugin_opts`; optional secret `password` (server password, otherwise derived).
 - `vless`: required secret `private_key` (X25519, 32 decoded bytes) and `reality_settings.server_name`; `tls` (integer, must be `2`), `reality_settings.server_port` (1-65535, default `443`), `reality_settings.short_id` (even-length hex of at most 16 characters), `reality_settings.allow_insecure`, `flow` (empty or `xtls-rprx-vision`), `network` (empty or `tcp`), `tls_settings`, `network_settings`, `multiplex`, `utls` are optional. `reality_settings.public_key` is derived from `private_key`; a contradicting value returns `422 validation`.
 - `hysteria2`: required secret `certificate`/`private_key` (matching PEM pair covering `tls.server_name`) and `tls.server_name`; optional secret `password`, `version` (integer, must be `2`), `bandwidth{up,down}` (non-negative integers), `obfs{open,type,password}` (`type` empty or `salamander`, `password` at most 64 characters), `tls.allow_insecure`, and `hop_interval` (`start-end`, ports within 1-65535; subscription-only, never rendered into the inbound; send an empty string to clear a saved range).
 - `anytls`: required secret `certificate`/`private_key` (matching PEM pair covering `tls.server_name`) and `tls.server_name`; optional secret `password`, `tls.allow_insecure`, and `padding_scheme` (string or array of strings).
 - `socks`: no protocol settings — `settings` must be `{}` (or omitted) and any supplied key returns `422 validation`. Each authorized user authenticates on the inbound with `username = u-<user id>` and `password = <user uuid>`; the sing-box inbound type is `socks` and the shared link scheme/Clash type are `socks` / `socks5`.
-- `http`: optional TLS — a plaintext HTTP proxy accepts `{}` (or omitted); supplying TLS requires `tls.server_name` together with the secret `certificate`/`private_key` (matching PEM pair covering `tls.server_name`, validated exactly like hysteria2/anytls), plus optional `tls.allow_insecure` (client-side only). Supplying only a server name, only part of the pair, or a mismatched pair returns `422 validation`. Each authorized user authenticates with `username = u-<user id>` and `password = <user uuid>`; the sing-box inbound / Clash proxy type are both `http`, and the sing-box outbound type for chain exits is `http`. Once TLS is enabled it cannot be reverted to plaintext through the UI (blank secret fields keep the stored value).
+- `http`: optional TLS — a plaintext HTTP proxy accepts `{}` (or omitted); supplying TLS requires `tls.server_name` together with the secret `certificate`/`private_key` (matching PEM pair covering `tls.server_name`, validated exactly like hysteria2/anytls), plus optional `tls.allow_insecure` (client-side only). Supplying only a server name, only part of the pair, or a mismatched pair returns `422 validation`. Each authorized user authenticates with `username = u-<user id>` and `password = <user uuid>`; the sing-box inbound / Clash proxy type are both `http`. Once TLS is enabled it cannot be reverted to plaintext through the UI (blank secret fields keep the stored value).
 - `snell`: Snell **v6 only, multi-user always on**. Required secret `psk` (12-255 characters, AES-GCM encrypted at rest, never echoed); optional plain `mode` (`default|unshaped|unsafe-raw`, default `default`, only rendered when non-default). No TLS/obfs fields. The sing-box inbound renders `version: 6`, the `psk`, and a named `users` array — each authorized user as `{name: "u-<user id>", userkey: "<user uuid>"}` and one relay pseudo user `{name: "relay-<entry server id>", userkey: <derived>}` per chaining entry server (traffic attribution uses `users[].name`; an inbound with no users at all degrades to shared-psk mode). The chain-exit outbound mirrors `psk`/`mode` with the derived `userkey` and carries no TLS. Client compatibility: mihomo needs a recent core (v6 `userkey`); Surge/Stash cannot use multi-user snell; sing-box-family clients work. Subscriptions render `snell://<psk>@host:port?version=6&mode=<mode>&userkey=<user uuid>#<name>` (`userkey` is a panel extension, not a standard parameter) and Clash `{type: snell, psk, version: 6, userkey, mode, udp: true}`; template placeholder `__SNELL_PROXIES__`.
 
 Response `201`: node DTO.
@@ -574,7 +568,7 @@ Response `200`: node DTO plus `user_count`, `online_users`, `server: { id, name 
 
 ### PUT /api/nodes/:id
 
-Partial update of `address`, `ipv6_enabled`, `ipv6_address`, `name`, `protocol`, `port`, `rate`, `tags`, `settings`, `status`, `chain_node_id`, `chain_custom_node_id`, `chain_custom_entry_key`. Omitted `protocol` keeps the current protocol. Changing it validates `settings` as a fresh configuration for the new protocol and discards all settings and encrypted secrets from the old protocol; required new-protocol fields must be supplied. The node id, user assignments, and chain references are retained. `chain_node_id` and `chain_custom_node_id` are each tri-state: omitting the field keeps the current target, `null` clears it, and an id sets it (same validation as create). They are mutually exclusive — explicitly setting both to an id returns `422 validation`; setting either one to an id clears the other. `chain_custom_entry_key` accompanies a `chain_custom_node_id` (required valid 64-hex when a source is set, empty when no custom target) and is preserved when the field is omitted alongside an unchanged source. When the protocol is unchanged, settings are merged section by section; omitted public fields and secrets remain unchanged, and `certificate`/`private_key` must be replaced as a pair. A supplied reserved free-form section (`tls_settings`/`network_settings`/`multiplex`/`utls`/`obfs_settings`) replaces its stored value as a whole. Response `200`: node DTO. Changes bump the owning server revision; managed chain changes additionally bump the old and new exit servers, and updating a node bumps every server whose nodes chain through it. External exits only affect the entry node's own server. Enabling a node whose port is already used by an active node on the same server returns `409 conflict`.
+Partial update of `address`, `ipv6_enabled`, `ipv6_address`, `name`, `protocol`, `port`, `rate`, `tags`, `settings`, `status`. Omitted `protocol` keeps the current protocol. Changing it validates `settings` as a fresh configuration for the new protocol and discards all settings and encrypted secrets from the old protocol; required new-protocol fields must be supplied. The node id, user assignments, and routing ruleset bindings are retained (bindings live in routing rulesets and are managed there, not here). When the protocol is unchanged, settings are merged section by section; omitted public fields and secrets remain unchanged, and `certificate`/`private_key` must be replaced as a pair. A supplied reserved free-form section (`tls_settings`/`network_settings`/`multiplex`/`utls`/`obfs_settings`) replaces its stored value as a whole. Response `200`: node DTO. Changes bump the owning server revision plus every server owning a node bound to an enabled ruleset that references this node as a managed exit (its outbound re-renders). Enabling a node whose port is already used by an active node on the same server returns `409 conflict`.
 
 ### POST /api/nodes/:id/copy
 
@@ -586,11 +580,54 @@ Read-only preview of one node's share link(s) for a chosen user. Query: `user_id
 
 ### DELETE /api/nodes/:id
 
-Response `200`: `{}`. Removes `user_nodes` for this node; bumps server revision so agents drop the service. A node that is referenced as another node's chain exit cannot be deleted: `DELETE` returns `409 conflict` with a message naming the referencing nodes, which must be unlinked first.
+Response `200`: `{}`. Removes `user_nodes` for this node (routing ruleset bindings cascade with it); bumps server revision so agents drop the service. A node that is still referenced as a managed routing exit cannot be deleted: `DELETE` returns `409 conflict`; retarget the referencing rulesets first.
+
+## Routing Rulesets
+
+Standalone ordered traffic-split policies (分流规则). Each ruleset binds inbound nodes and routes their traffic through ordered rules; a node's **effective policy** is the first enabled ruleset in position order containing it, and unbound nodes route directly (`route.final = direct`). Exits resolve to four target kinds: `direct`, a `managed` node (relay-credentialed protocol-client outbound), a `custom` line (pre-built outbound from a custom node source's stored content — no network IO), or the server's own `warp` tunnel (the account bound to the traffic's server via `/api/warp-accounts`; no per-exit account parameter). WARP unavailability (no bound account, paused, revoked, corrupt) fail-closes WARP-targeted rules with `action: reject` — never a direct fallback — while direct rules stay active. Unresolvable managed/custom targets skip their rules so the next rule, the default exit, or `direct` takes over. Rendered configs keep the standard sing-box shape; the renderer contract version is `singbox-render-v4`.
+
+### GET /api/routing-rulesets
+
+Response `200`: `{ "items": [ruleset] }`, ordered by `position`, then `id`:
+
+```json
+{
+  "id": 1, "name": "cn-direct-ai-warp", "enabled": true, "position": 0,
+  "node_ids": [3, 7],
+  "default_exit": { "type": "warp" },
+  "rules": [
+    { "exit": { "type": "managed", "node_id": 5 }, "rule_sets": ["openai"], "domains_suffix": [], "geoip": [], "ip_cidr": [], "ip_is_private": false },
+    { "exit": { "type": "custom", "custom_node_id": 2, "entry_key": "<64-hex>" }, "rule_sets": ["netflix"], "domains_suffix": ["example.com"], "geoip": [], "ip_cidr": ["10.0.0.0/8"], "ip_is_private": true }
+  ],
+  "created_at": "...", "updated_at": "..."
+}
+```
+
+Matchers (`rule_sets` geosite presets, `geoip` country codes, `domains_suffix`, `ip_cidr`, `ip_is_private`) are OR-ed within a rule and validated against the same allowlists the former per-node egress policy used (12 geosite + 6 geoip presets; at most 32 rules; at least one matcher per rule; lower-cased presets; masked CIDRs). `default_exit` supports `direct` and `warp` only. Unknown presets/fields, malformed domains or CIDRs and matcher-less rules return `422 validation`.
+
+### POST /api/routing-rulesets
+
+Body: `{ "name", "enabled"?, "node_ids"?, "default_exit", "rules"? }`. `name` is required (1-128 characters); `node_ids` entries must reference existing nodes (disabled nodes are allowed — pre-provisioning); exit targets are validated for existence and status (`managed` node and `custom` source must exist and be `active`, `422 validation` otherwise). A ruleset that would close a routing loop (its managed exits reach one of its own bound nodes through enabled rulesets, any depth) returns `422 validation`. Response `201`: the ruleset DTO. Creation bumps the bound nodes' servers and the managed exit targets' servers (relay pseudo users appear on the exit inbounds).
+
+### GET /api/routing-rulesets/:id
+
+Response `200`: the ruleset DTO. Unknown id → `404 not_found`.
+
+### PUT /api/routing-rulesets/:id
+
+Full replace of `name`, `enabled`, `node_ids`, `default_exit`, `rules` (same validation as create; cycle checks re-run in the write transaction). Response `200`: the DTO. Bumps the union of the old and new bound servers and managed exit target servers.
+
+### PUT /api/routing-rulesets/order
+
+Body: `{ "ids": [<ruleset id>] }` — list order assigns positions. Ordering decides which ruleset wins for nodes bound to several, so every bound node's server is bumped. Empty list → `422 validation`; unknown id → `404 not_found`.
+
+### DELETE /api/routing-rulesets/:id
+
+Response `200`: `{}`. Bindings cascade (the nodes fall back to direct) and the affected servers are bumped. Deleting a ruleset never dangles references: exits point from rulesets at nodes/sources, never the other way.
 
 ## WARP Accounts
 
-Admin-managed Cloudflare WARP (WireGuard) tunnel accounts. Nodes chain their egress through one via `chain_warp_account_id` (see the node create/update docs); an account is bound to at most one node at a time (partial unique index; binding a second node returns a constraint error). Tunnel secrets (`private_key`, `access_token`, `license_key`) are AES-GCM encrypted at rest in `secret_enc` and never echoed; every other field is public.
+Admin-managed Cloudflare WARP (WireGuard) tunnel accounts, bound at the **server level**: one server holds at most one account (partial unique index; binding a second returns `409 conflict`), so a machine never runs two tunnels with the same credentials concurrently (Cloudflare kicks competing sessions). Routing rulesets exit through the account bound to the traffic's own server (see Routing Rulesets). Tunnel secrets (`private_key`, `access_token`, `license_key`) are AES-GCM encrypted at rest in `secret_enc` and never echoed; every other field is public. Deleting a server releases its account back to the pool unbound.
 
 ### GET /api/warp-accounts
 
@@ -600,11 +637,11 @@ Response `200`: `{ "items": [account] }`, ordered by id:
 { "id": 1, "name": "warp-exit-1", "device_id": "", "reserved": "1,2,3", "address_v4": "172.16.0.2/32", "address_v6": "2606:4700:110:8b36::1/128", "peer_public_key": "bmXOC+…", "endpoint": "engage.cloudflareclient.com", "endpoint_port": 2408, "status": "active", "has_license": false, "bound_node_id": null, "created_at": "...", "updated_at": "..." }
 ```
 
-`reserved` is the comma-separated Cloudflare `client_id` bytes (rendered into the wireguard peer's `reserved` array; empty means the profile carried none and the tunnel may not connect). `bound_node_id` is the node currently chained to the account (null = free). `has_license` reports a stored WARP+ license key without revealing it.
+`reserved` is the comma-separated Cloudflare `client_id` bytes (rendered into the wireguard peer's `reserved` array; empty means the profile carried none and the tunnel may not connect). `server_id` is the server the account is bound to (null = free pool account). `has_license` reports a stored WARP+ license key without revealing it.
 
 ### POST /api/warp-accounts/register
 
-Registers a Cloudflare WARP device on the admin's click (an anonymous device registration, the same call the 1.1.1.1 app makes — clicking the button surfaces acceptance of [Cloudflare's application terms](https://www.cloudflare.com/application/terms/)). Body: `{ "name": "warp-exit-1", "license_key": "…" }` (`name` required; `license_key` optional).
+Registers a Cloudflare WARP device on the admin's click (an anonymous device registration, the same call the 1.1.1.1 app makes — clicking the button surfaces acceptance of [Cloudflare's application terms](https://www.cloudflare.com/application/terms/)). Body: `{ "name": "warp-exit-1", "server_id": 1, "license_key": "…" }` (`name` and `server_id` required — the account is born bound to its machine; unknown server → `422 validation`, a server that already holds an account → `409 conflict`).
 
 Flow: the panel generates a wireguard key pair, registers the device (HTTP 429 from `/reg` is retried twice with 3s/9s backoff, then `422 validation` names the rate limit), attaches the license key when supplied, and stores the account. The registration request constants (API version path, user agent, `CF-Client-Version` header) rotate across Cloudflare app releases; they default to the last wgcf-compatible values and can be overridden via the `warp_api_params` setting (JSON `{"api_version":…,"user_agent":…,"cf_client_version":…}`). Requests imitate the Android app with wgcf v2.3.0's TLS 1.2 ClientHello spec (the build that stopped Cloudflare from answering 429 to ordinary Go ClientHellos).
 
@@ -617,18 +654,18 @@ Manual creation (the wgcf-import path, and the fallback when live registration i
 Body (explicit fields win over parsed profile values):
 
 ```json
-{ "name": "warp-exit-1", "profile": "[Interface]\nPrivateKey = …\n…", "private_key": "…", "access_token": "…", "license_key": "…", "client_id": "base64", "reserved": "1,2,3", "address_v4": "172.16.0.2/32", "address_v6": "2606:4700:110:8b36::1/128", "peer_public_key": "…", "endpoint": "engage.cloudflareclient.com", "endpoint_port": 2408 }
+{ "name": "warp-exit-1", "server_id": 1, "profile": "[Interface]\nPrivateKey = …\n…", "private_key": "…", "access_token": "…", "license_key": "…", "client_id": "base64", "reserved": "1,2,3", "address_v4": "172.16.0.2/32", "address_v6": "2606:4700:110:8b36::1/128", "peer_public_key": "…", "endpoint": "engage.cloudflareclient.com", "endpoint_port": 2408 }
 ```
 
-`name` is required (1-128 characters). `profile`, when non-empty, is parsed as a wgcf profile — either `wgcf-profile.conf` (WireGuard INI; carries no `client_id`) or `wgcf-identity.json` (carries `client_id`, from which the reserved bytes are derived). `private_key` (base64 of 32 bytes) is required and validated; `peer_public_key` likewise when present; `reserved` is comma-separated bytes 0-255; `address_v4`/`address_v6` must be CIDR form; `endpoint` must be a hostname or IP; `endpoint_port` defaults to 2408 for parsed profiles and 0 (rendered as 2408) otherwise. Response `201`: the account DTO.
+`name` is required (1-128 characters) and `server_id` is required (the machine the tunnel runs on; unknown → `422 validation`, occupied → `409 conflict`). `profile`, when non-empty, is parsed as a wgcf profile — either `wgcf-profile.conf` (WireGuard INI; carries no `client_id`) or `wgcf-identity.json` (carries `client_id`, from which the reserved bytes are derived). `private_key` (base64 of 32 bytes) is required and validated; `peer_public_key` likewise when present; `reserved` is comma-separated bytes 0-255; `address_v4`/`address_v6` must be CIDR form; `endpoint` must be a hostname or IP; `endpoint_port` defaults to 2408 for parsed profiles and 0 (rendered as 2408) otherwise. Response `201`: the account DTO.
 
 ### PUT /api/warp-accounts/:id
 
-Partial update of `name`, `device_id`, `private_key`, `access_token`, `license_key`, `client_id`, `reserved`, `address_v4`, `address_v6`, `peer_public_key`, `endpoint`, `endpoint_port`, `status` (`active` | `paused` | `revoked`). Omitted secret fields keep their stored values. Response `200`: the account DTO. Any change bumps the revisions of every server owning a bound node (the tunnel reaches agents through rendered configs). `status: paused` fail-closes the bound node's WARP traffic by design.
+Partial update of `name`, `device_id`, `private_key`, `access_token`, `license_key`, `client_id`, `reserved`, `address_v4`, `address_v6`, `peer_public_key`, `endpoint`, `endpoint_port`, `status` (`active` | `paused` | `revoked`), `server_id` (tri-state: omitted keeps the binding, `null` releases back to the pool, a positive id rebinds — occupied server → `409 conflict`). Omitted secret fields keep their stored values. Response `200`: the account DTO. Any change bumps the bound (old and new, on rebind) server revisions (the tunnel reaches agents through rendered configs). `status: paused` fail-closes WARP-targeted traffic by design.
 
 ### DELETE /api/warp-accounts/:id
 
-Response `200`: `{}`. Deleting an account that still has a bound node returns `409 conflict`; unbind the node first (PUT `/api/nodes/:id` with `chain_warp_account_id: null`).
+Response `200`: `{}`. Deleting an account that is still bound to a server returns `409 conflict`; release it first (PUT with `server_id: null`).
 
 ### GET /api/warp-settings
 
@@ -641,12 +678,12 @@ Stores an override (settings key `warp_api_params`). Body `{ "api_version": "…
 ## Custom Nodes
 
 Admin-managed external nodes merged into subscription output. They never carry
-traffic/device statistics. Individual lines may also be selected as a managed entry node's
-**external chain exit** (`chain_custom_node_id` on the node): the entry agent dials the external
+traffic/device statistics. Individual lines may also serve as a routing ruleset's **custom exit**
+(the rule carries `{type: "custom", custom_node_id, entry_key}`): the entry agent dials the external
 server directly with the line's own credentials, so no relay user is injected and the exit hop is
 outside panel accounting. Adding/updating/removing such a reference keeps the source's own content
-untouched; only the entry node's server revision reacts to node changes, while source `PUT` bumps
-every server whose entries reference it and source `refresh` bumps them when the upstream content
+untouched; while a ruleset references it, source deletion returns `409 conflict`, source `PUT` bumps
+every server bound to the referencing ruleset and source `refresh` bumps them when the upstream content
 actually changed (write + bump share one transaction).
 
 ### GET /api/custom-nodes
@@ -694,9 +731,9 @@ list with `has_cache=false` and `traffic=null` rather than fetching upstream. Un
 ```
 
 `type` is the Clash proxy type (`ss`/`vless`/`hysteria2`/`anytls`/`http`/`trojan`/`vmess`/`snell`). `chain_supported`
-reports whether the type can be converted into a sing-box chain outbound (`ss`/`vless`/`trojan`/
+reports whether the type can be converted into a sing-box outbound (`ss`/`vless`/`trojan`/
 `vmess`/`hysteria2`/`anytls`/`snell`/`socks5`/`http`); unsupported entries are still renderable in subscriptions
-but cannot be chosen as an external chain exit and are greyed out by the node form. `name` and
+but cannot be chosen as a routing custom exit and are greyed out by the ruleset form. `name` and
 `server` report the effective values after any admin override, while `original_name` and
 `original_server` carry the un-overridden source values and `has_override` reports whether an
 override row is active for this `key`. Entries
@@ -1051,7 +1088,7 @@ Returns the server-scoped rendered configuration. Before comparing revisions, th
 {
   "status": "updated",
   "revision": 1024,
-  "renderer_version": "singbox-render-v3",
+  "renderer_version": "singbox-render-v4",
   "config": { "singbox": { } },
   "users": [
     {

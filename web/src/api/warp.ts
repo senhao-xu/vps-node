@@ -11,7 +11,7 @@ export function createWarpAccount(input: CreateWarpAccountInput): Promise<WarpAc
 
 /** 面板向 Cloudflare 注册匿名设备（条款接受由 UI 文案承担）。license_error 非空 = key 被拒，账户以免费档保留。 */
 export function registerWarpAccount(
-  input: { name: string; license_key?: string },
+  input: { name: string; license_key?: string; server_id: number },
 ): Promise<WarpAccount & { license_error?: string }> {
   return request<WarpAccount & { license_error?: string }>('/api/warp-accounts/register', {
     method: 'POST',

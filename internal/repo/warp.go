@@ -13,10 +13,14 @@ const (
 	WarpAccountStatusRevoked = "revoked"
 )
 
-// ErrWarpAccountBound is returned when deleting an account that still has a
-// node chained to it. Callers map it to 409.
-var ErrWarpAccountBound = errors.New("warp account is still bound to a node")
+// ErrWarpAccountBound is returned when deleting an account that is still
+// bound to a server. Callers map it to 409.
+var ErrWarpAccountBound = errors.New("warp account is still bound to a server")
 
+// WarpAccount is one panel-managed Cloudflare WARP (WireGuard) tunnel
+// credential set. Accounts bind at the SERVER level: each machine holds at
+// most one tunnel, so the same account is never used concurrently from
+// several agents (Cloudflare kicks competing sessions).
 type WarpAccount struct {
 	ID            int64
 	Name          string
@@ -29,8 +33,11 @@ type WarpAccount struct {
 	Endpoint      string
 	EndpointPort  int
 	Status        string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// ServerID is the machine the account is bound to (nil = unbound pool
+	// account; released automatically when the server is deleted).
+	ServerID  *int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 type NewWarpAccount struct {
@@ -44,9 +51,10 @@ type NewWarpAccount struct {
 	Endpoint      string
 	EndpointPort  int
 	Status        string
+	ServerID      *int64
 }
 
-const warpAccountSelect = `SELECT id, name, device_id, secret_enc, reserved, address_v4, address_v6, peer_public_key, endpoint, endpoint_port, status, created_at, updated_at FROM warp_accounts`
+const warpAccountSelect = `SELECT id, name, device_id, secret_enc, reserved, address_v4, address_v6, peer_public_key, endpoint, endpoint_port, status, server_id, created_at, updated_at FROM warp_accounts`
 
 func scanWarpAccountFunc(scan func(dest ...any) error) (WarpAccount, error) {
 	var (
@@ -54,13 +62,18 @@ func scanWarpAccountFunc(scan func(dest ...any) error) (WarpAccount, error) {
 		createdAt    int64
 		updatedAt    int64
 		endpointPort int
+		serverID     sql.NullInt64
 	)
 	if err := scan(&acc.ID, &acc.Name, &acc.DeviceID, &acc.SecretEnc, &acc.Reserved,
 		&acc.AddressV4, &acc.AddressV6, &acc.PeerPublicKey, &acc.Endpoint, &endpointPort,
-		&acc.Status, &createdAt, &updatedAt); err != nil {
+		&acc.Status, &serverID, &createdAt, &updatedAt); err != nil {
 		return WarpAccount{}, mapErr(err)
 	}
 	acc.EndpointPort = endpointPort
+	if serverID.Valid {
+		id := serverID.Int64
+		acc.ServerID = &id
+	}
 	acc.CreatedAt = toTime(createdAt)
 	acc.UpdatedAt = toTime(updatedAt)
 	return acc, nil
@@ -70,18 +83,30 @@ func (r *Repo) CreateWarpAccount(ctx context.Context, acc NewWarpAccount) (int64
 	if acc.Status == "" {
 		acc.Status = WarpAccountStatusActive
 	}
-	now := nowUnix()
-	res, err := r.DB.ExecContext(ctx,
-		`INSERT INTO warp_accounts (name, device_id, secret_enc, reserved, address_v4, address_v6, peer_public_key, endpoint, endpoint_port, status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		acc.Name, acc.DeviceID, acc.SecretEnc, acc.Reserved, acc.AddressV4, acc.AddressV6,
-		acc.PeerPublicKey, acc.Endpoint, acc.EndpointPort, acc.Status, now, now)
+	var id int64
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		now := nowUnix()
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO warp_accounts (name, device_id, secret_enc, reserved, address_v4, address_v6, peer_public_key, endpoint, endpoint_port, status, server_id, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			acc.Name, acc.DeviceID, acc.SecretEnc, acc.Reserved, acc.AddressV4, acc.AddressV6,
+			acc.PeerPublicKey, acc.Endpoint, acc.EndpointPort, acc.Status, acc.ServerID, now, now)
+		if err != nil {
+			return mapErr(err)
+		}
+		id, err = res.LastInsertId()
+		if err != nil {
+			return mapErr(err)
+		}
+		// The tunnel appears in the bound server's rendered config, so its
+		// agent must resync immediately.
+		if acc.ServerID != nil && *acc.ServerID > 0 {
+			return bumpRevisionExec(ctx, tx, *acc.ServerID)
+		}
+		return nil
+	})
 	if err != nil {
-		return 0, mapErr(err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, mapErr(err)
+		return 0, err
 	}
 	BumpContentEpoch()
 	return id, nil
@@ -110,28 +135,28 @@ func (r *Repo) ListWarpAccounts(ctx context.Context) ([]WarpAccount, error) {
 	return accounts, rows.Err()
 }
 
-// GetWarpAccountByNode returns the account bound to nodeID, or ErrNotFound
-// when the node has no WARP exit.
-func (r *Repo) GetWarpAccountByNode(ctx context.Context, nodeID int64) (WarpAccount, error) {
-	row := r.DB.QueryRowContext(ctx,
-		`SELECT wa.id, wa.name, wa.device_id, wa.secret_enc, wa.reserved, wa.address_v4, wa.address_v6, wa.peer_public_key, wa.endpoint, wa.endpoint_port, wa.status, wa.created_at, wa.updated_at
-		 FROM warp_accounts wa JOIN nodes n ON n.chain_warp_account_id = wa.id WHERE n.id = ?`, nodeID)
+// GetWarpAccountByServer returns the account bound to the server, or
+// ErrNotFound when the machine has no WARP tunnel.
+func (r *Repo) GetWarpAccountByServer(ctx context.Context, serverID int64) (WarpAccount, error) {
+	row := r.DB.QueryRowContext(ctx, warpAccountSelect+` WHERE server_id = ?`, serverID)
 	return scanWarpAccountFunc(row.Scan)
 }
 
-// UpdateWarpAccountAndBump patches the account and bumps every server owning
-// a node bound to it: the tunnel parameters reach agents through rendered
-// configs, so any field change must refresh the bound nodes.
+// UpdateWarpAccountAndBump patches the account and bumps the bound server:
+// the tunnel parameters reach the agent through the rendered config, so any
+// field change must refresh it. A server_id change bumps both the old and the
+// new server; the partial unique index rejects double bindings with a
+// unique-constraint error the handler maps to 409.
 func (r *Repo) UpdateWarpAccountAndBump(ctx context.Context, id int64, acc NewWarpAccount, status *string, secretEnc []byte) error {
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		servers, err := r.listServersByWarpAccountExec(ctx, tx, id)
+		var current WarpAccount
+		row := tx.QueryRowContext(ctx, warpAccountSelect+` WHERE id = ?`, id)
+		var err error
+		current, err = scanWarpAccountFunc(row.Scan)
 		if err != nil {
 			return err
 		}
-		currentStatus, err := warpAccountStatusExec(ctx, tx, id)
-		if err != nil {
-			return err
-		}
+		currentStatus := current.Status
 		if status == nil {
 			status = &currentStatus
 		}
@@ -142,14 +167,14 @@ func (r *Repo) UpdateWarpAccountAndBump(ctx context.Context, id int64, acc NewWa
 				secretValue = secretEnc
 			}
 			res, err = tx.ExecContext(ctx,
-				`UPDATE warp_accounts SET name = ?, device_id = ?, secret_enc = ?, reserved = ?, address_v4 = ?, address_v6 = ?, peer_public_key = ?, endpoint = ?, endpoint_port = ?, status = ?, updated_at = ? WHERE id = ?`,
+				`UPDATE warp_accounts SET name = ?, device_id = ?, secret_enc = ?, reserved = ?, address_v4 = ?, address_v6 = ?, peer_public_key = ?, endpoint = ?, endpoint_port = ?, status = ?, server_id = ?, updated_at = ? WHERE id = ?`,
 				acc.Name, acc.DeviceID, secretValue, acc.Reserved, acc.AddressV4, acc.AddressV6,
-				acc.PeerPublicKey, acc.Endpoint, acc.EndpointPort, *status, nowUnix(), id)
+				acc.PeerPublicKey, acc.Endpoint, acc.EndpointPort, *status, acc.ServerID, nowUnix(), id)
 		} else {
 			res, err = tx.ExecContext(ctx,
-				`UPDATE warp_accounts SET name = ?, device_id = ?, reserved = ?, address_v4 = ?, address_v6 = ?, peer_public_key = ?, endpoint = ?, endpoint_port = ?, status = ?, updated_at = ? WHERE id = ?`,
+				`UPDATE warp_accounts SET name = ?, device_id = ?, reserved = ?, address_v4 = ?, address_v6 = ?, peer_public_key = ?, endpoint = ?, endpoint_port = ?, status = ?, server_id = ?, updated_at = ? WHERE id = ?`,
 				acc.Name, acc.DeviceID, acc.Reserved, acc.AddressV4, acc.AddressV6,
-				acc.PeerPublicKey, acc.Endpoint, acc.EndpointPort, *status, nowUnix(), id)
+				acc.PeerPublicKey, acc.Endpoint, acc.EndpointPort, *status, acc.ServerID, nowUnix(), id)
 		}
 		if err != nil {
 			return mapErr(err)
@@ -157,7 +182,14 @@ func (r *Repo) UpdateWarpAccountAndBump(ctx context.Context, id int64, acc NewWa
 		if rowsAffected(res) == 0 {
 			return ErrNotFound
 		}
-		return bumpServersExec(ctx, tx, servers...)
+		affected := []int64{}
+		if current.ServerID != nil {
+			affected = append(affected, *current.ServerID)
+		}
+		if acc.ServerID != nil {
+			affected = append(affected, *acc.ServerID)
+		}
+		return bumpServersExec(ctx, tx, affected...)
 	})
 	if err != nil {
 		return err
@@ -167,12 +199,16 @@ func (r *Repo) UpdateWarpAccountAndBump(ctx context.Context, id int64, acc NewWa
 }
 
 // SetWarpAccountStatus flips only the status column (pause / revoke) and
-// bumps bound servers so agents tear the tunnel down or bring it back.
+// bumps the bound server so the agent tears the tunnel down (fail-close) or
+// brings it back.
 func (r *Repo) SetWarpAccountStatus(ctx context.Context, id int64, status string) error {
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		servers, err := r.listServersByWarpAccountExec(ctx, tx, id)
-		if err != nil {
-			return err
+		var serverID sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT server_id FROM warp_accounts WHERE id = ?`, id).Scan(&serverID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return mapErr(err)
 		}
 		res, err := tx.ExecContext(ctx,
 			`UPDATE warp_accounts SET status = ?, updated_at = ? WHERE id = ?`, status, nowUnix(), id)
@@ -182,7 +218,10 @@ func (r *Repo) SetWarpAccountStatus(ctx context.Context, id int64, status string
 		if rowsAffected(res) == 0 {
 			return ErrNotFound
 		}
-		return bumpServersExec(ctx, tx, servers...)
+		if serverID.Valid {
+			return bumpRevisionExec(ctx, tx, serverID.Int64)
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -191,16 +230,18 @@ func (r *Repo) SetWarpAccountStatus(ctx context.Context, id int64, status string
 	return nil
 }
 
-// DeleteWarpAccount removes the account unless a node is still chained to it
-// (ErrWarpAccountBound → 409). Unbinding the node first is the admin's move.
+// DeleteWarpAccount removes the account unless a server is still bound to it
+// (ErrWarpAccountBound → 409). Unbinding the server first is the admin's move.
 func (r *Repo) DeleteWarpAccount(ctx context.Context, id int64) error {
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		var bound int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM nodes WHERE chain_warp_account_id = ?`, id).Scan(&bound); err != nil {
+		var bound sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT server_id FROM warp_accounts WHERE id = ?`, id).Scan(&bound); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
 			return mapErr(err)
 		}
-		if bound > 0 {
+		if bound.Valid {
 			return ErrWarpAccountBound
 		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM warp_accounts WHERE id = ?`, id)
@@ -217,112 +258,4 @@ func (r *Repo) DeleteWarpAccount(ctx context.Context, id int64) error {
 	}
 	BumpContentEpoch()
 	return nil
-}
-
-func (r *Repo) listServersByWarpAccountExec(ctx context.Context, tx *sql.Tx, id int64) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx,
-		`SELECT DISTINCT n.server_id FROM nodes n WHERE n.chain_warp_account_id = ? ORDER BY n.server_id`, id)
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	defer rows.Close()
-
-	servers := []int64{}
-	for rows.Next() {
-		var serverID int64
-		if err := rows.Scan(&serverID); err != nil {
-			return nil, mapErr(err)
-		}
-		servers = append(servers, serverID)
-	}
-	return servers, rows.Err()
-}
-
-// ListWarpAccountBindings maps every bound account id to its node id, for
-// list-view badges and delete protection.
-func (r *Repo) ListWarpAccountBindings(ctx context.Context) (map[int64]int64, error) {
-	rows, err := r.DB.QueryContext(ctx,
-		`SELECT chain_warp_account_id, id FROM nodes WHERE chain_warp_account_id IS NOT NULL ORDER BY id`)
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	defer rows.Close()
-
-	bindings := map[int64]int64{}
-	for rows.Next() {
-		var accountID, nodeID int64
-		if err := rows.Scan(&accountID, &nodeID); err != nil {
-			return nil, mapErr(err)
-		}
-		bindings[accountID] = nodeID
-	}
-	return bindings, rows.Err()
-}
-
-type WarpAccountBinding struct {
-	NodeID   int64
-	ServerID int64
-	Status   string
-}
-
-// ListWarpAccountBindingDetails maps every bound account id to its node id,
-// owning server id, and node status.
-func (r *Repo) ListWarpAccountBindingDetails(ctx context.Context) (map[int64]WarpAccountBinding, error) {
-	rows, err := r.DB.QueryContext(ctx,
-		`SELECT chain_warp_account_id, id, server_id, status FROM nodes WHERE chain_warp_account_id IS NOT NULL ORDER BY id`)
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	defer rows.Close()
-
-	bindings := map[int64]WarpAccountBinding{}
-	for rows.Next() {
-		var accountID int64
-		var b WarpAccountBinding
-		if err := rows.Scan(&accountID, &b.NodeID, &b.ServerID, &b.Status); err != nil {
-			return nil, mapErr(err)
-		}
-		bindings[accountID] = b
-	}
-	return bindings, rows.Err()
-}
-
-// GetWarpAccountBinding returns the binding for accountID, or zero value when
-// the account is unbound.
-func (r *Repo) GetWarpAccountBinding(ctx context.Context, accountID int64) (WarpAccountBinding, bool, error) {
-	var b WarpAccountBinding
-	err := r.DB.QueryRowContext(ctx,
-		`SELECT id, server_id, status FROM nodes WHERE chain_warp_account_id = ? LIMIT 1`, accountID).
-		Scan(&b.NodeID, &b.ServerID, &b.Status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return WarpAccountBinding{}, false, nil
-	}
-	if err != nil {
-		return WarpAccountBinding{}, false, mapErr(err)
-	}
-	return b, true, nil
-}
-
-// GetWarpAccountBoundNodeID returns the node id currently chained to accountID,
-// or 0 when the account is unbound.
-func (r *Repo) GetWarpAccountBoundNodeID(ctx context.Context, accountID int64) (int64, error) {
-	var nodeID int64
-	err := r.DB.QueryRowContext(ctx,
-		`SELECT id FROM nodes WHERE chain_warp_account_id = ? LIMIT 1`, accountID).Scan(&nodeID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, mapErr(err)
-	}
-	return nodeID, nil
-}
-
-func warpAccountStatusExec(ctx context.Context, tx *sql.Tx, id int64) (string, error) {
-	var status string
-	err := tx.QueryRowContext(ctx, `SELECT status FROM warp_accounts WHERE id = ?`, id).Scan(&status)
-	if err != nil {
-		return "", mapErr(err)
-	}
-	return status, nil
 }

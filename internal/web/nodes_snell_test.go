@@ -159,12 +159,14 @@ func TestSnellChainExitRendering(t *testing.T) {
 	entryServer := e.seedServer(t, "entry")
 	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
 		"server_id": entryServer, "address": "entry.example.com", "name": "entry", "protocol": "shadowsocks", "port": 31101,
-		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"}, "chain_node_id": exitID,
+		"settings": map[string]any{"cipher": "2022-blake3-aes-128-gcm"},
 	}, cookie)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create entry: %d %s", resp.StatusCode, body)
 	}
 	entryID := int64(jsonMap(t, body)["id"].(float64))
+	seedRuleSet(t, e, cookie, "snell-exit-rs", []int64{entryID},
+		map[string]any{"type": "managed", "node_id": exitID}, nil)
 
 	// Exit side: the inbound carries the relay pseudo user with the derived userkey.
 	token := e.agentKey(t, cookie, exitServer)
@@ -205,7 +207,7 @@ func TestSnellChainExitRendering(t *testing.T) {
 	outbounds := m["config"].(map[string]any)["singbox"].(map[string]any)["outbounds"].([]any)
 	var chain map[string]any
 	for _, raw := range outbounds {
-		if ob := raw.(map[string]any); ob["tag"] == fmt.Sprintf("chain-%d", entryID) {
+		if ob := raw.(map[string]any); ob["tag"] == fmt.Sprintf("exit-managed-%d", exitID) {
 			chain = ob
 		}
 	}

@@ -17,7 +17,6 @@ import { listServers } from '@/api/servers'
 import { errorMessage } from '@/api/http'
 import type { Server, WarpAccount, WarpAccountStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
-import CopyText from '@/components/CopyText.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useToastStore } from '@/stores/toast'
@@ -46,6 +45,7 @@ let unmounted = false
 const onlineServers = computed(() => servers.value.filter((s) => s.status === 'active'))
 
 const form = ref({
+  server_id: 0 as number,
   name: '',
   profile: '',
   license_key: '',
@@ -100,12 +100,20 @@ async function register(): Promise<void> {
   registering.value = true
   error.value = ''
   try {
-    const input: { name: string; license_key?: string } = { name: form.value.name.trim() }
+    if (form.value.server_id < 1) {
+      error.value = '请选择绑定的服务器：一台服务器至多一个 WARP 隧道'
+      registering.value = false
+      return
+    }
+    const input: { name: string; license_key?: string; server_id: number } = {
+      name: form.value.name.trim(),
+      server_id: form.value.server_id,
+    }
     if (form.value.license_key.trim() !== '') input.license_key = form.value.license_key.trim()
     const account = await registerWarpAccount(input)
     if (unmounted) return
     showForm.value = false
-    form.value = { name: '', profile: '', license_key: '' }
+    form.value = { server_id: 0, name: '', profile: '', license_key: '' }
     await refresh()
     if (unmounted) return
     if (account.license_error) {
@@ -267,19 +275,41 @@ async function refresh(silent = false): Promise<void> {
   }
 }
 
+function serverName(id: number): string {
+  return servers.value.find((s) => s.id === id)?.name ?? `服务器 #${id}`
+}
+
+async function releaseAccount(account: WarpAccount): Promise<void> {
+  try {
+    await updateWarpAccount(account.id, { server_id: null })
+    toast.show('已释放回账户池', 'success')
+    await refresh(true)
+  } catch (err) {
+    error.value = errorMessage(err)
+  }
+}
+
 async function submit(): Promise<void> {
   if (creating.value) return
   creating.value = true
   error.value = ''
   try {
-    const input: Parameters<typeof createWarpAccount>[0] = { name: form.value.name.trim() }
+    if (form.value.server_id < 1) {
+      error.value = '请选择绑定的服务器：一台服务器至多一个 WARP 隧道'
+      creating.value = false
+      return
+    }
+    const input: Parameters<typeof createWarpAccount>[0] = {
+      name: form.value.name.trim(),
+      server_id: form.value.server_id,
+    }
     if (form.value.profile.trim() !== '') input.profile = form.value.profile
     if (form.value.license_key.trim() !== '') input.license_key = form.value.license_key.trim()
     await createWarpAccount(input)
     if (unmounted) return
     toast.show('WARP 账户已创建', 'success')
     showForm.value = false
-    form.value = { name: '', profile: '', license_key: '' }
+    form.value = { server_id: 0, name: '', profile: '', license_key: '' }
     await refresh()
   } catch (err) {
     if (!unmounted) error.value = errorMessage(err)
@@ -358,7 +388,7 @@ onUnmounted(() => {
           WARP 账户
         </h2>
         <p class="sec-desc">
-          Cloudflare WARP 隧道账户池：节点可将出口切换到这里的账户。一个账户只能绑定一个节点；粘贴 wgcf profile（wgcf-profile.conf 或 wgcf-identity.json）创建。
+          Cloudflare WARP 隧道账户池，按服务器绑定（一机一账户一隧道，创建即指定机器）。分流规则的 WARP 出口解析到流量所在服务器绑定的账户。粘贴 wgcf profile（wgcf-profile.conf 或 wgcf-identity.json）创建。
         </p>
       </div>
       <div class="warp-acts">
@@ -414,6 +444,28 @@ onUnmounted(() => {
       class="warp-form"
       @submit.prevent="submit"
     >
+      <div class="field">
+        <label for="warp-server">绑定服务器（一台服务器至多一个 WARP 隧道）</label>
+        <select
+          id="warp-server"
+          v-model.number="form.server_id"
+          required
+        >
+          <option
+            :value="0"
+            disabled
+          >
+            请选择服务器
+          </option>
+          <option
+            v-for="srv in servers"
+            :key="srv.id"
+            :value="srv.id"
+          >
+            {{ srv.name }}
+          </option>
+        </select>
+      </div>
       <div class="field">
         <label for="warp-name">名称</label>
         <input
@@ -503,7 +555,7 @@ onUnmounted(() => {
           <th>状态</th>
           <th>可用性检测</th>
           <th>隧道参数</th>
-          <th>绑定节点</th>
+          <th>绑定服务器</th>
           <th>更新时间</th>
           <th />
         </tr>
@@ -588,12 +640,17 @@ onUnmounted(() => {
             >reserved: {{ account.reserved || '未设置' }}</span>
           </td>
           <td>
-            <CopyText
-              v-if="account.bound_node_id"
-              class="mono"
-              :text="String(account.bound_node_id)"
-              :display="`节点 #${account.bound_node_id}`"
-            />
+            <template v-if="account.server_id">
+              <span class="mono">{{ serverName(account.server_id) }}</span>
+              <button
+                type="button"
+                class="btn secondary tiny"
+                title="释放回账户池（该服务器将不再有 WARP 隧道）"
+                @click="releaseAccount(account)"
+              >
+                释放
+              </button>
+            </template>
             <span
               v-else
               class="text-faint"
@@ -624,8 +681,8 @@ onUnmounted(() => {
             <button
               type="button"
               class="btn secondary small danger"
-              :disabled="account.bound_node_id !== null"
-              :title="account.bound_node_id !== null ? '请先在对应节点解绑该 WARP 账户后再删除' : ''"
+              :disabled="account.server_id !== null"
+              :title="account.server_id !== null ? '请先释放服务器绑定后再删除' : ''"
               @click="confirmDelete = account"
             >
               删除
@@ -638,7 +695,7 @@ onUnmounted(() => {
     <ConfirmDialog
       :open="confirmDelete !== null"
       :title="`删除 WARP 账户 ${confirmDelete?.name ?? ''}`"
-      :message="'确认删除该 WARP 账户？已绑定节点的账户需先在节点上解绑。'"
+      :message="'确认删除该 WARP 账户？已绑定服务器的账户需先释放。'"
       confirm-text="删除"
       :loading="deleting"
       danger

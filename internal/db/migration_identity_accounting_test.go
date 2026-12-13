@@ -67,7 +67,7 @@ func TestIdentityAndAccountingMigrationPreservesPopulatedDatabase(t *testing.T) 
 	tables := map[string]string{
 		"users":                    "id, uuid, username, token_hash, status, transfer_enable, u, d, speed_limit, device_limit, online_count, last_online_at, started_at, expires_at, created_at, updated_at",
 		"servers":                  "id, name, status, cpu_percent, memory_percent, disk_percent, uptime_seconds, agent_version, last_seen_at, created_at, updated_at, ip, region, price_cents, price_currency, traffic_limit_bytes, traffic_used_bytes, expires_at, sort_order, notes, public_visible, offline_notify, ipv6, observed_ip, traffic_accounting, traffic_reset_day, traffic_correction_bytes, traffic_correction_cycle_start, billing_cycle",
-		"nodes":                    "id, server_id, address, name, protocol, port, protocol_settings, rate, tags, secret_enc, status, created_at, updated_at, ipv6_enabled, ipv6_address, chain_node_id, chain_custom_node_id, chain_custom_entry_key",
+		"nodes":                    "id, server_id, address, name, protocol, port, protocol_settings, rate, tags, secret_enc, status, created_at, updated_at, ipv6_enabled, ipv6_address",
 		"agents":                   "id, server_id, key_hash, key_enc, version, last_seen_at, created_at, updated_at",
 		"user_nodes":               "user_id, node_id, created_at",
 		"user_subscriptions":       "user_id, token_hash, token_enc, created_at, updated_at",
@@ -147,7 +147,7 @@ func TestIdentityAndAccountingMigrationPreservesPopulatedDatabase(t *testing.T) 
 		}
 	}
 	assertForeignKeys()
-	for _, index := range []string{"idx_users_status", "idx_users_expires_at", "idx_nodes_server", "idx_nodes_port_active", "idx_nodes_chain_node", "idx_nodes_chain_custom_node", "idx_online_devices_user", "idx_user_nodes_node", "idx_user_subscriptions_token_hash"} {
+	for _, index := range []string{"idx_users_status", "idx_users_expires_at", "idx_nodes_server", "idx_nodes_port_active", "idx_online_devices_user", "idx_user_nodes_node", "idx_user_subscriptions_token_hash"} {
 		var name string
 		if err := d.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?`, index).Scan(&name); err != nil {
 			t.Fatalf("index %s: %v", index, err)
@@ -198,9 +198,6 @@ func TestIdentityAndAccountingMigrationPreservesPopulatedDatabase(t *testing.T) 
 	}
 	if _, err := d.ExecContext(ctx, `INSERT INTO nodes (server_id, name, protocol, port, created_at, updated_at) VALUES (1, 'duplicate', 'http', 8080, 1, 1)`); err == nil {
 		t.Fatal("lost active-port uniqueness")
-	}
-	if _, err := d.ExecContext(ctx, `UPDATE nodes SET chain_node_id = 999 WHERE id = 1`); err == nil {
-		t.Fatal("lost chain FK")
 	}
 	if _, err := d.ExecContext(ctx, `DELETE FROM servers WHERE id = 1`); err != nil {
 		t.Fatal(err)

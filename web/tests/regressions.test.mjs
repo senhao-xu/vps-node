@@ -1298,92 +1298,18 @@ test('overview store falls back to polling when SSE fails and abandons it after 
   assert.equal(timers.count(), 0)
 })
 
-test('NodeFormDialog unbinds WARP in direct mode and preserves egress on socks/plain-http nodes', async t => {
-  const updates = []
-  const ui = component(t, 'NodeFormDialog', {
-    open: true,
-    node: { id: 42, protocol: 'socks', chain_warp_account_id: 7 },
-  }, {
-    updateNode: async (id, payload) => {
-      updates.push({ id, payload })
-      return {}
-    },
-    getNode: async () => ({
-      protocol: 'socks',
-      settings: { egress: { default_exit: 'warp', rules: [] } },
-      server: { id: 1, name: 'S1', ip: '', observed_ip: '' },
-    }),
-    SHADOWSOCKS_METHODS: loadModule('utils/labels').SHADOWSOCKS_METHODS,
-    protocolLabel: label => label,
-    useToastStore: () => ({ show: () => {} }),
-    listWarpAccounts: async () => [],
-    registerWarpAccount: async () => ({}),
-    ...loadModule('components/node-form/validation'),
-  }, [
-    'isEdit',
-    'detailLoaded',
-    'name',
-    'address',
-    'port',
-    'protocol',
-    'chainMode',
-    'chainWarpAccountId',
-    'egressPolicy',
-    'originalSettings',
-    'settingsPayload',
-    'validationMessage',
-    'submit',
-  ])
-
-  ui.isEdit.value = true
-  ui.detailLoaded.value = true
-  ui.name.value = 'socks-warp'
-  ui.address.value = 's.example.com'
-  ui.port.value = 1080
-  ui.protocol.value = 'socks'
-  ui.originalSettings.value = { egress: { default_exit: 'warp', rules: [] } }
-  ui.chainMode.value = 'warp'
-  ui.chainWarpAccountId.value = null
-  assert.equal(ui.validationMessage.value, '请选择 WARP 账户')
-
-  ui.chainWarpAccountId.value = 7
-  ui.egressPolicy.value = {
-    default_exit: 'direct',
-    rules: [{ exit: 'warp', domains_suffix: [], rule_sets: [], geoip: [], ip_cidr: [], ip_is_private: false }],
-  }
-  assert.match(ui.validationMessage.value, /第 1 条分流规则/)
-
-  ui.egressPolicy.value = {
-    default_exit: 'direct',
-    rules: [{ exit: 'warp', domains_suffix: ['openai.com'], rule_sets: ['openai'], geoip: [], ip_cidr: [], ip_is_private: false }],
-  }
-  assert.equal(ui.validationMessage.value, '')
-  assert.deepEqual(ui.settingsPayload.value, { egress: ui.egressPolicy.value })
-
-  ui.protocol.value = 'http'
-  assert.deepEqual(ui.settingsPayload.value, { egress: ui.egressPolicy.value })
-
-  // Switching back to direct must send chain_warp_account_id: null and reset egress.
-  ui.chainMode.value = 'direct'
-  await ui.submit()
-  assert.equal(updates.length, 1)
-  assert.equal(updates[0].payload.chain_warp_account_id, null)
-  assert.deepEqual(updates[0].payload.settings, { egress: { default_exit: 'direct', rules: [] } })
-})
-
-test('WarpEgressEditor preserves trailing commas/newlines while committing parsed entries immediately', t => {
+test('RuleEditor preserves trailing commas/newlines while committing parsed entries immediately', t => {
   const policyModel = ref({
-    default_exit: 'direct',
-    rules: [{ exit: 'warp', domains_suffix: ['openai.com'], rule_sets: [], geoip: [], ip_cidr: [], ip_is_private: false }],
+    default_exit: { type: 'direct' },
+    rules: [{ exit: { type: 'warp' }, domains_suffix: ['openai.com'], rule_sets: [], geoip: [], ip_cidr: [], ip_is_private: false }],
   })
   const ui = component(
     t,
-    'node-form/WarpEgressEditor',
-    {},
+    'routing/RuleEditor',
+    { nodeOptions: [], customSources: [], entriesBySource: {}, loadingEntriesFor: null },
     {
       toRaw,
       defineModel: () => policyModel,
-      emptyEgressRule: () => ({ exit: 'warp', domains_suffix: [], rule_sets: [], geoip: [], ip_cidr: [], ip_is_private: false }),
     },
     ['csv', 'writeCsv', 'syncCsvDraft'],
   )
@@ -1630,15 +1556,15 @@ test('UserDetailBasic resets rotatingSubscription and ignores stale mutations ac
   assert.deepEqual(ui.emitted, [])
 })
 
-test('NodeFormDialog preserves egress edits across protocol switch and ignores stale detail responses', async t => {
+test('NodeFormDialog ignores stale detail responses after reopen', async t => {
   const detailCalls = []
   const nodeA = {
     id: 10, server_id: 1, name: 'N1', address: 'a.example', protocol: 'vless',
-    tags: [], ipv6_enabled: false, ipv6_address: '', chain_warp_account_id: 5, server: v6Server,
+    tags: [], ipv6_enabled: false, ipv6_address: '', server: v6Server,
   }
   const nodeB = {
     id: 11, server_id: 2, name: 'N2', address: 'b.example', protocol: 'shadowsocks',
-    tags: [], ipv6_enabled: false, ipv6_address: '', chain_warp_account_id: null, server: v6Server,
+    tags: [], ipv6_enabled: false, ipv6_address: '', server: v6Server,
   }
   const ui = component(
     t,
@@ -1660,11 +1586,9 @@ test('NodeFormDialog preserves egress edits across protocol switch and ignores s
       SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],
       protocolLabel: label => label,
       useToastStore: () => ({ show: () => {} }),
-      listWarpAccounts: async () => [],
-      registerWarpAccount: async () => ({}),
       ...loadModule('components/node-form/validation'),
     },
-    ['protocol', 'egressPolicy', 'loadingDetail', 'detailLoaded', 'changeProtocol'],
+    ['loadingDetail', 'detailLoaded'],
   )
 
   ui.props.open = true
@@ -1675,17 +1599,10 @@ test('NodeFormDialog preserves egress edits across protocol switch and ignores s
     server: v6Server,
     settings: {
       reality_settings: { server_name: 'www.example.com', server_port: 443 },
-      egress: { default_exit: 'direct', rules: [{ exit: 'warp', domains_suffix: ['openai.com'], rule_sets: [], geoip: [], ip_cidr: [], ip_is_private: false }] },
     },
   })
   await tick()
-  assert.deepEqual(ui.egressPolicy.value.rules[0].domains_suffix, ['openai.com'])
-
-  // Unsaved egress edit must survive protocol switches back and forth.
-  ui.egressPolicy.value.rules[0].domains_suffix = ['openai.com', 'claude.ai']
-  ui.changeProtocol('shadowsocks')
-  ui.changeProtocol('vless')
-  assert.deepEqual(ui.egressPolicy.value.rules[0].domains_suffix, ['openai.com', 'claude.ai'])
+  assert.equal(ui.detailLoaded.value, true)
 
   // Closing and reopening for nodeB: stale detail response for nodeA cannot clear loadingDetail.
   ui.props.open = false

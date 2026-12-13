@@ -12,14 +12,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func createHTTPNode(t *testing.T, e *testEnv, cookie *http.Cookie, serverID int64, name string, port int, settings map[string]any, chainNodeID any) int64 {
+func createHTTPNode(t *testing.T, e *testEnv, cookie *http.Cookie, serverID int64, name string, port int, settings map[string]any) int64 {
 	t.Helper()
 	body := map[string]any{
 		"server_id": serverID, "address": name + ".example.com", "name": name,
 		"protocol": "http", "port": port, "settings": settings,
-	}
-	if chainNodeID != nil {
-		body["chain_node_id"] = chainNodeID
 	}
 	resp, raw := e.do(t, "POST", "/api/nodes", body, cookie)
 	if resp.StatusCode != http.StatusCreated {
@@ -58,7 +55,7 @@ func TestHTTPCreateValidation(t *testing.T) {
 	}
 
 	// A plaintext HTTP proxy accepts an empty settings object and keeps {}.
-	plainID := createHTTPNode(t, e, cookie, serverID, "http-plain", 8080, map[string]any{}, nil)
+	plainID := createHTTPNode(t, e, cookie, serverID, "http-plain", 8080, map[string]any{})
 	resp, body := e.do(t, "GET", fmt.Sprintf("/api/nodes/%d", plainID), nil, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("get plain node: %d %s", resp.StatusCode, body)
@@ -86,10 +83,10 @@ func TestHTTPAgentConfigAndCredential(t *testing.T) {
 	now := time.Now()
 	cert, key := testTLSMaterial(t, "http.example.com", now.Add(-time.Hour), now.Add(time.Hour))
 
-	plainID := createHTTPNode(t, e, cookie, serverID, "http-plain", 8080, map[string]any{}, nil)
+	plainID := createHTTPNode(t, e, cookie, serverID, "http-plain", 8080, map[string]any{})
 	tlsID := createHTTPNode(t, e, cookie, serverID, "http-tls", 8443, map[string]any{
 		"tls": map[string]any{"server_name": "http.example.com"}, "certificate": cert, "private_key": key,
-	}, nil)
+	})
 
 	userID := e.seedUser(t, "http-user")
 	if err := e.repo.AuthorizeUserNode(ctx, userID, plainID); err != nil {
@@ -173,10 +170,10 @@ func TestHTTPSubscriptionOutput(t *testing.T) {
 	now := time.Now()
 	cert, key := testTLSMaterial(t, "http.example.com", now.Add(-time.Hour), now.Add(time.Hour))
 
-	plainID := createHTTPNode(t, e, cookie, serverID, "http-plain", 8080, map[string]any{}, nil)
+	plainID := createHTTPNode(t, e, cookie, serverID, "http-plain", 8080, map[string]any{})
 	tlsID := createHTTPNode(t, e, cookie, serverID, "http-tls", 8443, map[string]any{
 		"tls": map[string]any{"server_name": "http.example.com"}, "certificate": cert, "private_key": key,
-	}, nil)
+	})
 
 	userID := e.seedUser(t, "sub-http-user")
 	for _, id := range []int64{plainID, tlsID} {
@@ -238,8 +235,9 @@ func TestHTTPChainExitRendersOutbound(t *testing.T) {
 	serverA := e.seedServer(t, "entry-server")
 	serverB := e.seedServer(t, "exit-server")
 
-	exitID := createHTTPNode(t, e, cookie, serverB, "http-exit", 20001, map[string]any{}, nil)
-	entryID := seedSSNode(t, e, cookie, serverA, "entry", 10001, exitID)
+	exitID := createHTTPNode(t, e, cookie, serverB, "http-exit", 20001, map[string]any{})
+	entryID := seedSSNode(t, e, cookie, serverA, "entry", 10001)
+	seedRuleSet(t, e, cookie, "exit-via-http", []int64{entryID}, managedExitBody(exitID), nil)
 
 	keyA := e.agentKey(t, cookie, serverA)
 	resp, body := e.doAgent(t, "GET", "/api/agent/config?version=0", nil, keyA)
@@ -250,7 +248,7 @@ func TestHTTPChainExitRendersOutbound(t *testing.T) {
 	var chain map[string]any
 	for _, raw := range config["outbounds"].([]any) {
 		ob := raw.(map[string]any)
-		if ob["tag"] == fmt.Sprintf("chain-%d", entryID) {
+		if ob["tag"] == fmt.Sprintf("exit-managed-%d", exitID) {
 			chain = ob
 		}
 	}
@@ -273,7 +271,7 @@ func TestHTTPNodeShare(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
 	serverID := e.seedServer(t, "share")
-	nodeID := createHTTPNode(t, e, cookie, serverID, "http-share", 8080, map[string]any{}, nil)
+	nodeID := createHTTPNode(t, e, cookie, serverID, "http-share", 8080, map[string]any{})
 	userID := e.seedUser(t, "share-http-user")
 	u, _ := e.repo.GetUser(context.Background(), userID)
 
@@ -317,7 +315,7 @@ func TestHTTPNodeDisableTLS(t *testing.T) {
 
 			nodeID := createHTTPNode(t, e, cookie, serverID, "http-tls", 8443, map[string]any{
 				"tls": map[string]any{"server_name": "http.example.com"}, "certificate": cert, "private_key": key,
-			}, nil)
+			})
 
 			userID := e.seedUser(t, "http-user")
 			if err := e.repo.AuthorizeUserNode(ctx, userID, nodeID); err != nil {

@@ -61,13 +61,14 @@ type warpAccountDTO struct {
 	HasLicense    bool   `json:"has_license"`
 	// LicenseError is set on the register endpoint when the WARP+ key was
 	// refused: the account persists as free tier and the reason surfaces here.
-	LicenseError  string               `json:"license_error,omitempty"`
-	BoundNodeID   *int64               `json:"bound_node_id"`
-	BoundServerID *int64               `json:"bound_server_id"`
-	Probe         *warpAccountProbeDTO `json:"probe"`
-	ProbeRun      *warpProbeRunDTO     `json:"probe_run"`
-	CreatedAt     string               `json:"created_at"`
-	UpdatedAt     string               `json:"updated_at"`
+	LicenseError string `json:"license_error,omitempty"`
+	// ServerID is the machine the tunnel runs on (machine-level binding);
+	// nil for pool accounts.
+	ServerID  *int64               `json:"server_id"`
+	Probe     *warpAccountProbeDTO `json:"probe"`
+	ProbeRun  *warpProbeRunDTO     `json:"probe_run"`
+	CreatedAt string               `json:"created_at"`
+	UpdatedAt string               `json:"updated_at"`
 }
 
 func toWarpAccountProbeDTO(p *repo.WarpProbeResult) *warpAccountProbeDTO {
@@ -88,7 +89,7 @@ func toWarpAccountProbeDTO(p *repo.WarpProbeResult) *warpAccountProbeDTO {
 	}
 }
 
-func toWarpAccountDTO(acc repo.WarpAccount, boundNodeID int64, hasLicense bool) warpAccountDTO {
+func toWarpAccountDTO(acc repo.WarpAccount, hasLicense bool) warpAccountDTO {
 	dto := warpAccountDTO{
 		ID:            acc.ID,
 		Name:          acc.Name,
@@ -101,22 +102,15 @@ func toWarpAccountDTO(acc repo.WarpAccount, boundNodeID int64, hasLicense bool) 
 		EndpointPort:  acc.EndpointPort,
 		Status:        acc.Status,
 		HasLicense:    hasLicense,
+		ServerID:      acc.ServerID,
 		CreatedAt:     rfc3339(acc.CreatedAt),
 		UpdatedAt:     rfc3339(acc.UpdatedAt),
-	}
-	if boundNodeID > 0 {
-		dto.BoundNodeID = &boundNodeID
 	}
 	return dto
 }
 
 func (h *Handler) handleWarpAccountList(w http.ResponseWriter, r *http.Request) {
 	accounts, err := h.repo.ListWarpAccounts(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	bindings, err := h.repo.ListWarpAccountBindingDetails(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -145,12 +139,7 @@ func (h *Handler) handleWarpAccountList(w http.ResponseWriter, r *http.Request) 
 		if secrets, err := decodeWarpSecrets(h.appKey, acc.SecretEnc); err == nil {
 			hasLicense = secrets.LicenseKey != ""
 		}
-		binding := bindings[acc.ID]
-		dto := toWarpAccountDTO(acc, binding.NodeID, hasLicense)
-		if binding.ServerID > 0 {
-			sid := binding.ServerID
-			dto.BoundServerID = &sid
-		}
+		dto := toWarpAccountDTO(acc, hasLicense)
 		if probe, ok := probes[acc.ID]; ok {
 			p := probe
 			dto.Probe = toWarpAccountProbeDTO(&p)
@@ -183,8 +172,21 @@ func (h *Handler) handleWarpAccountCreate(w http.ResponseWriter, r *http.Request
 		Endpoint      string `json:"endpoint"`
 		EndpointPort  *int   `json:"endpoint_port"`
 		Profile       string `json:"profile"`
+		ServerID      int64  `json:"server_id"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if req.ServerID < 1 {
+		writeErr(w, errValidation("server_id is required: a WARP account runs on one machine"))
+		return
+	}
+	if _, err := h.repo.GetServer(r.Context(), req.ServerID); err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			writeErr(w, errValidation("unknown server_id"))
+			return
+		}
 		writeErr(w, err)
 		return
 	}
@@ -221,8 +223,14 @@ func (h *Handler) handleWarpAccountCreate(w http.ResponseWriter, r *http.Request
 		writeErr(w, err)
 		return
 	}
+	serverID := req.ServerID
+	acc.ServerID = &serverID
 	id, err := h.repo.CreateWarpAccount(r.Context(), acc)
 	if err != nil {
+		if errors.Is(err, repo.ErrConflict) {
+			writeErr(w, errConflict("this server already has a warp account bound"))
+			return
+		}
 		writeErr(w, err)
 		return
 	}
@@ -235,7 +243,14 @@ func (h *Handler) handleWarpAccountCreate(w http.ResponseWriter, r *http.Request
 	if secrets, err := decodeWarpSecrets(h.appKey, created.SecretEnc); err == nil {
 		hasLicense = secrets.LicenseKey != ""
 	}
-	httpx.WriteJSON(w, http.StatusCreated, toWarpAccountDTO(created, 0, hasLicense))
+	httpx.WriteJSON(w, http.StatusCreated, toWarpAccountDTO(created, hasLicense))
+}
+
+// bumpServerForWarp refreshes the server's rendered config after a WARP
+// binding change (tunnel appears/disappears).
+func (h *Handler) bumpServerForWarp(ctx context.Context, serverID int64) error {
+	_, err := h.repo.BumpServerRevision(ctx, serverID)
+	return err
 }
 
 func (h *Handler) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request) {
@@ -263,6 +278,9 @@ func (h *Handler) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request
 		Endpoint      *string `json:"endpoint"`
 		EndpointPort  *int    `json:"endpoint_port"`
 		Status        *string `json:"status"`
+		// ServerID is tri-state: absent keeps the binding, null unbinds back
+		// to the pool, and a positive id rebinds (unique per server).
+		ServerID json.RawMessage `json:"server_id"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, err)
@@ -293,6 +311,7 @@ func (h *Handler) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request
 		PeerPublicKey: current.PeerPublicKey,
 		Endpoint:      current.Endpoint,
 		EndpointPort:  current.EndpointPort,
+		ServerID:      current.ServerID,
 	}
 	if req.Name != nil {
 		patch.Name = strings.TrimSpace(*req.Name)
@@ -334,6 +353,26 @@ func (h *Handler) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	if len(req.ServerID) > 0 {
+		if string(req.ServerID) == "null" {
+			patch.ServerID = nil
+		} else {
+			var serverID int64
+			if err := json.Unmarshal(req.ServerID, &serverID); err != nil || serverID < 1 {
+				writeErr(w, errValidation("server_id must be a server id or null"))
+				return
+			}
+			if _, err := h.repo.GetServer(r.Context(), serverID); err != nil {
+				if errors.Is(err, repo.ErrNotFound) {
+					writeErr(w, errValidation("unknown server_id"))
+					return
+				}
+				writeErr(w, err)
+				return
+			}
+			patch.ServerID = &serverID
+		}
+	}
 	if err := validateWarpAccountFields(patch, secrets.PrivateKey); err != nil {
 		writeErr(w, err)
 		return
@@ -344,15 +383,14 @@ func (h *Handler) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := h.repo.UpdateWarpAccountAndBump(r.Context(), id, patch, req.Status, secretEnc); err != nil {
+		if errors.Is(err, repo.ErrConflict) {
+			writeErr(w, errConflict("this server already has a warp account bound"))
+			return
+		}
 		writeErr(w, err)
 		return
 	}
 	updated, err := h.repo.GetWarpAccount(r.Context(), id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	binding, _, err := h.repo.GetWarpAccountBinding(r.Context(), id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -366,11 +404,7 @@ func (h *Handler) handleWarpAccountUpdate(w http.ResponseWriter, r *http.Request
 	if secrets, err := decodeWarpSecrets(h.appKey, updated.SecretEnc); err == nil {
 		hasLicense = secrets.LicenseKey != ""
 	}
-	dto := toWarpAccountDTO(updated, binding.NodeID, hasLicense)
-	if binding.ServerID > 0 {
-		sid := binding.ServerID
-		dto.BoundServerID = &sid
-	}
+	dto := toWarpAccountDTO(updated, hasLicense)
 	dto.Probe = toWarpAccountProbeDTO(probe)
 	httpx.WriteJSON(w, http.StatusOK, dto)
 }
@@ -421,13 +455,13 @@ func (h *Handler) handleWarpAccountProbe(w http.ResponseWriter, r *http.Request)
 		}
 		targetServer = srv
 	} else {
-		binding, bound, err := h.repo.GetWarpAccountBinding(r.Context(), id)
+		acc, err := h.repo.GetWarpAccount(r.Context(), id)
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		if bound {
-			srv, err := h.repo.GetServer(r.Context(), binding.ServerID)
+		if acc.ServerID != nil {
+			srv, err := h.repo.GetServer(r.Context(), *acc.ServerID)
 			if err != nil {
 				writeErr(w, err)
 				return
@@ -563,10 +597,8 @@ func (h *Handler) buildWarpProbeOfferParams(ctx context.Context, serverID int64,
 	if len(reserved) == 3 {
 		payload["reserved"] = reserved
 	}
-	if acc.Status == repo.WarpAccountStatusActive {
-		if binding, bound, err := h.repo.GetWarpAccountBinding(ctx, acc.ID); err == nil && bound && binding.ServerID == serverID && binding.Status == repo.NodeStatusActive {
-			payload["endpoint_tag"] = "warp-" + strconv.FormatInt(binding.NodeID, 10)
-		}
+	if acc.Status == repo.WarpAccountStatusActive && acc.ServerID != nil && *acc.ServerID == serverID {
+		payload["endpoint_tag"] = "warp-" + strconv.FormatInt(serverID, 10)
 	}
 	buf, err := json.Marshal(payload)
 	if err != nil {
@@ -583,7 +615,7 @@ func (h *Handler) handleWarpAccountDelete(w http.ResponseWriter, r *http.Request
 	}
 	if err := h.repo.DeleteWarpAccount(r.Context(), id); err != nil {
 		if errors.Is(err, repo.ErrWarpAccountBound) {
-			writeErr(w, errConflict("unbind the node using this warp account first"))
+			writeErr(w, errConflict("unbind the server using this warp account first"))
 			return
 		}
 		writeErr(w, err)
@@ -607,6 +639,7 @@ func (h *Handler) buildWarpAccount(req struct {
 	Endpoint      string `json:"endpoint"`
 	EndpointPort  *int   `json:"endpoint_port"`
 	Profile       string `json:"profile"`
+	ServerID      int64  `json:"server_id"`
 }) (repo.NewWarpAccount, error) {
 	acc := repo.NewWarpAccount{
 		Name:          strings.TrimSpace(req.Name),
@@ -916,99 +949,75 @@ func decodeWarpSecrets(appKey []byte, enc []byte) (*warpAccountSecrets, error) {
 	return s, nil
 }
 
-// warpExits resolves the WARP exits for the active nodes of one server.
-// Paused, revoked, missing, undecryptable, or structurally incomplete accounts
-// are emitted as Disabled so sing-box fail-closes WARP-targeted traffic
-// (action: reject) instead of leaking to direct. Unexpected database errors
-// abort the config build so the agent is never served a degraded config.
-func (h *Handler) warpExits(ctx context.Context, active []repo.Node) ([]singbox.WarpExit, error) {
-	exits := []singbox.WarpExit{}
-	for _, n := range active {
-		if n.ChainWarpAccountID == nil {
-			continue
+// warpExitForServer resolves the WARP tunnel bound to the server. A missing,
+// paused, revoked, undecryptable, or structurally incomplete account yields a
+// Disabled exit so sing-box fail-closes WARP-targeted traffic (action: reject)
+// instead of leaking to direct. Unexpected database errors abort the config
+// build so the agent is never served a degraded config. A nil return means
+// the server has no account at all — same fail-close at render time.
+func (h *Handler) warpExitForServer(ctx context.Context, serverID int64) (*singbox.WarpExit, error) {
+	acc, err := h.repo.GetWarpAccountByServer(ctx, serverID)
+	if err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			h.logger.Warn("no warp account bound; failing closed", "server_id", serverID)
+			return &singbox.WarpExit{ServerID: serverID, Disabled: true}, nil
 		}
-		accountID := *n.ChainWarpAccountID
-		acc, err := h.repo.GetWarpAccount(ctx, accountID)
-		if err != nil {
-			if errors.Is(err, repo.ErrNotFound) {
-				h.logger.Warn("warp account not found; failing closed",
-					"node_id", n.ID, "warp_account_id", accountID)
-				exits = append(exits, singbox.WarpExit{
-					EntryNodeID: n.ID,
-					Disabled:    true,
-				})
-				continue
-			}
-			return nil, err
-		}
-		if acc.Status != repo.WarpAccountStatusActive {
-			exits = append(exits, singbox.WarpExit{
-				EntryNodeID: n.ID,
-				Disabled:    true,
-			})
-			continue
-		}
-		secrets, err := decodeWarpSecrets(h.appKey, acc.SecretEnc)
-		if err != nil || secrets.PrivateKey == "" || acc.PeerPublicKey == "" {
-			h.logger.Error("warp account secrets invalid or incomplete; failing closed",
-				"node_id", n.ID, "warp_account_id", acc.ID, "error", err)
-			exits = append(exits, singbox.WarpExit{
-				EntryNodeID: n.ID,
-				Disabled:    true,
-			})
-			continue
-		}
-		var reserved []int
-		if acc.Reserved != "" {
-			parts := strings.Split(acc.Reserved, ",")
-			if len(parts) == 3 {
-				validReserved := true
-				for _, part := range parts {
-					v, err := strconv.Atoi(strings.TrimSpace(part))
-					if err != nil || v < 0 || v > 255 {
-						validReserved = false
-						break
-					}
-					reserved = append(reserved, v)
-				}
-				if !validReserved {
-					reserved = nil
-				}
-			}
-		}
-		port := acc.EndpointPort
-		if port < 1 || port > 65535 {
-			port = warp.DefaultEndpointPort
-		}
-		address := []string{}
-		for _, raw := range []string{acc.AddressV4, acc.AddressV6} {
-			if cidr, _, ok := normalizeWarpTunnelCIDR(raw); ok {
-				address = append(address, cidr)
-			}
-		}
-		if len(address) == 0 {
-			h.logger.Error("warp account missing tunnel address; failing closed",
-				"node_id", n.ID, "warp_account_id", acc.ID)
-			exits = append(exits, singbox.WarpExit{
-				EntryNodeID: n.ID,
-				Disabled:    true,
-			})
-			continue
-		}
-		peerAddress := strings.TrimSpace(acc.Endpoint)
-		if peerAddress == "" {
-			peerAddress = warp.DefaultEndpointHost
-		}
-		exits = append(exits, singbox.WarpExit{
-			EntryNodeID:   n.ID,
-			Address:       address,
-			PrivateKey:    secrets.PrivateKey,
-			Reserved:      reserved,
-			PeerPublicKey: acc.PeerPublicKey,
-			PeerAddress:   peerAddress,
-			PeerPort:      port,
-			MTU:           1280,
-		})
+		return nil, err
 	}
-	return exits, nil
+	if acc.Status != repo.WarpAccountStatusActive {
+		return &singbox.WarpExit{ServerID: serverID, Disabled: true}, nil
+	}
+	secrets, err := decodeWarpSecrets(h.appKey, acc.SecretEnc)
+	if err != nil || secrets.PrivateKey == "" || acc.PeerPublicKey == "" {
+		h.logger.Error("warp account secrets invalid or incomplete; failing closed",
+			"server_id", serverID, "warp_account_id", acc.ID, "error", err)
+		return &singbox.WarpExit{ServerID: serverID, Disabled: true}, nil
+	}
+	var reserved []int
+	if acc.Reserved != "" {
+		parts := strings.Split(acc.Reserved, ",")
+		if len(parts) == 3 {
+			validReserved := true
+			for _, part := range parts {
+				v, err := strconv.Atoi(strings.TrimSpace(part))
+				if err != nil || v < 0 || v > 255 {
+					validReserved = false
+					break
+				}
+				reserved = append(reserved, v)
+			}
+			if !validReserved {
+				reserved = nil
+			}
+		}
+	}
+	port := acc.EndpointPort
+	if port < 1 || port > 65535 {
+		port = warp.DefaultEndpointPort
+	}
+	address := []string{}
+	for _, raw := range []string{acc.AddressV4, acc.AddressV6} {
+		if cidr, _, ok := normalizeWarpTunnelCIDR(raw); ok {
+			address = append(address, cidr)
+		}
+	}
+	if len(address) == 0 {
+		h.logger.Error("warp account missing tunnel address; failing closed",
+			"server_id", serverID, "warp_account_id", acc.ID)
+		return &singbox.WarpExit{ServerID: serverID, Disabled: true}, nil
+	}
+	peerAddress := strings.TrimSpace(acc.Endpoint)
+	if peerAddress == "" {
+		peerAddress = warp.DefaultEndpointHost
+	}
+	return &singbox.WarpExit{
+		ServerID:      serverID,
+		Address:       address,
+		PrivateKey:    secrets.PrivateKey,
+		Reserved:      reserved,
+		PeerPublicKey: acc.PeerPublicKey,
+		PeerAddress:   peerAddress,
+		PeerPort:      port,
+		MTU:           1280,
+	}, nil
 }

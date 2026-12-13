@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -147,19 +148,12 @@ func (h *Handler) buildAgentConfigPayload(ctx context.Context, server repo.Serve
 		renderByID[n.ID] = sbNode
 	}
 
-	chains, err := h.chainExits(ctx, server, active)
+	exits, warp, rulesets, err := h.routingConfig(ctx, server, active, renderNodes)
 	if err != nil {
-		return agentConfigPayload{}, err
-	}
-	warps, err := h.warpExits(ctx, active)
-	if err != nil {
-		return agentConfigPayload{}, err
-	}
-	if err := h.injectRelayUsers(ctx, server, renderNodes); err != nil {
 		return agentConfigPayload{}, err
 	}
 
-	config, err := singbox.Render(h.appKey, renderNodes, chains, warps)
+	config, err := singbox.Render(h.appKey, renderNodes, exits, warp, rulesets)
 	if err != nil {
 		return agentConfigPayload{}, err
 	}
@@ -198,142 +192,262 @@ func (h *Handler) buildAgentConfigPayload(ctx context.Context, server repo.Serve
 	return agentConfigPayload{Config: config, Users: out}, nil
 }
 
-// chainExits builds the entry-side chain outbounds for a server's active
-// nodes. A chained node whose exit is missing, disabled, or (for an external
-// custom-node line) unresolvable falls back to the direct outbound: no route
-// rule is rendered. The external line is read from already-stored content, so
-// building the agent config never performs network IO.
-func (h *Handler) chainExits(ctx context.Context, server repo.Server, active []repo.Node) ([]singbox.ChainExit, error) {
-	managedTargets := []int64{}
-	customSourceIDs := []int64{}
-	seenCustom := map[int64]bool{}
-	for _, n := range active {
-		// A node must carry at most one target (the API enforces it); if one
-		// somehow carries both, the managed exit wins.
-		if n.ChainNodeID != nil {
-			managedTargets = append(managedTargets, *n.ChainNodeID)
-			continue
-		}
-		if n.ChainCustomNodeID != nil && !seenCustom[*n.ChainCustomNodeID] {
-			seenCustom[*n.ChainCustomNodeID] = true
-			customSourceIDs = append(customSourceIDs, *n.ChainCustomNodeID)
-		}
-	}
-
-	exits := map[int64]repo.Node{}
-	if len(managedTargets) > 0 {
-		exitNodes, err := h.repo.ListNodesByIDs(ctx, managedTargets)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range exitNodes {
-			exits[e.ID] = e
-		}
-	}
-
-	// Resolve each referenced source once: source id -> entry key -> proxy.
-	overridesBySource, err := h.repo.ListCustomNodeEntryOverridesByIDs(ctx, customSourceIDs)
+// routingConfig resolves the effective routing rulesets for one server and
+// assembles the Render inputs: the resolved exit outbounds, the server's WARP
+// exit (nil when no applicable ruleset routes through WARP or the account is
+// missing/paused), the applicable rulesets with their inbound tags, and the
+// relay pseudo users injected into this server's exit inbounds. Exit targets
+// that cannot resolve (missing/inactive managed node, unresolvable custom
+// line) are skipped so their rules fall through; building never performs
+// network IO — custom lines are read from stored content only.
+func (h *Handler) routingConfig(ctx context.Context, server repo.Server, active []repo.Node, renderNodes []singbox.Node) ([]singbox.ExitOutbound, *singbox.WarpExit, []singbox.RuleSetRender, error) {
+	allRuleSets, err := h.repo.ListRuleSetsWithNodes(ctx)
 	if err != nil {
-		return nil, err
-	}
-	customProxies := map[int64]map[string]map[string]any{}
-	for _, sourceID := range customSourceIDs {
-		cn, err := h.repo.GetCustomNode(ctx, sourceID)
-		if err != nil || cn.Status != repo.CustomNodeStatusActive {
-			continue
-		}
-		resolved, err := h.resolveCustomNodeEntries(cn, overridesBySource[sourceID])
-		if err != nil {
-			h.logger.Error("resolve custom chain source failed", "custom_node_id", sourceID)
-			continue
-		}
-		byKey := make(map[string]map[string]any, len(resolved))
-		for _, entry := range resolved {
-			byKey[entry.Key] = entry.Proxy
-		}
-		customProxies[sourceID] = byKey
+		return nil, nil, nil, err
 	}
 
-	chains := make([]singbox.ChainExit, 0, len(active))
-	for _, n := range active {
-		if n.ChainNodeID != nil {
-			exit, ok := exits[*n.ChainNodeID]
-			if !ok || exit.Status != repo.NodeStatusActive {
-				continue
-			}
-			sbExit, err := h.singboxNode(exit, nil)
-			if err != nil {
-				return nil, err
-			}
-			chains = append(chains, singbox.ChainExit{
-				EntryNodeID:   n.ID,
-				EntryServerID: server.ID,
-				Exit:          sbExit,
-				DialAddress:   exit.Address,
-			})
-			continue
-		}
-		if n.ChainCustomNodeID == nil {
-			continue
-		}
-		byKey, ok := customProxies[*n.ChainCustomNodeID]
-		if !ok {
-			continue
-		}
-		proxy, ok := byKey[n.ChainCustomEntryKey]
-		if !ok {
-			continue
-		}
-		outbound, err := singbox.ProxyToOutbound(proxy)
-		if err != nil {
-			continue
-		}
-		chains = append(chains, singbox.ChainExit{
-			EntryNodeID:   n.ID,
-			EntryServerID: server.ID,
-			Outbound:      outbound,
-		})
+	// Parse each enabled ruleset once; position order decides effectiveness.
+	type parsed struct {
+		id      int64
+		targets singbox.ExitTarget
+		rules   []singbox.RuleSetRule
 	}
-	return chains, nil
+	ordered := make([]parsed, 0, len(allRuleSets))
+	nodeRulesets := map[int64][]parsed{}
+	for _, rs := range allRuleSets {
+		if !rs.Enabled {
+			continue
+		}
+		var targetRaw any
+		if err := json.Unmarshal([]byte(rs.DefaultExit), &targetRaw); err != nil {
+			return nil, nil, nil, fmt.Errorf("ruleset %d: invalid default_exit: %w", rs.ID, err)
+		}
+		target, err := singbox.ParseExitTarget(targetRaw)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("ruleset %d: %w", rs.ID, err)
+		}
+		var rulesRaw any
+		if err := json.Unmarshal([]byte(rs.Rules), &rulesRaw); err != nil {
+			return nil, nil, nil, fmt.Errorf("ruleset %d: invalid rules: %w", rs.ID, err)
+		}
+		rules, err := singbox.ParseRuleSetRules(rulesRaw)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("ruleset %d: %w", rs.ID, err)
+		}
+		entry := parsed{id: rs.ID, targets: target, rules: rules}
+		ordered = append(ordered, entry)
+		for _, nodeID := range rs.NodeIDs {
+			nodeRulesets[nodeID] = append(nodeRulesets[nodeID], entry)
+		}
+	}
+
+	// A node's effective policy is the first enabled ruleset containing it.
+	renderTagByID := make(map[int64]string, len(renderNodes))
+	for _, rn := range renderNodes {
+		renderTagByID[rn.ID] = singbox.InboundTag(rn)
+	}
+	grouped := map[int64][]string{} // rulesetID -> inbound tags on this server
+	groupOrder := []int64{}         // stable ruleset order for deterministic output
+	for _, n := range active {
+		tag, ok := renderTagByID[n.ID]
+		if !ok {
+			continue
+		}
+		for _, entry := range nodeRulesets[n.ID] {
+			grouped[entry.id] = append(grouped[entry.id], tag)
+			groupOrder = appendUniqueInt64(groupOrder, entry.id)
+			break
+		}
+	}
+	// No ruleset applies to this server's nodes: still inject relay users,
+	// because this server's nodes may be managed exits of other servers'
+	// rulesets.
+	exits, warp, rulesets := ([]singbox.ExitOutbound)(nil), (*singbox.WarpExit)(nil), ([]singbox.RuleSetRender)(nil)
+	if len(grouped) > 0 {
+		parsedByID := make(map[int64]parsed, len(ordered))
+		for _, entry := range ordered {
+			parsedByID[entry.id] = entry
+		}
+
+		// Resolve exit targets across applicable rulesets.
+		exits = []singbox.ExitOutbound{}
+		seenTargets := map[string]bool{}
+		needsWarp := false
+		addTarget := func(target singbox.ExitTarget) error {
+			key := target.Key()
+			if target.Type == singbox.ExitWarp {
+				needsWarp = true
+				return nil
+			}
+			if target.Type != singbox.ExitManaged && target.Type != singbox.ExitCustom {
+				return nil
+			}
+			if seenTargets[key] {
+				return nil
+			}
+			seenTargets[key] = true
+			switch target.Type {
+			case singbox.ExitManaged:
+				exitNode, err := h.getNodeActive(ctx, target.NodeID)
+				if err != nil {
+					if errors.Is(err, repo.ErrNotFound) {
+						h.logger.Warn("routing exit node missing; skipping its rules", "node_id", target.NodeID)
+						return nil
+					}
+					return err
+				}
+				sbExit, err := h.singboxNode(exitNode, nil)
+				if err != nil {
+					return err
+				}
+				exits = append(exits, singbox.ExitOutbound{
+					Target:        target,
+					EntryServerID: server.ID,
+					Exit:          sbExit,
+					DialAddress:   exitNode.Address,
+				})
+			case singbox.ExitCustom:
+				outbound, ok, err := h.customLineOutbound(ctx, target.CustomNodeID, target.EntryKey)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					h.logger.Warn("routing custom exit unresolvable; skipping its rules",
+						"custom_node_id", target.CustomNodeID)
+					return nil
+				}
+				exits = append(exits, singbox.ExitOutbound{Target: target, Outbound: outbound})
+			}
+			return nil
+		}
+
+		for _, rulesetID := range groupOrder {
+			entry := parsedByID[rulesetID]
+			if err := addTarget(entry.targets); err != nil {
+				return nil, nil, nil, err
+			}
+			for _, rule := range entry.rules {
+				if err := addTarget(rule.Exit); err != nil {
+					return nil, nil, nil, err
+				}
+			}
+		}
+
+		if needsWarp {
+			var err error
+			warp, err = h.warpExitForServer(ctx, server.ID)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+		}
+
+		rulesets = make([]singbox.RuleSetRender, 0, len(groupOrder))
+		for _, rulesetID := range groupOrder {
+			entry := parsedByID[rulesetID]
+			rulesets = append(rulesets, singbox.RuleSetRender{
+				RulesetID:   entry.id,
+				InboundTags: grouped[rulesetID],
+				DefaultExit: entry.targets,
+				Rules:       entry.rules,
+			})
+		}
+	}
+
+	if err := h.injectRelayUsers(ctx, server.ID, renderNodes); err != nil {
+		return nil, nil, nil, err
+	}
+	return exits, warp, rulesets, nil
 }
 
-// injectRelayUsers appends one relay pseudo user per (exit node, entry
-// server) pair so entry servers chaining into this server's nodes can
-// authenticate. Relay names never map to a panel user, so the agent tracker
-// leaves their traffic unattributed.
-func (h *Handler) injectRelayUsers(ctx context.Context, server repo.Server, renderNodes []singbox.Node) error {
-	entries, err := h.repo.ListChainEntriesTargetingServer(ctx, server.ID)
+// getNodeActive fetches a node for exit resolution; a missing or disabled
+// node surfaces as ErrNotFound so the caller can skip the rules referencing
+// it (traffic falls through to the next rule / default / direct).
+func (h *Handler) getNodeActive(ctx context.Context, nodeID int64) (repo.Node, error) {
+	n, err := h.repo.GetNode(ctx, nodeID)
+	if err != nil {
+		return repo.Node{}, err
+	}
+	if n.Status != repo.NodeStatusActive {
+		return repo.Node{}, repo.ErrNotFound
+	}
+	return n, nil
+}
+
+// customLineOutbound resolves one custom-node line from already-stored content
+// (no network IO): links decrypt and split, subscriptions read the cache, and
+// admin entry overrides apply. The second return is false when the source,
+// cache, or line is unavailable.
+func (h *Handler) customLineOutbound(ctx context.Context, sourceID int64, entryKey string) (map[string]any, bool, error) {
+	cn, err := h.repo.GetCustomNode(ctx, sourceID)
+	if err != nil || cn.Status != repo.CustomNodeStatusActive {
+		return nil, false, nil
+	}
+	overrides, err := h.repo.ListCustomNodeEntryOverridesByIDs(ctx, []int64{sourceID})
+	if err != nil {
+		return nil, false, err
+	}
+	resolved, err := h.resolveCustomNodeEntries(cn, overrides[sourceID])
+	if err != nil {
+		h.logger.Error("resolve custom routing source failed", "custom_node_id", sourceID)
+		return nil, false, nil
+	}
+	for _, entry := range resolved {
+		if entry.Key != entryKey {
+			continue
+		}
+		outbound, err := singbox.ProxyToOutbound(entry.Proxy)
+		if err != nil {
+			return nil, false, nil
+		}
+		return outbound, true, nil
+	}
+	return nil, false, nil
+}
+
+// injectRelayUsers appends one relay pseudo user per (exit node on this
+// server, entry server) pair so entry servers routing through this server's
+// nodes can authenticate. Relay names never map to a panel user, so the agent
+// tracker leaves their traffic unattributed.
+func (h *Handler) injectRelayUsers(ctx context.Context, serverID int64, renderNodes []singbox.Node) error {
+	pairs, err := h.repo.ListRuleSetRelayPairsForServer(ctx, serverID)
 	if err != nil {
 		return err
 	}
-	if len(entries) == 0 {
+	if len(pairs) == 0 {
 		return nil
 	}
 	renderIdx := make(map[int64]int, len(renderNodes))
 	for i, n := range renderNodes {
 		renderIdx[n.ID] = i
 	}
-	type relayKey struct {
-		exitNodeID    int64
-		entryServerID int64
-	}
 	seen := map[relayKey]bool{}
-	for _, entry := range entries {
-		if entry.ChainNodeID == nil || entry.Status != repo.NodeStatusActive {
-			continue
-		}
-		idx, ok := renderIdx[*entry.ChainNodeID]
+	for _, pair := range pairs {
+		idx, ok := renderIdx[pair.ExitNodeID]
 		if !ok {
 			continue
 		}
-		key := relayKey{exitNodeID: *entry.ChainNodeID, entryServerID: entry.ServerID}
+		key := relayKey{exitNodeID: pair.ExitNodeID, entryServerID: pair.EntryServerID}
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		renderNodes[idx].Relays = append(renderNodes[idx].Relays, singbox.Relay{EntryServerID: entry.ServerID})
+		renderNodes[idx].Relays = append(renderNodes[idx].Relays, singbox.Relay{EntryServerID: pair.EntryServerID})
 	}
 	return nil
+}
+
+type relayKey struct {
+	exitNodeID    int64
+	entryServerID int64
+}
+
+func appendUniqueInt64(list []int64, id int64) []int64 {
+	for _, existing := range list {
+		if existing == id {
+			return list
+		}
+	}
+	return append(list, id)
 }
 
 func (h *Handler) singboxNode(n repo.Node, users []singbox.User) (singbox.Node, error) {

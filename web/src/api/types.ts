@@ -72,10 +72,6 @@ export type ServerRef = NodeRef & {
   observed_ipv6: string
 }
 
-export type ChainNodeRef = NodeRef & {
-  server_name: string
-}
-
 export type NodeBrief = {
   id: number
   server_id: number
@@ -93,16 +89,17 @@ export type NodeBrief = {
   server: ServerRef
   /** Effective server status; only present on the node list response. */
   server_status?: ServerStatus
-  chain_node_id: number | null
-  chain_node: ChainNodeRef | null
-  chain_custom_node_id: number | null
-  chain_custom_entry_key: string
-  /** Display-only join; empty when no external target or the source is unknown. */
-  chain_custom_node_name: string
-  chain_warp_account_id: number | null
-  /** Display-only join; empty unless the query context resolves the account. */
-  chain_warp_name: string
-  chain_warp: ChainNodeRef | null
+  /**
+   * Effective traffic-split policy of the node (first enabled ruleset in
+   * position order containing it); absent = direct.
+   */
+  routing_ruleset?: RoutingRulesetRef
+}
+
+export type RoutingRulesetRef = {
+  id: number
+  name: string
+  enabled: boolean
 }
 
 export type NodeDetail = NodeBrief & {
@@ -409,13 +406,18 @@ export type NodeSettings = {
   padding_scheme?: string | string[]
   // snell (psk is secret material and is never echoed; only the plain mode is)
   mode?: SnellMode
-  // WARP egress policy (any protocol; validated against the panel allowlist)
-  egress?: EgressPolicy
 }
 
-/** One ordered egress rule: matchers are OR-ed, first matching rule wins. */
-export type EgressRule = {
-  exit: 'direct' | 'warp'
+/** Exit target of a routing rule or of a ruleset default. */
+export type RoutingExit =
+  | { type: 'direct' }
+  | { type: 'warp' }
+  | { type: 'managed'; node_id: number }
+  | { type: 'custom'; custom_node_id: number; entry_key: string }
+
+/** One ordered routing rule: matchers are OR-ed, first matching rule wins. */
+export type RoutingRule = {
+  exit: RoutingExit
   domains_suffix: string[]
   rule_sets: string[]
   geoip: string[]
@@ -423,10 +425,33 @@ export type EgressRule = {
   ip_is_private: boolean
 }
 
-/** Node-level egress policy (settings.egress); absent = full tunnel. */
-export type EgressPolicy = {
-  default_exit: 'direct' | 'warp'
-  rules: EgressRule[]
+/**
+ * One traffic-split policy. A node's effective policy is the first enabled
+ * ruleset in position order containing it; unbound nodes route directly.
+ */
+export type RoutingRuleSet = {
+  id: number
+  name: string
+  enabled: boolean
+  position: number
+  node_ids: number[]
+  default_exit: RoutingExit
+  rules: RoutingRule[]
+  created_at: string
+  updated_at: string
+}
+
+export type CreateRoutingRuleSetInput = {
+  name: string
+  enabled?: boolean
+  node_ids?: number[]
+  default_exit: RoutingExit
+  rules?: RoutingRule[]
+}
+
+/** Put /routing-rulesets/order payload: list order assigns positions. */
+export type ReorderRoutingRuleSetsInput = {
+  ids: number[]
 }
 
 /**
@@ -514,10 +539,6 @@ export type CreateNodeInput = {
   rate?: number
   tags?: string[]
   settings?: NodeSettingsInput
-  chain_node_id?: number | null
-  chain_custom_node_id?: number | null
-  chain_custom_entry_key?: string
-  chain_warp_account_id?: number | null
 }
 
 export type UpdateNodeInput = {
@@ -531,13 +552,6 @@ export type UpdateNodeInput = {
   tags?: string[]
   settings?: NodeSettingsInput
   status?: NodeStatus
-  /** null unlinks the chain exit; omitting the field keeps the current link. */
-  chain_node_id?: number | null
-  /** Tri-state external chain exit: omitted keeps, null clears, an id sets it. */
-  chain_custom_node_id?: number | null
-  chain_custom_entry_key?: string
-  /** Tri-state WARP exit: omitted keeps, null clears, an id sets it. */
-  chain_warp_account_id?: number | null
 }
 
 export type CustomNodeSourceType = 'links' | 'subscription'
@@ -761,9 +775,8 @@ export type WarpAccount = {
   endpoint_port: number
   status: WarpAccountStatus
   has_license: boolean
-  /** 节点绑定唯一；null = 空闲。 */
-  bound_node_id: number | null
-  bound_server_id: number | null
+  /** 机器级绑定（一机一账户一隧道）；null = 空闲池。 */
+  server_id: number | null
   probe: WarpAccountProbe | null
   probe_run: WarpProbeRun | null
   created_at: string
@@ -772,6 +785,8 @@ export type WarpAccount = {
 
 export type CreateWarpAccountInput = {
   name: string
+  /** 创建即绑定到机器（一台服务器至多一个 WARP 隧道）。 */
+  server_id: number
   /** wgcf-profile.conf 或 wgcf-identity.json 文本；字段显式给出时优先于解析值。 */
   profile?: string
   private_key?: string
@@ -791,4 +806,6 @@ export type UpdateWarpAccountInput = {
   status?: WarpAccountStatus
   license_key?: string
   client_id?: string
+  /** 三态：缺省保持绑定，null 释放回池，正数改绑（每服务器唯一）。 */
+  server_id?: number | null
 }

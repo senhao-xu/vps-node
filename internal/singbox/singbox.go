@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-const ContractVersion = "singbox-render-v3"
+const ContractVersion = "singbox-render-v4"
 
 const ssCredDomain = "ss-cred-v1"
 
@@ -190,27 +190,17 @@ type Relay struct {
 	EntryServerID int64
 }
 
-// ChainExit describes one chained entry node: traffic hitting the entry
-// node's inbound is forwarded through a protocol client outbound to the exit
-// node with derived relay credentials.
-type ChainExit struct {
-	EntryNodeID   int64
-	EntryServerID int64
-	Exit          Node
-	DialAddress   string
-	// Outbound, when non-nil, is a pre-built external-route outbound (a custom
-	// node line). Render injects only the tag and the route rule; the managed
-	// Exit fields are ignored.
-	Outbound map[string]any
-}
+// ExitOutbound and RuleSetRender live in routing.go; Render consumes them
+// together with the server's WARP exit (nil when no ruleset on this server
+// routes through WARP or the account is missing/paused).
 
-// WarpExit describes one entry node whose egress is a panel-managed WARP
-// tunnel. Render emits it as a wireguard endpoint (sing-box 1.11+ endpoints
-// are addressable from route rules) plus inbound-scoped route rules. When
-// Disabled is true (paused/revoked account), no endpoint is emitted and
-// WARP-targeted rules fail-close with action "reject".
+// WarpExit describes a server whose rulesets route through the panel-managed
+// WARP tunnel bound to that server. Render emits it as a wireguard endpoint
+// (sing-box 1.11+ endpoints are addressable from route rules). When Disabled
+// is true (no bound account, paused/revoked account), no endpoint is emitted
+// and WARP-targeted rules fail-close with action "reject".
 type WarpExit struct {
-	EntryNodeID   int64
+	ServerID      int64
 	Disabled      bool
 	Address       []string // tunnel local addresses, e.g. 172.16.0.2/32
 	PrivateKey    string
@@ -221,9 +211,8 @@ type WarpExit struct {
 	MTU           int    // default 1280
 }
 
-func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (map[string]any, error) {
+func Render(appKey []byte, nodes []Node, exits []ExitOutbound, warp *WarpExit, rulesets []RuleSetRender) (map[string]any, error) {
 	inbounds := make([]map[string]any, 0, len(nodes))
-	nodeByID := make(map[int64]Node, len(nodes))
 	for _, n := range nodes {
 		if (n.Protocol == ProtocolHTTP || n.Protocol == ProtocolSocks || n.Protocol == ProtocolSnell) && len(n.Users) == 0 && len(n.Relays) == 0 {
 			continue
@@ -233,95 +222,124 @@ func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (
 			return nil, err
 		}
 		inbounds = append(inbounds, inbound)
-		nodeByID[n.ID] = n
-	}
-	seenChains := make(map[int64]bool, len(chains))
-	for _, c := range chains {
-		if seenChains[c.EntryNodeID] {
-			return nil, fmt.Errorf("%w: duplicate chain exit for entry node %d", ErrUnrenderable, c.EntryNodeID)
-		}
-		seenChains[c.EntryNodeID] = true
-	}
-	seenWarps := make(map[int64]bool, len(warps))
-	for _, w := range warps {
-		if seenWarps[w.EntryNodeID] {
-			return nil, fmt.Errorf("%w: duplicate warp exit for entry node %d", ErrUnrenderable, w.EntryNodeID)
-		}
-		if seenChains[w.EntryNodeID] {
-			return nil, fmt.Errorf("%w: entry node %d cannot have both chain and warp exits", ErrUnrenderable, w.EntryNodeID)
-		}
-		seenWarps[w.EntryNodeID] = true
 	}
 
+	// Exit outbounds: dedupe by tag (the same target referenced by several
+	// rulesets yields one shared outbound with identical relay credentials).
 	outbounds := []map[string]any{{"type": "direct", "tag": "direct"}}
-	var rules []map[string]any
-	for _, c := range chains {
-		entry, ok := nodeByID[c.EntryNodeID]
-		if !ok {
+	tagByTarget := make(map[string]string, len(exits))
+	for _, e := range exits {
+		if e.Target.Type != ExitManaged && e.Target.Type != ExitCustom {
+			return nil, fmt.Errorf("%w: exit outbound carries non-outbound target %q", ErrUnrenderable, e.Target.Type)
+		}
+		tag := exitOutboundTag(e.Target)
+		if _, seen := tagByTarget[exitTargetKey(e.Target)]; seen {
 			continue
 		}
 		var outbound map[string]any
-		if c.Outbound != nil {
-			outbound = withChainOutboundTag(c.Outbound, chainOutboundTag(c.EntryNodeID))
+		if e.Outbound != nil {
+			outbound = withExitOutboundTag(e.Outbound, tag)
 		} else {
 			var err error
-			outbound, err = renderChainOutbound(appKey, c)
+			outbound, err = renderExitOutbound(appKey, e, tag)
 			if err != nil {
 				return nil, err
 			}
 		}
 		outbounds = append(outbounds, outbound)
-		rules = append(rules, map[string]any{
-			"inbound":  []string{inboundTag(entry)},
-			"outbound": chainOutboundTag(c.EntryNodeID),
-		})
+		tagByTarget[exitTargetKey(e.Target)] = tag
 	}
-	endpoints := make([]map[string]any, 0, len(warps))
+
+	warpAvailable := warp != nil && !warp.Disabled
+	warpTag := ""
+	var endpoints []map[string]any
+	if warpAvailable {
+		endpoints = append(endpoints, renderWarpEndpoint(*warp))
+		warpTag = warpOutboundTag(warp.ServerID)
+	}
+
+	// resolve maps one exit target to its route-rule fields. Managed/custom
+	// targets that never resolved (exit missing, disabled, or the custom line
+	// unavailable) return ok=false so the rule is skipped: the next matching
+	// rule, the default exit, or route.final=direct takes over.
+	resolve := func(t ExitTarget, inboundTags []string) (map[string]any, bool) {
+		rule := map[string]any{"inbound": inboundTags}
+		switch t.Type {
+		case ExitDirect:
+			rule["outbound"] = "direct"
+		case ExitWarp:
+			if warpAvailable {
+				rule["outbound"] = warpTag
+			} else {
+				// Fail-close: no endpoint exists (or the account is paused),
+				// so WARP-bound traffic must not silently fall back to direct.
+				rule["action"] = "reject"
+			}
+		case ExitManaged, ExitCustom:
+			tag, ok := tagByTarget[exitTargetKey(t)]
+			if !ok {
+				return nil, false
+			}
+			rule["outbound"] = tag
+		default:
+			return nil, false
+		}
+		return rule, true
+	}
+
+	var rules []map[string]any
+	var ruleSetDefs []map[string]any
 	dnsNeeded := false
-	var egressRuleSets []map[string]any
-	seenRuleSets := make(map[string]bool)
-	for _, w := range warps {
-		entry, ok := nodeByID[w.EntryNodeID]
-		if !ok {
-			continue
-		}
-		if !w.Disabled {
-			endpoints = append(endpoints, renderWarpEndpoint(w))
-		}
-		warpTag := warpOutboundTag(w.EntryNodeID)
-		entryTag := inboundTag(entry)
-		if egressRaw := SettingMap(entry.Settings, "egress"); egressRaw != nil {
-			egress, err := ParseEgress(egressRaw)
-			if err != nil {
-				return nil, fmt.Errorf("node %d: %w", w.EntryNodeID, err)
+	addRuleSet := func(kind, name string) string {
+		tag := "ruleset-" + kind + "-" + name
+		for _, existing := range ruleSetDefs {
+			if existing["tag"] == tag {
+				return tag
 			}
-			egressRules, egressSets, needsDNS := renderEgress(entryTag, egress, warpTag, w.Disabled)
-			rules = append(rules, egressRules...)
-			for _, set := range egressSets {
-				tag, _ := set["tag"].(string)
-				if tag != "" && seenRuleSets[tag] {
-					continue
-				}
-				if tag != "" {
-					seenRuleSets[tag] = true
-				}
-				egressRuleSets = append(egressRuleSets, set)
-			}
-			dnsNeeded = dnsNeeded || needsDNS
-			continue
 		}
-		if w.Disabled {
-			rules = append(rules, map[string]any{
-				"inbound": []string{entryTag},
-				"action":  "reject",
-			})
-			continue
+		var url string
+		if kind == "geosite" {
+			url = geositePresets[name]
+		} else {
+			url = geoIPPresets[name]
 		}
-		rules = append(rules, map[string]any{
-			"inbound":  []string{entryTag},
-			"outbound": warpTag,
+		ruleSetDefs = append(ruleSetDefs, map[string]any{
+			"type":            "remote",
+			"tag":             tag,
+			"format":          "binary",
+			"url":             url,
+			"download_detour": "direct",
+			"update_interval": "24h",
 		})
+		return tag
 	}
+
+	for _, rs := range rulesets {
+		for _, rule := range rs.Rules {
+			if ruleNeedsDNS(rule) {
+				dnsNeeded = true
+			}
+			r, ok := resolve(rule.Exit, rs.InboundTags)
+			if !ok {
+				continue
+			}
+			if matchers := buildRuleMatchers(rule, addRuleSet); len(matchers) > 0 {
+				for key, value := range matchers {
+					r[key] = value
+				}
+			}
+			rules = append(rules, r)
+		}
+		// Default exit catch-all: direct needs no rule (route.final=direct);
+		// an unresolved managed/custom default degrades to direct as well.
+		if rs.DefaultExit.Type == ExitDirect {
+			continue
+		}
+		if r, ok := resolve(rs.DefaultExit, rs.InboundTags); ok {
+			rules = append(rules, r)
+		}
+	}
+
 	route := map[string]any{"final": "direct"}
 	if len(rules) > 0 {
 		route["rules"] = rules
@@ -332,11 +350,11 @@ func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (
 		"outbounds": outbounds,
 		"route":     route,
 	}
-	if len(egressRuleSets) > 0 {
-		sort.Slice(egressRuleSets, func(i, j int) bool {
-			return egressRuleSets[i]["tag"].(string) < egressRuleSets[j]["tag"].(string)
+	if len(ruleSetDefs) > 0 {
+		sort.Slice(ruleSetDefs, func(i, j int) bool {
+			return ruleSetDefs[i]["tag"].(string) < ruleSetDefs[j]["tag"].(string)
 		})
-		route["rule_set"] = egressRuleSets
+		route["rule_set"] = ruleSetDefs
 		// Remote rule-set cache persists across config reloads/restarts.
 		config["experimental"] = map[string]any{
 			"cache_file": map[string]any{"enabled": true, "store_fakeip": false},
@@ -355,6 +373,33 @@ func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (
 		config["endpoints"] = endpoints
 	}
 	return config, nil
+}
+
+// buildRuleMatchers renders one rule's matcher fields into a partial route
+// rule (domain/ip/rule_set keys), registering shared rule-set definitions as a
+// side effect.
+func buildRuleMatchers(rule RuleSetRule, addRuleSet func(kind, name string) string) map[string]any {
+	item := map[string]any{}
+	if len(rule.DomainsSuffix) > 0 {
+		item["domain_suffix"] = rule.DomainsSuffix
+	}
+	var setTags []string
+	for _, name := range rule.RuleSets {
+		setTags = append(setTags, addRuleSet("geosite", name))
+	}
+	for _, code := range rule.GeoIP {
+		setTags = append(setTags, addRuleSet("geoip", code))
+	}
+	if len(setTags) > 0 {
+		item["rule_set"] = setTags
+	}
+	if len(rule.IPCIDR) > 0 {
+		item["ip_cidr"] = rule.IPCIDR
+	}
+	if rule.IPIsPrivate {
+		item["ip_is_private"] = true
+	}
+	return item
 }
 
 // renderWarpEndpoint builds the wireguard endpoint for one WARP egress. The
@@ -385,7 +430,7 @@ func renderWarpEndpoint(w WarpExit) map[string]any {
 	}
 	endpoint := map[string]any{
 		"type":        "wireguard",
-		"tag":         warpOutboundTag(w.EntryNodeID),
+		"tag":         warpOutboundTag(w.ServerID),
 		"address":     w.Address,
 		"private_key": w.PrivateKey,
 		"peers":       []map[string]any{peer},
@@ -394,19 +439,8 @@ func renderWarpEndpoint(w WarpExit) map[string]any {
 	return endpoint
 }
 
-func warpOutboundTag(entryNodeID int64) string {
-	return "warp-" + strconv.FormatInt(entryNodeID, 10)
-}
-
-// withChainOutboundTag copies the pre-built outbound so the caller's map is
-// left untouched, then binds the entry node's chain tag.
-func withChainOutboundTag(outbound map[string]any, tag string) map[string]any {
-	clone := make(map[string]any, len(outbound)+1)
-	for key, value := range outbound {
-		clone[key] = value
-	}
-	clone["tag"] = tag
-	return clone
+func warpOutboundTag(serverID int64) string {
+	return "warp-" + strconv.FormatInt(serverID, 10)
 }
 
 func chainOutboundTag(entryNodeID int64) string {
@@ -436,6 +470,12 @@ func renderInbound(appKey []byte, n Node) (map[string]any, error) {
 
 func inboundTag(n Node) string {
 	return n.Protocol + "-" + strconv.FormatInt(n.ID, 10)
+}
+
+// InboundTag exposes the inbound tag Render assigns to a node, so callers
+// grouping nodes by ruleset reference the same tags without drift.
+func InboundTag(n Node) string {
+	return inboundTag(n)
 }
 
 func renderShadowsocks(appKey []byte, n Node) (map[string]any, error) {
@@ -766,82 +806,57 @@ func renderSnell(appKey []byte, n Node) (map[string]any, error) {
 	return inbound, nil
 }
 
-func renderChainOutbound(appKey []byte, c ChainExit) (map[string]any, error) {
-	if strings.TrimSpace(c.DialAddress) == "" {
-		return nil, fmt.Errorf("%w: node %d: missing chain dial address", ErrUnrenderable, c.Exit.ID)
-	}
-	tag := chainOutboundTag(c.EntryNodeID)
-	switch c.Exit.Protocol {
-	case ProtocolShadowsocks:
-		return renderShadowsocksOutbound(appKey, c, tag)
-	case ProtocolVLESS:
-		return renderVLESSOutbound(appKey, c, tag)
-	case ProtocolHysteria2:
-		return renderHysteria2Outbound(appKey, c, tag)
-	case ProtocolAnyTLS:
-		return renderAnyTLSOutbound(appKey, c, tag)
-	case ProtocolSocks:
-		return renderSOCKSOutbound(appKey, c, tag)
-	case ProtocolHTTP:
-		return renderHTTPOutbound(appKey, c, tag)
-	case ProtocolSnell:
-		return renderSnellOutbound(appKey, c, tag)
-	default:
-		return nil, fmt.Errorf("%w: node %d: unknown protocol %q", ErrUnrenderable, c.Exit.ID, c.Exit.Protocol)
-	}
-}
-
-func renderShadowsocksOutbound(appKey []byte, c ChainExit, tag string) (map[string]any, error) {
-	cipher := SettingString(c.Exit.Settings, "cipher")
+func renderShadowsocksOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]any, error) {
+	cipher := SettingString(e.Exit.Settings, "cipher")
 	if !SSMethodSupported(cipher) {
-		return nil, fmt.Errorf("%w: node %d: unsupported shadowsocks cipher %q", ErrUnrenderable, c.Exit.ID, cipher)
+		return nil, fmt.Errorf("%w: node %d: unsupported shadowsocks cipher %q", ErrUnrenderable, e.Exit.ID, cipher)
 	}
-	serverKey := SettingString(c.Exit.Secret, "password")
+	serverKey := SettingString(e.Exit.Secret, "password")
 	if serverKey == "" {
-		derived, err := DeriveSSServerPassword(appKey, c.Exit.ID, cipher)
+		derived, err := DeriveSSServerPassword(appKey, e.Exit.ID, cipher)
 		if err != nil {
 			return nil, err
 		}
 		serverKey = derived
 	}
-	userKey, err := DeriveRelaySSPassword(appKey, c.Exit.ID, c.EntryServerID, cipher)
+	userKey, err := DeriveRelaySSPassword(appKey, e.Exit.ID, e.EntryServerID, cipher)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{
 		"type":        ProtocolShadowsocks,
 		"tag":         tag,
-		"server":      c.DialAddress,
-		"server_port": c.Exit.Port,
+		"server":      e.DialAddress,
+		"server_port": e.Exit.Port,
 		"method":      cipher,
 		"password":    CombineSSClientPassword(cipher, serverKey, userKey),
 	}, nil
 }
 
-func renderVLESSOutbound(appKey []byte, c ChainExit, tag string) (map[string]any, error) {
-	reality := SettingMap(c.Exit.Settings, "reality_settings")
+func renderVLESSOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]any, error) {
+	reality := SettingMap(e.Exit.Settings, "reality_settings")
 	serverName := SettingString(reality, "server_name")
 	if serverName == "" {
-		return nil, fmt.Errorf("%w: node %d: missing vless reality server_name", ErrUnrenderable, c.Exit.ID)
+		return nil, fmt.Errorf("%w: node %d: missing vless reality server_name", ErrUnrenderable, e.Exit.ID)
 	}
 	publicKey := SettingString(reality, "public_key")
 	if publicKey == "" {
-		privateKey := SettingString(c.Exit.Secret, "private_key")
+		privateKey := SettingString(e.Exit.Secret, "private_key")
 		if privateKey == "" {
-			return nil, fmt.Errorf("%w: node %d: missing vless private_key", ErrUnrenderable, c.Exit.ID)
+			return nil, fmt.Errorf("%w: node %d: missing vless private_key", ErrUnrenderable, e.Exit.ID)
 		}
 		derived, err := RealityPublicKey(privateKey)
 		if err != nil {
-			return nil, fmt.Errorf("%w: node %d: %v", ErrUnrenderable, c.Exit.ID, err)
+			return nil, fmt.Errorf("%w: node %d: %v", ErrUnrenderable, e.Exit.ID, err)
 		}
 		publicKey = derived
 	}
 	return map[string]any{
 		"type":        ProtocolVLESS,
 		"tag":         tag,
-		"server":      c.DialAddress,
-		"server_port": c.Exit.Port,
-		"uuid":        DeriveRelayUUID(appKey, c.Exit.ID, c.EntryServerID),
+		"server":      e.DialAddress,
+		"server_port": e.Exit.Port,
+		"uuid":        DeriveRelayUUID(appKey, e.Exit.ID, e.EntryServerID),
 		"flow":        "xtls-rprx-vision",
 		"tls": map[string]any{
 			"enabled":     true,
@@ -873,16 +888,16 @@ func chainTLS(n Node) map[string]any {
 	return tls
 }
 
-func renderHysteria2Outbound(appKey []byte, c ChainExit, tag string) (map[string]any, error) {
+func renderHysteria2Outbound(appKey []byte, e ExitOutbound, tag string) (map[string]any, error) {
 	outbound := map[string]any{
 		"type":        ProtocolHysteria2,
 		"tag":         tag,
-		"server":      c.DialAddress,
-		"server_port": c.Exit.Port,
-		"password":    DeriveRelayPassword(appKey, c.Exit.ID, c.EntryServerID),
-		"tls":         chainTLS(c.Exit),
+		"server":      e.DialAddress,
+		"server_port": e.Exit.Port,
+		"password":    DeriveRelayPassword(appKey, e.Exit.ID, e.EntryServerID),
+		"tls":         chainTLS(e.Exit),
 	}
-	obfs := SettingMap(c.Exit.Settings, "obfs")
+	obfs := SettingMap(e.Exit.Settings, "obfs")
 	obfsPassword := SettingString(obfs, "password")
 	obfsOpen := true
 	if v, ok := obfs["open"].(bool); ok {
@@ -894,25 +909,25 @@ func renderHysteria2Outbound(appKey []byte, c ChainExit, tag string) (map[string
 	return outbound, nil
 }
 
-func renderAnyTLSOutbound(appKey []byte, c ChainExit, tag string) (map[string]any, error) {
+func renderAnyTLSOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]any, error) {
 	return map[string]any{
 		"type":        ProtocolAnyTLS,
 		"tag":         tag,
-		"server":      c.DialAddress,
-		"server_port": c.Exit.Port,
-		"password":    DeriveRelayPassword(appKey, c.Exit.ID, c.EntryServerID),
-		"tls":         chainTLS(c.Exit),
+		"server":      e.DialAddress,
+		"server_port": e.Exit.Port,
+		"password":    DeriveRelayPassword(appKey, e.Exit.ID, e.EntryServerID),
+		"tls":         chainTLS(e.Exit),
 	}, nil
 }
 
-func renderSOCKSOutbound(appKey []byte, c ChainExit, tag string) (map[string]any, error) {
+func renderSOCKSOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]any, error) {
 	return map[string]any{
 		"type":        ProtocolSocks,
 		"tag":         tag,
-		"server":      c.DialAddress,
-		"server_port": c.Exit.Port,
-		"username":    RelayUserName(c.EntryServerID),
-		"password":    DeriveRelayPassword(appKey, c.Exit.ID, c.EntryServerID),
+		"server":      e.DialAddress,
+		"server_port": e.Exit.Port,
+		"username":    RelayUserName(e.EntryServerID),
+		"password":    DeriveRelayPassword(appKey, e.Exit.ID, e.EntryServerID),
 	}, nil
 }
 
@@ -933,16 +948,16 @@ func httpChainTLS(n Node) map[string]any {
 	}
 }
 
-func renderHTTPOutbound(appKey []byte, c ChainExit, tag string) (map[string]any, error) {
+func renderHTTPOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]any, error) {
 	outbound := map[string]any{
 		"type":        ProtocolHTTP,
 		"tag":         tag,
-		"server":      c.DialAddress,
-		"server_port": c.Exit.Port,
-		"username":    RelayUserName(c.EntryServerID),
-		"password":    DeriveRelayPassword(appKey, c.Exit.ID, c.EntryServerID),
+		"server":      e.DialAddress,
+		"server_port": e.Exit.Port,
+		"username":    RelayUserName(e.EntryServerID),
+		"password":    DeriveRelayPassword(appKey, e.Exit.ID, e.EntryServerID),
 	}
-	if tls := httpChainTLS(c.Exit); tls != nil {
+	if tls := httpChainTLS(e.Exit); tls != nil {
 		outbound["tls"] = tls
 	}
 	return outbound, nil
@@ -952,21 +967,21 @@ func renderHTTPOutbound(appKey []byte, c ChainExit, tag string) (map[string]any,
 // chain exit. Snell has no TLS layer, so the outbound must never go through
 // chainTLS; the exit's mode is mirrored because v6 requires both ends to
 // agree on it.
-func renderSnellOutbound(appKey []byte, c ChainExit, tag string) (map[string]any, error) {
-	psk := SettingString(c.Exit.Secret, "psk")
+func renderSnellOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]any, error) {
+	psk := SettingString(e.Exit.Secret, "psk")
 	if psk == "" {
-		return nil, fmt.Errorf("%w: node %d: missing snell psk", ErrUnrenderable, c.Exit.ID)
+		return nil, fmt.Errorf("%w: node %d: missing snell psk", ErrUnrenderable, e.Exit.ID)
 	}
 	outbound := map[string]any{
 		"type":        ProtocolSnell,
 		"tag":         tag,
-		"server":      c.DialAddress,
-		"server_port": c.Exit.Port,
+		"server":      e.DialAddress,
+		"server_port": e.Exit.Port,
 		"version":     6,
 		"psk":         psk,
-		"userkey":     DeriveRelayUserkey(appKey, c.Exit.ID, c.EntryServerID),
+		"userkey":     DeriveRelayUserkey(appKey, e.Exit.ID, e.EntryServerID),
 	}
-	if mode := SettingString(c.Exit.Settings, "mode"); mode != "" && mode != SnellModeDefault {
+	if mode := SettingString(e.Exit.Settings, "mode"); mode != "" && mode != SnellModeDefault {
 		outbound["mode"] = mode
 	}
 	return outbound, nil
