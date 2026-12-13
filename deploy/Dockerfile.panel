@@ -33,17 +33,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w" -o /out/panel-healthcheck ./cmd/panel-healthcheck
-RUN mkdir -p -m 0700 /out/data
 
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/panel /panel
 COPY --from=build /out/panel-healthcheck /panel-healthcheck
-COPY --from=build --chown=65532:65532 /out/data /data
 ENV PANEL_DB_PATH=/data/panel.db \
     PANEL_LISTEN=":8080"
 VOLUME /data
-USER 65532:65532
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --start-interval=2s --retries=3 CMD ["/panel-healthcheck"]
 ENTRYPOINT ["/panel"]
