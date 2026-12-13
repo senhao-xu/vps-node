@@ -170,6 +170,9 @@ test('clearing Hysteria2 hopping explicitly removes the saved value', t => {
   const ui = component(t, 'NodeFormDialog', { open: true, node: { id: 1 } }, {
     SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],
     protocolLabel: value => value,
+    useToastStore: () => ({ show: () => {} }),
+    listWarpAccounts: async () => [],
+    registerWarpAccount: async () => ({}),
     ...loadModule('components/node-form/validation'),
   }, ['isEdit', 'detailLoaded', 'protocol', 'applyNodeSettings', 'hy2HopInterval', 'settingsPayload'])
   ui.isEdit.value = true
@@ -197,6 +200,9 @@ test('submit() validates through the real validateNodeForm and emits saved on su
     getCustomNodeEntries: async () => ({ entries: [] }),
     SHADOWSOCKS_METHODS: loadModule('utils/labels').SHADOWSOCKS_METHODS,
     protocolLabel: label => label,
+    useToastStore: () => ({ show: () => {} }),
+    listWarpAccounts: async () => [],
+    registerWarpAccount: async () => ({}),
     ...loadModule('components/node-form/validation'),
   }, ['detailLoaded', 'isEdit', 'name', 'address', 'port', 'protocol', 'validationMessage', 'submit'])
   ui.detailLoaded.value = true
@@ -750,6 +756,9 @@ function nodeFormDialog(t, node, server, mocks = {}) {
       getCustomNodeEntries: async () => ({ entries: [] }),
       SHADOWSOCKS_METHODS: ['aes-128-gcm'],
       protocolLabel: label => label,
+      useToastStore: () => ({ show: () => {} }),
+      listWarpAccounts: async () => [],
+      registerWarpAccount: async () => ({}),
       ...loadModule('components/node-form/validation'),
       ...mocks,
     },
