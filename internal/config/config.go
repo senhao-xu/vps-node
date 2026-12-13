@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -58,14 +59,15 @@ type Admin struct {
 }
 
 type Panel struct {
-	Listen       string
-	DBPath       string
-	LogLevel     string
-	Retention    Retention
-	Admin        Admin
-	SecureCookie bool
-	appKey       []byte
-	appKeySource string
+	Listen         string
+	DBPath         string
+	LogLevel       string
+	Retention      Retention
+	Admin          Admin
+	SecureCookie   bool
+	TrustedProxies []string
+	appKey         []byte
+	appKeySource   string
 }
 
 func (p *Panel) AppKey() []byte {
@@ -132,11 +134,12 @@ type Agent struct {
 }
 
 type panelFile struct {
-	Listen       string `yaml:"listen"`
-	DBPath       string `yaml:"db_path"`
-	LogLevel     string `yaml:"log_level"`
-	AppKey       string `yaml:"app_key"`
-	SecureCookie bool   `yaml:"secure_cookie"`
+	Listen         string   `yaml:"listen"`
+	DBPath         string   `yaml:"db_path"`
+	LogLevel       string   `yaml:"log_level"`
+	AppKey         string   `yaml:"app_key"`
+	SecureCookie   bool     `yaml:"secure_cookie"`
+	TrustedProxies []string `yaml:"trusted_proxies"`
 	Admin        struct {
 		Username string `yaml:"username"`
 		Password string `yaml:"password"`
@@ -212,6 +215,9 @@ func LoadPanel(path string) (*Panel, error) {
 		}
 		cfg.Admin.Password = pf.Admin.Password
 		cfg.SecureCookie = pf.SecureCookie
+		if len(pf.TrustedProxies) > 0 {
+			cfg.TrustedProxies = cleanTrustedProxies(pf.TrustedProxies)
+		}
 		fileAppKey = strings.TrimSpace(pf.AppKey)
 	}
 
@@ -262,6 +268,9 @@ func LoadPanel(path string) (*Panel, error) {
 		}
 		cfg.SecureCookie = enabled
 	}
+	if v := os.Getenv("PANEL_TRUSTED_PROXIES"); strings.TrimSpace(v) != "" {
+		cfg.TrustedProxies = cleanTrustedProxies(strings.Split(v, ","))
+	}
 
 	appKeyHex := firstNonEmpty(os.Getenv("PANEL_APP_KEY"), fileAppKey)
 	if appKeyHex != "" {
@@ -291,6 +300,9 @@ func LoadPanel(path string) (*Panel, error) {
 	}
 	if cfg.Retention.SweepInterval < minSweepInterval {
 		return nil, fmt.Errorf("retention sweep_interval_seconds must be >= %d", int(minSweepInterval/time.Second))
+	}
+	if err := validateTrustedProxies(cfg.TrustedProxies); err != nil {
+		return nil, err
 	}
 	return cfg, nil
 }
@@ -467,6 +479,31 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func cleanTrustedProxies(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, raw := range values {
+		if s := strings.TrimSpace(raw); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func validateTrustedProxies(values []string) error {
+	for _, raw := range values {
+		if strings.Contains(raw, "/") {
+			if _, err := netip.ParsePrefix(raw); err != nil {
+				return fmt.Errorf("invalid trusted_proxies CIDR %q: %w", raw, err)
+			}
+			continue
+		}
+		if _, err := netip.ParseAddr(raw); err != nil {
+			return fmt.Errorf("invalid trusted_proxies IP %q: %w", raw, err)
+		}
+	}
+	return nil
 }
 
 func max64(a, b int64) int64 {

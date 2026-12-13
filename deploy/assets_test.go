@@ -1,6 +1,8 @@
 package deploy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
@@ -134,4 +136,142 @@ func TestInstallerPreservesExistingConfigAndRepairsPermissions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInstallerChecksumVerificationAndHTTPSFlags(t *testing.T) {
+	payload := []byte("fake-tarball-content-for-sha256-test")
+	sum := sha256.Sum256(payload)
+	validHash := hex.EncodeToString(sum[:])
+	wrongHash := strings.Repeat("0", 64)
+	tarballName := "panel-agent-latest-linux-amd64.tar.gz"
+
+	runCase := func(t *testing.T, panelSHA256, sumsContent string) (string, error, string) {
+		t.Helper()
+		dir := t.TempDir()
+		binDir := filepath.Join(dir, "bin")
+		configDir := filepath.Join(dir, "config")
+		for _, path := range []string{binDir, configDir} {
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "payload.bin"), payload, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if sumsContent != "" {
+			if err := os.WriteFile(filepath.Join(dir, "sums.txt"), []byte(sumsContent), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		curlLog := filepath.Join(dir, "curl.log")
+		// Mock curl records its args and writes either the tarball payload or SHA256SUMS.
+		mockCurl := `#!/bin/sh
+printf '%s\n' "$*" >> "` + curlLog + `"
+url=""
+out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        https://*|http://*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+case "$url" in
+    */SHA256SUMS)
+        if [ -f "` + filepath.Join(dir, "sums.txt") + `" ]; then
+            cp "` + filepath.Join(dir, "sums.txt") + `" "$out"
+            exit 0
+        fi
+        exit 22
+        ;;
+    *)
+        cp "` + filepath.Join(dir, "payload.bin") + `" "$out"
+        exit 0
+        ;;
+esac
+`
+		script := strings.ReplaceAll(AgentInstallScript, "ETC_DIR=/etc/panel-agent", "ETC_DIR="+configDir)
+		script = strings.ReplaceAll(script, "BIN_DIR=/usr/local/bin", "BIN_DIR="+binDir)
+		script = strings.ReplaceAll(script, "/etc/systemd/system", filepath.Join(dir, "systemd"))
+		fixtures := map[string]string{
+			"installer": script,
+			"uname":     "#!/bin/sh\nprintf 'x86_64\\n'\n",
+			"id":        "#!/bin/sh\nprintf '0\\n'\n",
+			"curl":      mockCurl,
+			"tar":       "#!/bin/sh\nprintf '#!/bin/sh\\nexit 0\\n' > \"$4/panel-agent\"\n",
+			"chown":     "#!/bin/sh\nexit 0\n",
+			"systemctl": "#!/bin/sh\nexit 0\n",
+		}
+		for file, contents := range fixtures {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(contents), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("/bin/sh", filepath.Join(dir, "installer"))
+		cmd.Env = []string{
+			"PATH=" + dir + ":/usr/bin:/bin",
+			"PANEL_URL=https://panel.example",
+			"SERVER_ID=1",
+			"AGENT_KEY=test-key",
+		}
+		if panelSHA256 != "" {
+			cmd.Env = append(cmd.Env, "PANEL_SHA256="+panelSHA256)
+		}
+		out, err := cmd.CombinedOutput()
+		logBytes, _ := os.ReadFile(curlLog)
+		return string(out), err, string(logBytes)
+	}
+
+	t.Run("PANEL_SHA256 match succeeds and uses https proto flags", func(t *testing.T) {
+		out, err, curlArgs := runCase(t, strings.ToUpper(validHash), "")
+		if err != nil {
+			t.Fatalf("expected install to succeed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "verified SHA-256") {
+			t.Fatalf("expected verification message, got: %s", out)
+		}
+		if !strings.Contains(curlArgs, "--proto =https --tlsv1.2") {
+			t.Fatalf("expected https curl flags, got: %q", curlArgs)
+		}
+	})
+
+	t.Run("PANEL_SHA256 mismatch aborts install", func(t *testing.T) {
+		out, err, _ := runCase(t, wrongHash, "")
+		if err == nil {
+			t.Fatalf("expected checksum mismatch to fail, got output:\n%s", out)
+		}
+		if !strings.Contains(out, "checksum mismatch") {
+			t.Fatalf("expected mismatch error, got:\n%s", out)
+		}
+	})
+
+	t.Run("SHA256SUMS match succeeds", func(t *testing.T) {
+		out, err, _ := runCase(t, "", validHash+"  "+tarballName+"\n")
+		if err != nil {
+			t.Fatalf("expected install with valid SHA256SUMS to succeed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "verified SHA-256") {
+			t.Fatalf("expected verification message, got: %s", out)
+		}
+	})
+
+	t.Run("SHA256SUMS mismatch aborts install", func(t *testing.T) {
+		out, err, _ := runCase(t, "", wrongHash+"  "+tarballName+"\n")
+		if err == nil {
+			t.Fatalf("expected SHA256SUMS mismatch to fail, got output:\n%s", out)
+		}
+		if !strings.Contains(out, "checksum mismatch") {
+			t.Fatalf("expected mismatch error, got:\n%s", out)
+		}
+	})
+
+	t.Run("SHA256SUMS missing entry aborts install", func(t *testing.T) {
+		out, err, _ := runCase(t, "", validHash+"  other-file.tar.gz\n")
+		if err == nil {
+			t.Fatalf("expected missing entry in SHA256SUMS to fail, got output:\n%s", out)
+		}
+		if !strings.Contains(out, "not found in SHA256SUMS") {
+			t.Fatalf("expected missing entry error, got:\n%s", out)
+		}
+	})
 }

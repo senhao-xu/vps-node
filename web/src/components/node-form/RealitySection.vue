@@ -58,18 +58,34 @@ const autoFilled = ref(false)
 const okCandidates = computed(() => candidates.value.filter((c) => c.status === 'ok').slice(0, 8))
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollWake: (() => void) | null = null
 let pollDeadline = 0
-let disposed = false
+let generation = 0
+
+function cancelPollTimer(): void {
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  if (pollWake !== null) {
+    const wake = pollWake
+    pollWake = null
+    wake()
+  }
+}
 
 onUnmounted(() => {
-  disposed = true
-  if (pollTimer !== null) clearTimeout(pollTimer)
+  generation += 1
+  cancelPollTimer()
 })
 
 watch(
   () => props.serverId,
   (id, old) => {
     if (id === old) return
+    generation += 1
+    cancelPollTimer()
+    recommending.value = false
     candidates.value = []
     showCandidates.value = false
     recommendError.value = ''
@@ -81,8 +97,14 @@ watch(
 )
 
 function sleep(ms: number): Promise<void> {
+  cancelPollTimer()
   return new Promise((resolve) => {
-    pollTimer = setTimeout(resolve, ms)
+    pollWake = resolve
+    pollTimer = setTimeout(() => {
+      pollTimer = null
+      pollWake = null
+      resolve()
+    }, ms)
   })
 }
 
@@ -95,10 +117,12 @@ function applyBest(): void {
 
 /** 挂载时（创建模式）拉取已有探测结果静默预填；编辑模式不打扰。 */
 onMounted(async () => {
-  if (props.isEdit || !props.serverId) return
+  const targetServerId = props.serverId
+  if (props.isEdit || !targetServerId) return
+  const seq = generation
   try {
-    const overview = await getServerDetections(props.serverId)
-    if (disposed) return
+    const overview = await getServerDetections(targetServerId)
+    if (seq !== generation) return
     candidates.value = overview.sni ?? []
     applyBest()
   } catch {
@@ -106,13 +130,13 @@ onMounted(async () => {
   }
 })
 
-async function pollUntilTerminal(): Promise<void> {
+async function pollUntilTerminal(targetServerId: number, seq: number): Promise<void> {
   pollDeadline = Date.now() + SNI_POLL_TIMEOUT_MS
-  while (Date.now() < pollDeadline && !disposed) {
+  while (Date.now() < pollDeadline && seq === generation) {
     await sleep(SNI_POLL_INTERVAL_MS)
-    if (disposed || !props.serverId) return
-    const overview = await getServerDetections(props.serverId)
-    if (disposed) return
+    if (seq !== generation) return
+    const overview = await getServerDetections(targetServerId)
+    if (seq !== generation) return
     candidates.value = overview.sni ?? []
     const run = overview.runs.find((r) => r.type === 'sni')
     if (run && (run.state === 'completed' || run.state === 'failed')) {
@@ -126,12 +150,14 @@ async function pollUntilTerminal(): Promise<void> {
 }
 
 async function recommend() {
-  if (!props.serverId || recommending.value || props.submitting) return
+  const targetServerId = props.serverId
+  if (!targetServerId || recommending.value || props.submitting) return
+  const seq = ++generation
   recommending.value = true
   recommendError.value = ''
   try {
-    const overview = await getServerDetections(props.serverId)
-    if (disposed) return
+    const overview = await getServerDetections(targetServerId)
+    if (seq !== generation) return
     candidates.value = overview.sni ?? []
     if (okCandidates.value.length > 0) {
       showCandidates.value = true
@@ -140,16 +166,18 @@ async function recommend() {
     }
     // 无结果则现场发起探测；409 表示已有任务在跑，直接等它。
     try {
-      await runServerDetection(props.serverId, 'sni')
+      await runServerDetection(targetServerId, 'sni')
     } catch (err) {
+      if (seq !== generation) return
       if (!(err instanceof ApiError && err.status === 409)) throw err
     }
+    if (seq !== generation) return
     showCandidates.value = true
-    await pollUntilTerminal()
+    await pollUntilTerminal(targetServerId, seq)
   } catch (err) {
-    if (!disposed) recommendError.value = errorMessage(err)
+    if (seq === generation) recommendError.value = errorMessage(err)
   } finally {
-    if (!disposed) recommending.value = false
+    if (seq === generation) recommending.value = false
   }
 }
 

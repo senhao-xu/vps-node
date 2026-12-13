@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"vps-node/internal/agentclient"
@@ -43,7 +44,7 @@ type warpProbeParams struct {
 // without starting a competing WireGuard session with the same private key.
 type WarpDetector struct {
 	dialLive      func(ctx context.Context, tag, network, addr string) (net.Conn, bool, error)
-	dialEphemeral func(cfg kernelsingbox.WarpProbeEndpoint) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error)
+	dialEphemeral func(ctx context.Context, cfg kernelsingbox.WarpProbeEndpoint) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error)
 	traceURL      string
 	insecureTLS   bool
 }
@@ -84,7 +85,7 @@ func (d *WarpDetector) probe(ctx context.Context, params warpProbeParams) agentc
 	probeCtx, cancel := context.WithTimeout(ctx, warpProbeTimeout)
 	defer cancel()
 
-	dialFn, cleanup, err := d.prepareDialer(params)
+	dialFn, cleanup, err := d.prepareDialer(probeCtx, params)
 	if err != nil {
 		out.Error = truncate(err.Error(), 256)
 		return out
@@ -152,47 +153,114 @@ func (d *WarpDetector) probe(ctx context.Context, params warpProbeParams) agentc
 	return out
 }
 
-func (d *WarpDetector) prepareDialer(params warpProbeParams) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
-	var ephDial func(ctx context.Context, network, addr string) (net.Conn, error)
-	var ephClose func()
+func (d *WarpDetector) prepareDialer(ctx context.Context, params warpProbeParams) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
+	var (
+		mu       sync.Mutex
+		ephDial  func(ctx context.Context, network, addr string) (net.Conn, error)
+		ephClose func()
+		closed   bool
+		starting bool
+		startCh  chan struct{}
+	)
 
-	startEphemeral := func() (func(ctx context.Context, network, addr string) (net.Conn, error), error) {
-		if ephDial != nil {
-			return ephDial, nil
+	startEphemeral := func(callCtx context.Context) (func(ctx context.Context, network, addr string) (net.Conn, error), error) {
+		for {
+			mu.Lock()
+			if closed {
+				mu.Unlock()
+				return nil, context.Canceled
+			}
+			if ephDial != nil {
+				dial := ephDial
+				mu.Unlock()
+				return dial, nil
+			}
+			if starting {
+				ch := startCh
+				mu.Unlock()
+				select {
+				case <-ch:
+					continue
+				case <-callCtx.Done():
+					return nil, callCtx.Err()
+				}
+			}
+			if d.dialEphemeral == nil {
+				mu.Unlock()
+				return nil, fmt.Errorf("wireguard probe dialer unavailable")
+			}
+			if params.PrivateKey == "" || params.PeerPublicKey == "" || len(params.Address) == 0 {
+				mu.Unlock()
+				return nil, fmt.Errorf("warp account is missing required wireguard parameters")
+			}
+			if err := callCtx.Err(); err != nil {
+				mu.Unlock()
+				return nil, err
+			}
+			starting = true
+			ch := make(chan struct{})
+			startCh = ch
+			mu.Unlock()
+
+			dial, closeFn, err := d.dialEphemeral(callCtx, kernelsingbox.WarpProbeEndpoint{
+				Address:       params.Address,
+				PrivateKey:    params.PrivateKey,
+				Reserved:      params.Reserved,
+				PeerPublicKey: params.PeerPublicKey,
+				PeerAddress:   params.PeerAddress,
+				PeerPort:      params.PeerPort,
+				MTU:           params.MTU,
+			})
+
+			mu.Lock()
+			starting = false
+			startCh = nil
+			if err != nil {
+				close(ch)
+				mu.Unlock()
+				return nil, err
+			}
+			if closed || callCtx.Err() != nil {
+				wasClosed := closed
+				close(ch)
+				mu.Unlock()
+				if closeFn != nil {
+					closeFn()
+				}
+				if wasClosed {
+					return nil, context.Canceled
+				}
+				return nil, callCtx.Err()
+			}
+			ephDial = dial
+			ephClose = closeFn
+			close(ch)
+			mu.Unlock()
+			return dial, nil
 		}
-		if d.dialEphemeral == nil {
-			return nil, fmt.Errorf("wireguard probe dialer unavailable")
+	}
+
+	cleanup := func() {
+		mu.Lock()
+		if closed {
+			mu.Unlock()
+			return
 		}
-		if params.PrivateKey == "" || params.PeerPublicKey == "" || len(params.Address) == 0 {
-			return nil, fmt.Errorf("warp account is missing required wireguard parameters")
+		closed = true
+		closeFn := ephClose
+		ephClose = nil
+		mu.Unlock()
+		if closeFn != nil {
+			closeFn()
 		}
-		dial, closeFn, err := d.dialEphemeral(kernelsingbox.WarpProbeEndpoint{
-			Address:       params.Address,
-			PrivateKey:    params.PrivateKey,
-			Reserved:      params.Reserved,
-			PeerPublicKey: params.PeerPublicKey,
-			PeerAddress:   params.PeerAddress,
-			PeerPort:      params.PeerPort,
-			MTU:           params.MTU,
-		})
-		if err != nil {
-			return nil, err
-		}
-		ephDial = dial
-		ephClose = closeFn
-		return ephDial, nil
 	}
 
 	if params.EndpointTag == "" || d.dialLive == nil {
-		dial, err := startEphemeral()
+		dial, err := startEphemeral(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		return dial, func() {
-			if ephClose != nil {
-				ephClose()
-			}
-		}, nil
+		return dial, cleanup, nil
 	}
 
 	dial := func(dialCtx context.Context, network, addr string) (net.Conn, error) {
@@ -200,16 +268,11 @@ func (d *WarpDetector) prepareDialer(params warpProbeParams) (func(ctx context.C
 		if ok {
 			return conn, err
 		}
-		fallback, err := startEphemeral()
+		fallback, err := startEphemeral(dialCtx)
 		if err != nil {
 			return nil, err
 		}
 		return fallback(dialCtx, network, addr)
-	}
-	cleanup := func() {
-		if ephClose != nil {
-			ephClose()
-		}
 	}
 	return dial, cleanup, nil
 }

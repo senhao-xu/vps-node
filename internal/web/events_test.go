@@ -275,3 +275,74 @@ func TestEventsSnapshotPayloadHasNoSecrets(t *testing.T) {
 	ev := stream.next(t, 5*time.Second)
 	assertNoSecrets(t, fmt.Sprintf("%s %s", ev.name, ev.data))
 }
+
+func TestEventsLogoutImmediatelyTerminatesRevokedSession(t *testing.T) {
+	e := newTestEnv(t)
+	cookie1 := e.login(t)
+	cookie2 := e.login(t)
+
+	stream1 := openSSE(t, e, cookie1)
+	stream2 := openSSE(t, e, cookie2)
+	stream1.next(t, 5*time.Second)
+	stream2.next(t, 5*time.Second)
+
+	resp, body := e.do(t, http.MethodPost, "/api/admin/logout", nil, cookie1)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("logout: %d %s", resp.StatusCode, body)
+	}
+
+	// Revoked session's stream must terminate immediately.
+	select {
+	case <-stream1.failed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSE stream for logged-out session did not close promptly")
+	}
+
+	// Independent session's stream must remain open.
+	select {
+	case err := <-stream2.failed:
+		t.Fatalf("other admin session SSE stream closed unexpectedly: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestEventsPeriodicRevalidationClosesRevokedDBSession(t *testing.T) {
+	e := newTestEnvWithOptions(t, func(o *web.Options) {
+		o.EventsTickInterval = 50 * time.Millisecond
+	})
+	cookie := e.login(t)
+
+	stream := openSSE(t, e, cookie)
+	stream.next(t, 5*time.Second)
+
+	// Revoke session directly in DB (simulating expiration or out-of-band cleanup).
+	if _, err := e.db.Exec(`DELETE FROM admin_sessions`); err != nil {
+		t.Fatalf("delete sessions: %v", err)
+	}
+
+	select {
+	case <-stream.failed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSE stream did not close after DB session invalidation")
+	}
+}
+
+func TestEventsShutdownCtxTerminatesActiveStreamImmediately(t *testing.T) {
+	shutdownCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	e := newTestEnvWithOptions(t, func(o *web.Options) {
+		o.ShutdownCtx = shutdownCtx
+	})
+	cookie := e.login(t)
+
+	stream := openSSE(t, e, cookie)
+	stream.next(t, 5*time.Second)
+
+	cancel()
+	select {
+	case <-stream.failed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSE stream did not exit immediately on ShutdownCtx cancel")
+	}
+}

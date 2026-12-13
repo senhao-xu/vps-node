@@ -3,6 +3,8 @@
 package singbox_test
 
 import (
+	"context"
+	"errors"
 	"net/netip"
 	"testing"
 
@@ -60,7 +62,7 @@ func TestRuntimeStartsWithWarpResolveAndRejectRules(t *testing.T) {
 	config := `{
 		"log": {"disabled": true},
 		"dns": {
-			"servers": [{"type": "udp", "tag": "dns-direct", "server": "1.1.1.1"}],
+			"servers": [{"type": "local", "tag": "dns-direct"}],
 			"final": "dns-direct"
 		},
 		"inbounds": [
@@ -87,20 +89,31 @@ func TestRuntimeStartsWithWarpResolveAndRejectRules(t *testing.T) {
 }
 
 func TestStartEphemeralWarpEndpoint(t *testing.T) {
-	dial, cleanup, err := singbox.StartEphemeralWarpEndpoint(singbox.WarpProbeEndpoint{
+	// Canceled context must abort before starting an instance.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := singbox.StartEphemeralWarpEndpoint(canceledCtx, singbox.WarpProbeEndpoint{
+		Address:       []string{"172.16.0.2/32"},
+		PrivateKey:    "QEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
+		PeerPublicKey: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=",
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled context must abort early, got %v", err)
+	}
+
+	// Empty PeerAddress / zero PeerPort / zero MTU must apply defaults cleanly.
+	dial, cleanup, err := singbox.StartEphemeralWarpEndpoint(context.Background(), singbox.WarpProbeEndpoint{
 		Address:       []string{"172.16.0.2/32"},
 		PrivateKey:    "QEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
 		Reserved:      []int{1, 2, 3},
 		PeerPublicKey: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=",
-		PeerAddress:   "127.0.0.1",
-		PeerPort:      39004,
-		MTU:           1280,
 	})
 	if err != nil {
-		t.Fatalf("start ephemeral warp endpoint: %v", err)
+		t.Fatalf("start ephemeral warp endpoint with defaults: %v", err)
 	}
 	if dial == nil || cleanup == nil {
 		t.Fatal("dial and cleanup must be non-nil")
 	}
+	cleanup()
+	// Double cleanup must be safe.
 	cleanup()
 }

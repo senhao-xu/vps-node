@@ -124,11 +124,16 @@ func rewriteShadowsocksURI(line, scheme, nameOverride, serverOverride string) (s
 	if serverOverride != "" {
 		if at := strings.LastIndex(rest, "@"); at >= 0 {
 			userinfo, hostport := rest[:at], rest[at+1:]
+			trailingSlash := ""
+			if strings.HasSuffix(hostport, "/") {
+				trailingSlash = "/"
+				hostport = strings.TrimSuffix(hostport, "/")
+			}
 			_, port, err := splitHostPort(hostport)
 			if err != nil {
 				return "", fmt.Errorf("invalid ss link: %w", err)
 			}
-			core = userinfo + "@" + net.JoinHostPort(serverOverride, strconv.Itoa(port))
+			core = userinfo + "@" + net.JoinHostPort(serverOverride, strconv.Itoa(port)) + trailingSlash
 		} else {
 			decoded, err := decodeBase64(rest)
 			if err != nil {
@@ -140,6 +145,7 @@ func rewriteShadowsocksURI(line, scheme, nameOverride, serverOverride string) (s
 				return "", errors.New("invalid ss link: missing host")
 			}
 			userinfo, hostport := decodedStr[:at], decodedStr[at+1:]
+			hostport = strings.TrimSuffix(hostport, "/")
 			_, port, err := splitHostPort(hostport)
 			if err != nil {
 				return "", fmt.Errorf("invalid ss link: %w", err)

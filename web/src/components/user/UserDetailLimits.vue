@@ -30,6 +30,8 @@ watch(
   () => props.user.id,
   () => {
     editing.value = false
+    saving.value = false
+    error.value = ''
   },
 )
 
@@ -49,6 +51,7 @@ const deviceText = computed(() =>
 )
 
 async function save() {
+  const targetId = props.user.id
   if (!validLimit(speedLimit.value) || !validLimit(deviceLimit.value)) {
     error.value = '限速与设备数必须是不小于 0 的整数（0 表示不限制）'
     return
@@ -56,16 +59,18 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
-    const updated = await updateUser(props.user.id, {
+    const updated = await updateUser(targetId, {
       speed_limit: speedLimit.value,
       device_limit: deviceLimit.value,
     })
+    if (targetId !== props.user.id) return
     editing.value = false
     emit('updated', updated)
   } catch (err) {
+    if (targetId !== props.user.id) return
     error.value = errorMessage(err)
   } finally {
-    saving.value = false
+    if (targetId === props.user.id) saving.value = false
   }
 }
 </script>

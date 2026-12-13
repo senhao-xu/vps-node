@@ -160,11 +160,12 @@ func (r *Repo) GetDetectionEpoch(ctx context.Context, serverID int64) (int64, er
 // horizon to the failed terminal state so the per-(server,type) active-run
 // slot frees up and the rows become retention candidates.
 func (r *Repo) FailStaleDetectionRuns(ctx context.Context, before time.Time) (int64, error) {
+	now := r.CurrentTime()
 	res, err := r.DB.ExecContext(ctx,
 		`UPDATE detection_runs SET state = 'failed', error = ?, finished_at = ?
 		 WHERE state IN ('pending', 'running')
 		   AND COALESCE(NULLIF(started_at, 0), requested_at) < ?`,
-		staleDetectionRunError, before.Unix(), before.Unix())
+		staleDetectionRunError, now.Unix(), before.Unix())
 	if err != nil {
 		return 0, mapErr(err)
 	}

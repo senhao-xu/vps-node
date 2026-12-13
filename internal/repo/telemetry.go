@@ -310,47 +310,59 @@ func (r *Repo) IngestDeviceBatch(ctx context.Context, agentID, seq, serverID int
 			return mapErr(err)
 		}
 
-		affected := map[int64]bool{}
-		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT user_id FROM online_devices WHERE server_id = ?`, serverID)
-		if err != nil {
+		var latestSeenAt int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COALESCE(MAX(last_seen_at), 0) FROM online_devices WHERE server_id = ?`, serverID).Scan(&latestSeenAt); err != nil {
 			return mapErr(err)
-		}
-		for rows.Next() {
-			var userID int64
-			if err := rows.Scan(&userID); err != nil {
-				rows.Close()
-				return mapErr(err)
-			}
-			affected[userID] = true
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return mapErr(err)
-		}
-		for _, d := range devices {
-			affected[d.UserID] = true
 		}
 
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM online_devices WHERE server_id = ? AND last_seen_at < ?`, serverID, seenAt); err != nil {
-			return mapErr(err)
-		}
-		for _, d := range devices {
-			res, err := tx.ExecContext(ctx,
-				`INSERT INTO online_devices (user_id, node_id, server_id, ip, online, last_seen_at, created_at)
-				 SELECT ?, ?, ?, ?, ?, ?, ?
-				 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)
-				   AND EXISTS (SELECT 1 FROM nodes WHERE id = ?)
-				 ON CONFLICT (user_id, node_id, ip) DO UPDATE SET last_seen_at = excluded.last_seen_at, online = excluded.online`,
-				d.UserID, d.NodeID, serverID, d.IP, d.Online, seenAt, nowUnix(), d.UserID, d.NodeID)
+		// Out-of-order / stale batches older than the server's latest ingested
+		// device snapshot must not roll back online_devices or online_count;
+		// still record the batch marker and advance users.last_online_at monotonically.
+		if seenAt >= latestSeenAt {
+			affected := map[int64]bool{}
+			rows, err := tx.QueryContext(ctx, `SELECT DISTINCT user_id FROM online_devices WHERE server_id = ?`, serverID)
 			if err != nil {
 				return mapErr(err)
 			}
-			count += rowsAffected(res)
-		}
-		for userID := range affected {
-			if err := refreshOnlineCountExec(ctx, tx, userID); err != nil {
-				return err
+			for rows.Next() {
+				var userID int64
+				if err := rows.Scan(&userID); err != nil {
+					rows.Close()
+					return mapErr(err)
+				}
+				affected[userID] = true
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return mapErr(err)
+			}
+			for _, d := range devices {
+				affected[d.UserID] = true
+			}
+
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM online_devices WHERE server_id = ? AND last_seen_at < ?`, serverID, seenAt); err != nil {
+				return mapErr(err)
+			}
+			for _, d := range devices {
+				res, err := tx.ExecContext(ctx,
+					`INSERT INTO online_devices (user_id, node_id, server_id, ip, online, last_seen_at, created_at)
+					 SELECT ?, ?, ?, ?, ?, ?, ?
+					 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)
+					   AND EXISTS (SELECT 1 FROM nodes WHERE id = ?)
+					 ON CONFLICT (user_id, node_id, ip) DO UPDATE SET last_seen_at = excluded.last_seen_at, online = excluded.online
+					 WHERE excluded.last_seen_at >= online_devices.last_seen_at`,
+					d.UserID, d.NodeID, serverID, d.IP, d.Online, seenAt, nowUnix(), d.UserID, d.NodeID)
+				if err != nil {
+					return mapErr(err)
+				}
+				count += rowsAffected(res)
+			}
+			for userID := range affected {
+				if err := refreshOnlineCountExec(ctx, tx, userID); err != nil {
+					return err
+				}
 			}
 		}
 		for userID, online := range onlineByUser {

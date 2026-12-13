@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"sort"
@@ -74,7 +76,7 @@ func (d *DB) appliedVersions(ctx context.Context) (map[int64]bool, error) {
 	return applied, rows.Err()
 }
 
-func (d *DB) applyMigration(ctx context.Context, version int64, name string) error {
+func (d *DB) applyMigration(ctx context.Context, version int64, name string) (retErr error) {
 	content, err := migrationsFS.ReadFile("migrations/" + name)
 	if err != nil {
 		return fmt.Errorf("read migration: %w", err)
@@ -87,13 +89,19 @@ func (d *DB) applyMigration(ctx context.Context, version int64, name string) err
 	if err != nil {
 		return fmt.Errorf("acquire migration conn: %w", err)
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close migration conn: %w", closeErr)
+		}
+	}()
 
 	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
 		return fmt.Errorf("disable foreign_keys: %w", err)
 	}
 	defer func() {
-		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`)
+		if _, fkErr := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`); fkErr != nil && retErr == nil {
+			retErr = fmt.Errorf("re-enable foreign_keys: %w", fkErr)
+		}
 	}()
 
 	tx, err := conn.BeginTx(ctx, nil)
@@ -102,9 +110,41 @@ func (d *DB) applyMigration(ctx context.Context, version int64, name string) err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var already int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM schema_migrations WHERE version = ?`, version).Scan(&already)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("re-check version: %w", err)
+	}
+
 	if _, err := tx.ExecContext(ctx, string(content)); err != nil {
 		return fmt.Errorf("apply: %w", err)
 	}
+
+	fkRows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("foreign_key_check: %w", err)
+	}
+	var (
+		fkViolation bool
+		fkTable     string
+	)
+	if fkRows.Next() {
+		fkViolation = true
+		var rowid, parent, fkid any
+		_ = fkRows.Scan(&fkTable, &rowid, &parent, &fkid)
+	}
+	fkRowsErr := fkRows.Err()
+	_ = fkRows.Close()
+	if fkRowsErr != nil {
+		return fmt.Errorf("foreign_key_check scan: %w", fkRowsErr)
+	}
+	if fkViolation {
+		return fmt.Errorf("foreign_key_check failed on table %q", fkTable)
+	}
+
 	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, strftime('%s','now'))`, version); err != nil {
 		return fmt.Errorf("record version: %w", err)
 	}

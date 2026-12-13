@@ -7,7 +7,42 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
+	"unicode"
 )
+
+func isValidProxyServer(server string) bool {
+	if server == "" {
+		return false
+	}
+	for _, r := range server {
+		if r <= 0x1f || r == 0x7f || unicode.IsSpace(r) {
+			return false
+		}
+		switch r {
+		case '@', '?', '#', '/':
+			return false
+		}
+	}
+	return true
+}
+
+func isSafePinSHA256(pin string) bool {
+	if pin == "" {
+		return false
+	}
+	for _, r := range pin {
+		switch {
+		case r >= '0' && r <= '9':
+		case r >= 'a' && r <= 'z':
+		case r >= 'A' && r <= 'Z':
+		case r == ':', r == '-', r == '_', r == '/':
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 // RenderProxyShareLink converts a Clash proxy mapping back into a share link,
 // inverting ParseShareURI for the schemes it understands. It is the general
@@ -21,28 +56,29 @@ func RenderProxyShareLink(proxy map[string]any) (string, error) {
 	if err != nil || port < 1 || port > 65535 {
 		return "", fmt.Errorf("proxy has no usable port")
 	}
-	if server == "" {
-		return "", fmt.Errorf("proxy has no server address")
+	if !isValidProxyServer(server) {
+		return "", fmt.Errorf("proxy has invalid server address")
 	}
 	host := net.JoinHostPort(server, strconv.Itoa(port))
 	name := fallbackName(anyToString(proxy["name"]), server, port)
+	escapedName := url.PathEscape(name)
 	switch proxyType, _ := proxy["type"].(string); proxyType {
 	case "ss":
-		return renderSSLink(proxy, host, name)
+		return renderSSLink(proxy, host, escapedName)
 	case "vmess":
 		return renderVMessLink(proxy, port, name)
 	case "vless":
-		return renderVLESSLink(proxy, host, name)
+		return renderVLESSLink(proxy, host, escapedName)
 	case "trojan":
-		return renderTrojanLink(proxy, host, name)
+		return renderTrojanLink(proxy, host, escapedName)
 	case "hysteria2":
-		return renderHysteria2Link(proxy, host, name)
+		return renderHysteria2Link(proxy, host, escapedName)
 	case "anytls":
-		return renderAnyTLSLink(proxy, host, name)
+		return renderAnyTLSLink(proxy, host, escapedName)
 	case "socks5":
-		return renderSOCKSLink(proxy, host, name)
+		return renderSOCKSLink(proxy, host, escapedName)
 	case "http":
-		return renderHTTPLink(proxy, host, name)
+		return renderHTTPLink(proxy, host, escapedName)
 	default:
 		return "", fmt.Errorf("unsupported proxy type %q", proxyType)
 	}
@@ -181,7 +217,17 @@ func renderHysteria2Link(proxy map[string]any, host, name string) (string, error
 	if ports := anyToString(proxy["ports"]); ports != "" {
 		q.Set("mport", ports)
 	}
-	return "hysteria2://" + url.User(password).String() + "@" + host + "?" + q.Encode() + "#" + name, nil
+	query := q.Encode()
+	if fp := strings.TrimSpace(anyToString(proxy["fingerprint"])); fp != "" {
+		if !isSafePinSHA256(fp) {
+			return "", fmt.Errorf("hysteria2 proxy has invalid fingerprint")
+		}
+		if query != "" {
+			query += "&"
+		}
+		query += "pinSHA256=" + fp
+	}
+	return "hysteria2://" + url.User(password).String() + "@" + host + "?" + query + "#" + name, nil
 }
 
 func renderAnyTLSLink(proxy map[string]any, host, name string) (string, error) {

@@ -41,6 +41,20 @@ func TestRewriteShareURIRoundTrip(t *testing.T) {
 			},
 		},
 		{
+			label:  "ss sip002 with trailing slash before plugin query",
+			raw:    "ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:secret")) + "@old.example.com:8388/?plugin=obfs-local%3Bobfs%3Dhttp#ss-slash",
+			server: "new.example.com",
+			name:   "SS-Slash",
+			extra: func(t *testing.T, rewritten string, parsed map[string]any) {
+				if !strings.Contains(rewritten, "@new.example.com:8388/?plugin=obfs-local%3Bobfs%3Dhttp#") {
+					t.Fatalf("expected valid SIP002 trailing slash and plugin query, got: %s", rewritten)
+				}
+				if parsed["cipher"] != "aes-128-gcm" || parsed["password"] != "secret" {
+					t.Fatalf("ss creds changed: %v", parsed)
+				}
+			},
+		},
+		{
 			label:  "ss legacy full base64",
 			raw:    legacySS,
 			server: "1.2.3.4",

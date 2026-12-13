@@ -190,3 +190,101 @@ func TestRuntimeCloseTimeVisitRoundTrip(t *testing.T) {
 		t.Fatalf("visit must carry the source ip, got %q", v.ClientIP)
 	}
 }
+
+// DrainTraffic must preserve bytes accumulated on a retired tracker across
+// config reloads and Stop — including bytes counted after DrainVisits prunes
+// the idle retired tracker — without dropping or double-counting.
+func TestRuntimeDrainTrafficPreservesRetiredAcrossReloadAndStop(t *testing.T) {
+	runtime := NewRuntime()
+	pair := Pair{UserID: 1, NodeID: 7}
+
+	// Generation 1 tracker with an open connection.
+	t1 := testTracker()
+	c1, s1 := net.Pipe()
+	defer func() { _ = s1.Close() }()
+	meta := testMetadata("u-1", "vless-7", "203.0.113.9")
+	meta.Destination = M.Socksaddr{Fqdn: "reload.example.com", Port: 443}
+	meta.Network = "tcp"
+	tracked1 := t1.RoutedConnection(context.Background(), c1, meta, nil, nil).(*trackedConn)
+
+	// Simulate bytes transferred before reload.
+	tracked1.entry.addUpload(100)
+	tracked1.entry.addDownload(200)
+
+	runtime.mu.Lock()
+	runtime.tracker = t1
+	runtime.mu.Unlock()
+
+	// Drain initial traffic (simulating pre-reload telemetry).
+	d1 := runtime.DrainTraffic()
+	if d1[pair] != (Traffic{Upload: 100, Download: 200}) {
+		t.Fatalf("first drain = %+v, want 100/200", d1[pair])
+	}
+	if dEmpty := runtime.DrainTraffic(); len(dEmpty) != 0 {
+		t.Fatalf("second drain without new traffic must be empty, got %+v", dEmpty)
+	}
+
+	// Simulate bytes transferred during buildInstance() before swap, then swap
+	// to generation 2 tracker while tracked1 is still open (retired).
+	tracked1.entry.addUpload(30)
+	tracked1.entry.addDownload(40)
+
+	t2 := testTracker()
+	runtime.mu.Lock()
+	runtime.pendingTrackers = append(runtime.pendingTrackers, t1)
+	runtime.tracker = t2
+	runtime.mu.Unlock()
+
+	// Simulate bytes transferred during async teardown on retired t1 AND new
+	// traffic on active t2.
+	tracked1.entry.addUpload(15)
+	tracked1.entry.addDownload(25)
+	if err := tracked1.Close(); err != nil {
+		t.Fatalf("close tracked1: %v", err)
+	}
+
+	c2, s2 := net.Pipe()
+	defer func() { _ = s2.Close() }()
+	tracked2 := t2.RoutedConnection(context.Background(), c2, meta, nil, nil).(*trackedConn)
+	tracked2.entry.addUpload(70)
+	tracked2.entry.addDownload(80)
+
+	// DrainVisits prunes the now-idle retired tracker t1; its undrained bytes
+	// (30+15=45 up, 40+25=65 down) must be preserved in retiredTraffic.
+	visits := runtime.DrainVisits()
+	if len(visits) != 1 {
+		t.Fatalf("expected 1 visit from retired tracker, got %d", len(visits))
+	}
+
+	// DrainTraffic must combine pruned retired traffic (45/65) + active t2 (70/80).
+	d2 := runtime.DrainTraffic()
+	if d2[pair] != (Traffic{Upload: 115, Download: 145}) {
+		t.Fatalf("post-reload drain = %+v, want 115/145", d2[pair])
+	}
+	if dEmpty := runtime.DrainTraffic(); len(dEmpty) != 0 {
+		t.Fatalf("must not double-count after reload drain, got %+v", dEmpty)
+	}
+
+	// Now Stop() retires t2; bytes counted right before close must survive Stop.
+	if err := runtime.Stop(); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	tracked2.entry.addUpload(11)
+	tracked2.entry.addDownload(22)
+	if err := tracked2.Close(); err != nil {
+		t.Fatalf("close tracked2: %v", err)
+	}
+	if !runtime.TrackersIdle() {
+		t.Fatal("retired tracker must be idle after close")
+	}
+	if visits := runtime.DrainVisits(); len(visits) != 1 {
+		t.Fatalf("expected 1 post-stop visit, got %d", len(visits))
+	}
+	d3 := runtime.DrainTraffic()
+	if d3[pair] != (Traffic{Upload: 11, Download: 22}) {
+		t.Fatalf("post-stop drain = %+v, want 11/22", d3[pair])
+	}
+	if dEmpty := runtime.DrainTraffic(); len(dEmpty) != 0 {
+		t.Fatalf("must not double-count after stop drain, got %+v", dEmpty)
+	}
+}

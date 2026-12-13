@@ -135,14 +135,22 @@ func (r *Repo) UpdateWarpAccountAndBump(ctx context.Context, id int64, acc NewWa
 		if status == nil {
 			status = &currentStatus
 		}
-		secretValue := acc.SecretEnc
-		if secretEnc != nil {
-			secretValue = secretEnc
+		var res sql.Result
+		if secretEnc != nil || acc.SecretEnc != nil {
+			secretValue := acc.SecretEnc
+			if secretEnc != nil {
+				secretValue = secretEnc
+			}
+			res, err = tx.ExecContext(ctx,
+				`UPDATE warp_accounts SET name = ?, device_id = ?, secret_enc = ?, reserved = ?, address_v4 = ?, address_v6 = ?, peer_public_key = ?, endpoint = ?, endpoint_port = ?, status = ?, updated_at = ? WHERE id = ?`,
+				acc.Name, acc.DeviceID, secretValue, acc.Reserved, acc.AddressV4, acc.AddressV6,
+				acc.PeerPublicKey, acc.Endpoint, acc.EndpointPort, *status, nowUnix(), id)
+		} else {
+			res, err = tx.ExecContext(ctx,
+				`UPDATE warp_accounts SET name = ?, device_id = ?, reserved = ?, address_v4 = ?, address_v6 = ?, peer_public_key = ?, endpoint = ?, endpoint_port = ?, status = ?, updated_at = ? WHERE id = ?`,
+				acc.Name, acc.DeviceID, acc.Reserved, acc.AddressV4, acc.AddressV6,
+				acc.PeerPublicKey, acc.Endpoint, acc.EndpointPort, *status, nowUnix(), id)
 		}
-		res, err := tx.ExecContext(ctx,
-			`UPDATE warp_accounts SET name = ?, device_id = ?, secret_enc = ?, reserved = ?, address_v4 = ?, address_v6 = ?, peer_public_key = ?, endpoint = ?, endpoint_port = ?, status = ?, updated_at = ? WHERE id = ?`,
-			acc.Name, acc.DeviceID, secretValue, acc.Reserved, acc.AddressV4, acc.AddressV6,
-			acc.PeerPublicKey, acc.Endpoint, acc.EndpointPort, *status, nowUnix(), id)
 		if err != nil {
 			return mapErr(err)
 		}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing/common/buf"
@@ -317,6 +318,24 @@ func TestTrackerVisitHostTruncated(t *testing.T) {
 	visits := tracker.drainVisits()
 	if len(visits) != 1 || len(visits[0].DestHost) != maxVisitHost {
 		t.Fatalf("host must be truncated to %d, got %+v", maxVisitHost, visits)
+	}
+
+	// Multi-byte UTF-8 host must truncate cleanly on rune boundaries and
+	// never emit invalid UTF-8.
+	utf8Host := strings.Repeat("中", 100) // 300 bytes, 3 bytes per rune
+	got := destinationHost(M.Socksaddr{Fqdn: utf8Host, Port: 443})
+	if len(got) > maxVisitHost || !utf8.ValidString(got) {
+		t.Fatalf("utf8 host truncation invalid: len=%d valid=%v", len(got), utf8.ValidString(got))
+	}
+	if len(got) != 252 {
+		t.Fatalf("3-byte runes truncated to <=253 must be 252 bytes, got %d", len(got))
+	}
+
+	// Invalid UTF-8 bytes must be sanitized before truncation.
+	badHost := "bad\xff\xfe.example.com"
+	sanitized := destinationHost(M.Socksaddr{Fqdn: badHost, Port: 443})
+	if !utf8.ValidString(sanitized) {
+		t.Fatalf("invalid utf8 host must be sanitized, got %q", sanitized)
 	}
 }
 

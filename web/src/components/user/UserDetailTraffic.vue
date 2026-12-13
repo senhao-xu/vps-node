@@ -59,6 +59,9 @@ watch(
   () => props.user.id,
   () => {
     editing.value = false
+    saving.value = false
+    resetting.value = false
+    showResetConfirm.value = false
     error.value = ''
   },
 )
@@ -84,6 +87,7 @@ function formatResetTime(iso: string | null): string {
 }
 
 async function saveQuota() {
+  const targetId = props.user.id
   let transferEnable = 0
   if (!editUnlimited.value) {
     const value = editValue.value
@@ -100,44 +104,52 @@ async function saveQuota() {
   saving.value = true
   error.value = ''
   try {
-    const updated = await updateUser(props.user.id, input)
+    const updated = await updateUser(targetId, input)
+    if (targetId !== props.user.id) return
     editing.value = false
     toast.show('流量设置已更新', 'success')
     emit('updated', updated)
   } catch (err) {
+    if (targetId !== props.user.id) return
     error.value = errorMessage(err)
   } finally {
-    saving.value = false
+    if (targetId === props.user.id) saving.value = false
   }
 }
 
 async function followGroup() {
+  const targetId = props.user.id
   saving.value = true
   error.value = ''
   try {
-    const updated = await updateUser(props.user.id, { traffic_source: 'group' })
+    const updated = await updateUser(targetId, { traffic_source: 'group' })
+    if (targetId !== props.user.id) return
     editing.value = false
     toast.show('已切换为跟随权限组模板', 'success')
     emit('updated', updated)
   } catch (err) {
+    if (targetId !== props.user.id) return
     error.value = errorMessage(err)
   } finally {
-    saving.value = false
+    if (targetId === props.user.id) saving.value = false
   }
 }
 
 async function resetTraffic() {
+  const targetId = props.user.id
   resetting.value = true
   error.value = ''
   try {
-    const updated = await resetUserTraffic(props.user.id)
+    const updated = await resetUserTraffic(targetId)
+    if (targetId !== props.user.id) return
     showResetConfirm.value = false
     toast.show('已用流量已清零', 'success')
     emit('updated', updated)
   } catch (err) {
+    if (targetId !== props.user.id) return
     error.value = errorMessage(err)
   } finally {
-    resetting.value = false
+    if (targetId === props.user.id) resetting.value = false
   }
 }
 </script>

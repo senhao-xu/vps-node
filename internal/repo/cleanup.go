@@ -53,11 +53,11 @@ func (r *Repo) CountTrafficRecords(ctx context.Context) (int64, error) {
 	return r.execCount(ctx, `SELECT COUNT(*) FROM traffic_records`)
 }
 
-// DeleteTrafficRecordsBeyondCap deletes up to limit of the oldest rows beyond
-// the keep-newest cap. The boundary is resolved once per call via a primary-key
-// DESC seek (the id of the newest row to delete), so each batch deletes by an
-// indexed id range instead of scanning OFFSET rows.
-func (r *Repo) DeleteTrafficRecordsBeyondCap(ctx context.Context, keep, limit int64) (int64, error) {
+// TrafficRecordsCapCutoffID returns the id of the newest traffic_records row
+// beyond the keep-newest cap, or ok=false when the table is already within cap.
+// Resolving this boundary once per sweep keeps multi-batch cap enforcement
+// O(excess) instead of repeating an O(keep) DESC OFFSET scan per batch.
+func (r *Repo) TrafficRecordsCapCutoffID(ctx context.Context, keep int64) (int64, bool, error) {
 	var cutoff int64
 	offset := keep
 	if offset < 0 {
@@ -66,14 +66,32 @@ func (r *Repo) DeleteTrafficRecordsBeyondCap(ctx context.Context, keep, limit in
 	err := r.DB.QueryRowContext(ctx,
 		`SELECT id FROM traffic_records ORDER BY id DESC LIMIT 1 OFFSET ?`, offset).Scan(&cutoff)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return 0, mapErr(err)
+		return 0, false, mapErr(err)
 	}
+	return cutoff, true, nil
+}
+
+// DeleteTrafficRecordsUpToIDBatch deletes up to limit rows with id <= cutoffID
+// in ascending id order.
+func (r *Repo) DeleteTrafficRecordsUpToIDBatch(ctx context.Context, cutoffID, limit int64) (int64, error) {
 	return r.execDeleteBatch(ctx,
 		`DELETE FROM traffic_records WHERE id IN (SELECT id FROM traffic_records WHERE id <= ? ORDER BY id LIMIT ?)`,
-		cutoff, limit)
+		cutoffID, limit)
+}
+
+// DeleteTrafficRecordsBeyondCap deletes up to limit of the oldest rows beyond
+// the keep-newest cap. The boundary is resolved once per call via a primary-key
+// DESC seek (the id of the newest row to delete), so each batch deletes by an
+// indexed id range instead of scanning OFFSET rows.
+func (r *Repo) DeleteTrafficRecordsBeyondCap(ctx context.Context, keep, limit int64) (int64, error) {
+	cutoff, ok, err := r.TrafficRecordsCapCutoffID(ctx, keep)
+	if err != nil || !ok {
+		return 0, err
+	}
+	return r.DeleteTrafficRecordsUpToIDBatch(ctx, cutoff, limit)
 }
 
 func (r *Repo) execCount(ctx context.Context, query string) (int64, error) {

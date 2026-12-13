@@ -795,8 +795,9 @@ func (r *Repo) DeleteServerCascade(ctx context.Context, id int64) error {
 		// Nodes on other servers may chain into this server's nodes; the
 		// chain_node_id FK (NO ACTION) would otherwise block the cascade.
 		// Unlink them and bump their servers so the entry agents resync.
+		// Exclude this server itself so we never try to bump a deleted server.
 		rows, err := tx.QueryContext(ctx,
-			`SELECT DISTINCT n.server_id FROM nodes n JOIN nodes x ON x.id = n.chain_node_id WHERE x.server_id = ?`, id)
+			`SELECT DISTINCT n.server_id FROM nodes n JOIN nodes x ON x.id = n.chain_node_id WHERE x.server_id = ? AND n.server_id != ?`, id, id)
 		if err != nil {
 			return mapErr(err)
 		}
@@ -811,6 +812,25 @@ func (r *Repo) DeleteServerCascade(ctx context.Context, id int64) error {
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
+			return mapErr(err)
+		}
+		// Remote exit servers chained from this server's nodes must also be
+		// bumped so their agents drop stale relay pseudo-users.
+		exitRows, err := tx.QueryContext(ctx,
+			`SELECT DISTINCT x.server_id FROM nodes n JOIN nodes x ON x.id = n.chain_node_id WHERE n.server_id = ? AND x.server_id != ?`, id, id)
+		if err != nil {
+			return mapErr(err)
+		}
+		for exitRows.Next() {
+			var serverID int64
+			if err := exitRows.Scan(&serverID); err != nil {
+				exitRows.Close()
+				return mapErr(err)
+			}
+			referencing = append(referencing, serverID)
+		}
+		exitRows.Close()
+		if err := exitRows.Err(); err != nil {
 			return mapErr(err)
 		}
 		if _, err := tx.ExecContext(ctx,

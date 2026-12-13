@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref, toRaw } from 'vue'
 import { Plus, Trash2 } from 'lucide-vue-next'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
@@ -64,15 +65,42 @@ function toggleGeoIP(rule: EgressRule, key: string): void {
   else rule.geoip.push(key)
 }
 
-function csv(rule: EgressRule, field: 'domains_suffix' | 'ip_cidr'): string {
-  return rule[field].join(', ')
-}
+type CsvField = 'domains_suffix' | 'ip_cidr'
 
-function writeCsv(rule: EgressRule, field: 'domains_suffix' | 'ip_cidr', raw: string): void {
-  rule[field] = raw
+const drafts = new WeakMap<EgressRule, Partial<Record<CsvField, string>>>()
+const draftTick = ref(0)
+
+function parseCsv(raw: string): string[] {
+  return raw
     .split(/[,\n]/)
     .map((item) => item.trim())
     .filter((item) => item !== '')
+}
+
+function csv(rule: EgressRule, field: CsvField): string {
+  void draftTick.value
+  const entry = drafts.get(toRaw(rule))
+  if (entry && entry[field] !== undefined) {
+    return entry[field]!
+  }
+  return rule[field].join(', ')
+}
+
+function writeCsv(rule: EgressRule, field: CsvField, raw: string): void {
+  const rawRule = toRaw(rule)
+  const entry = drafts.get(rawRule) ?? {}
+  entry[field] = raw
+  drafts.set(rawRule, entry)
+  draftTick.value += 1
+  rule[field] = parseCsv(raw)
+}
+
+function syncCsvDraft(rule: EgressRule, field: CsvField): void {
+  const rawRule = toRaw(rule)
+  const entry = drafts.get(rawRule)
+  if (!entry || entry[field] === undefined) return
+  delete entry[field]
+  draftTick.value += 1
 }
 
 function summary(rule: EgressRule): string {
@@ -198,6 +226,7 @@ function summary(rule: EgressRule): string {
           class="mono"
           placeholder="openai.com, claude.ai"
           @input="writeCsv(rule, 'domains_suffix', ($event.target as HTMLTextAreaElement).value)"
+          @blur="syncCsvDraft(rule, 'domains_suffix')"
         />
       </div>
       <div class="field">
@@ -209,6 +238,7 @@ function summary(rule: EgressRule): string {
           class="mono"
           placeholder="173.245.48.0/20, 103.21.244.0/22"
           @input="writeCsv(rule, 'ip_cidr', ($event.target as HTMLInputElement).value)"
+          @blur="syncCsvDraft(rule, 'ip_cidr')"
         >
       </div>
       <div class="toggle-row">

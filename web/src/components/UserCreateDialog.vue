@@ -127,6 +127,7 @@ const validationMessage = computed(() => {
 })
 
 async function submit() {
+  if (submitting.value) return
   const problem = validationMessage.value
   if (problem) {
     error.value = problem
@@ -294,7 +295,10 @@ async function submit() {
             >
           </div>
         </div>
-        <div class="field">
+        <div
+          v-if="!followGroupTemplate"
+          class="field"
+        >
           <label>流量重置</label>
           <AppSelect
             v-model="trafficResetMode"

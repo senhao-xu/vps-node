@@ -126,3 +126,55 @@ func TestRuntimeReportsBothApplyAndRestorationFailures(t *testing.T) {
 		t.Fatal("explicit stop must discard restoration state")
 	}
 }
+
+func TestRuntimeAcceptsLocalDNSServer(t *testing.T) {
+	config := `{
+		"log": {"disabled": true},
+		"dns": {
+			"servers": [{"type": "local", "tag": "dns-direct"}],
+			"final": "dns-direct"
+		},
+		"outbounds": [{"type": "direct", "tag": "direct"}],
+		"route": {
+			"final": "direct",
+			"default_domain_resolver": {"server": "dns-direct"}
+		}
+	}`
+	runtime := NewRuntime()
+	if err := runtime.Start([]byte(config), nil); err != nil {
+		t.Fatalf("start with local dns server: %v", err)
+	}
+	if err := runtime.Stop(); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+}
+
+func TestRuntimePrivateTempCacheDirCreatedAndRemovedOnStop(t *testing.T) {
+	t.Setenv("STATE_DIRECTORY", "")
+	runtime := NewRuntime()
+	runtime.mu.Lock()
+	cachePath := runtime.ensureCachePathLocked()
+	tempDir := runtime.cacheTempDir
+	runtime.mu.Unlock()
+
+	if cachePath == "" || tempDir == "" {
+		t.Fatalf("expected temp cache dir and path, got dir=%q path=%q", tempDir, cachePath)
+	}
+	if filepath.Dir(cachePath) != tempDir || filepath.Base(cachePath) != "cache.db" {
+		t.Fatalf("expected cache.db inside private temp dir, got dir=%q path=%q", tempDir, cachePath)
+	}
+	info, err := os.Stat(tempDir)
+	if err != nil {
+		t.Fatalf("stat temp cache dir: %v", err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("temp cache dir permissions = %o, want 0700", info.Mode().Perm())
+	}
+
+	if err := runtime.Stop(); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if _, err := os.Stat(tempDir); !os.IsNotExist(err) {
+		t.Fatalf("stop must remove temp cache dir %q, stat err=%v", tempDir, err)
+	}
+}

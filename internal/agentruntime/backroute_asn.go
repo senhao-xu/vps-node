@@ -30,6 +30,12 @@ import (
 // queried IP. Tampered or misparsed answers are discarded. Successful
 // lookups are cached in memory for a day, so later runs stay stable even
 // when the network path to every resolver is flaky.
+const (
+	maxWhoisResponseBytes = 256 * 1024
+	maxDoHResponseBytes   = 64 * 1024
+	maxASNCacheEntries    = 4096
+)
+
 type backRouteASNResolver struct {
 	whoisAddrs  []string
 	dohBases    []string
@@ -39,6 +45,7 @@ type backRouteASNResolver struct {
 	dohQuery    time.Duration
 	parallel    int
 	cacheTTL    time.Duration
+	maxCache    int
 	cacheMu     sync.Mutex
 	cache       map[string]asnCacheEntry
 }
@@ -103,9 +110,12 @@ func (r *backRouteASNResolver) cachedInto(ips []string, out map[string]string) [
 	defer r.cacheMu.Unlock()
 	var missing []string
 	for _, ip := range ips {
-		if entry, ok := r.cache[ip]; ok && now.Before(entry.expires) {
-			out[ip] = entry.asn
-			continue
+		if entry, ok := r.cache[ip]; ok {
+			if now.Before(entry.expires) {
+				out[ip] = entry.asn
+				continue
+			}
+			delete(r.cache, ip)
 		}
 		missing = append(missing, ip)
 	}
@@ -113,12 +123,40 @@ func (r *backRouteASNResolver) cachedInto(ips []string, out map[string]string) [
 }
 
 func (r *backRouteASNResolver) cacheStore(ip, asn string) {
+	now := time.Now()
+	maxEntries := r.maxCache
+	if maxEntries <= 0 {
+		maxEntries = maxASNCacheEntries
+	}
 	r.cacheMu.Lock()
 	defer r.cacheMu.Unlock()
 	if r.cache == nil {
 		r.cache = make(map[string]asnCacheEntry)
 	}
-	r.cache[ip] = asnCacheEntry{asn: asn, expires: time.Now().Add(r.cacheTTL)}
+	if _, exists := r.cache[ip]; !exists && len(r.cache) >= maxEntries {
+		for k, entry := range r.cache {
+			if !now.Before(entry.expires) {
+				delete(r.cache, k)
+			}
+		}
+		for len(r.cache) >= maxEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			first := true
+			for k, entry := range r.cache {
+				if first || entry.expires.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = entry.expires
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(r.cache, oldestKey)
+		}
+	}
+	r.cache[ip] = asnCacheEntry{asn: asn, expires: now.Add(r.cacheTTL)}
 }
 
 func (r *backRouteASNResolver) bulkWhois(ctx context.Context, addr string, ips []string) map[string]string {
@@ -151,7 +189,7 @@ func (r *backRouteASNResolver) bulkWhois(ctx context.Context, addr string, ips [
 		return out
 	}
 
-	raw, err := io.ReadAll(conn)
+	raw, err := io.ReadAll(io.LimitReader(conn, maxWhoisResponseBytes))
 	if err != nil && len(raw) == 0 {
 		return out
 	}
@@ -239,7 +277,7 @@ func (r *backRouteASNResolver) dohTXT(ctx context.Context, base, ip string) (str
 		return "", false
 	}
 	var payload dohResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDoHResponseBytes)).Decode(&payload); err != nil {
 		return "", false
 	}
 	if payload.Status != 0 {
@@ -253,8 +291,8 @@ func (r *backRouteASNResolver) dohTXT(ctx context.Context, base, ip string) (str
 		if len(fields) < 2 {
 			continue
 		}
-		asn := strings.TrimSpace(fields[0])
-		if _, err := strconv.Atoi(asn); err != nil {
+		asn, ok := parseASNField(fields[0])
+		if !ok {
 			continue
 		}
 		if !cidrCovers(strings.TrimSpace(fields[1]), ip) {
@@ -263,6 +301,18 @@ func (r *backRouteASNResolver) dohTXT(ctx context.Context, base, ip string) (str
 		return asn, true
 	}
 	return "", false
+}
+
+// parseASNField extracts the last valid uint32 ASN token from a Cymru ASN
+// field (which may carry multiple space-separated ASNs for MOAS prefixes).
+func parseASNField(field string) (string, bool) {
+	asn := ""
+	for _, token := range strings.Fields(field) {
+		if _, err := strconv.ParseUint(token, 10, 32); err == nil {
+			asn = token
+		}
+	}
+	return asn, asn != ""
 }
 
 // parseCymruVerboseLine parses one bulk-whois reply line of the form
@@ -277,13 +327,8 @@ func parseCymruVerboseLine(line string) (ip, asn string, ok bool) {
 	if net.ParseIP(ip) == nil {
 		return "", "", false
 	}
-	asn = ""
-	for _, token := range strings.Fields(fields[0]) {
-		if _, err := strconv.Atoi(token); err == nil {
-			asn = token
-		}
-	}
-	if asn == "" {
+	asn, ok = parseASNField(fields[0])
+	if !ok {
 		return "", "", false
 	}
 	if !cidrCovers(strings.TrimSpace(fields[2]), ip) {

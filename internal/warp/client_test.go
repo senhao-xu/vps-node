@@ -1,7 +1,9 @@
 package warp
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -163,5 +165,61 @@ func TestRateLimitedAndLicenseScrub(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "SECRET-KEY-123") {
 		t.Fatalf("license key must be scrubbed from the error: %v", err)
+	}
+	var licenseAPIErr *APIError
+	if !errors.As(err, &licenseAPIErr) || licenseAPIErr.Status != http.StatusForbidden {
+		t.Fatalf("SetLicense must preserve *APIError type and status, got %T: %v", err, err)
+	}
+	if strings.Contains(licenseAPIErr.Message, "SECRET-KEY-123") {
+		t.Fatalf("SetLicense *APIError.Message must be scrubbed: %q", licenseAPIErr.Message)
+	}
+}
+
+func TestSetLicensePreservesRateLimitAndContextErrorsAndPathEscapesID(t *testing.T) {
+	var seenRawPaths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenRawPaths = append(seenRawPaths, r.URL.EscapedPath())
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"code":429,"message":"slow down KEY-999"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	client := NewClientFor(server.URL, http.DefaultClient, Defaults())
+
+	// 1. SetLicense 429 preserves *APIError + RateLimited() + scrubbed Message + escaped ID.
+	err := client.SetLicense(t.Context(), "dev/1?x=2", "token", "KEY-999")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || !apiErr.RateLimited() {
+		t.Fatalf("SetLicense 429 must preserve rate-limited *APIError, got %T: %v", err, err)
+	}
+	if strings.Contains(apiErr.Message, "KEY-999") || !strings.Contains(apiErr.Message, "***") {
+		t.Fatalf("SetLicense 429 message must scrub secret, got %q", apiErr.Message)
+	}
+
+	// 2. Delete escapes device ID in path.
+	if err := client.Delete(t.Context(), "dev/1?x=2", "token"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	if len(seenRawPaths) != 2 {
+		t.Fatalf("expected 2 requests, got %v", seenRawPaths)
+	}
+	if seenRawPaths[0] != "/v0a5641/reg/dev%2F1%3Fx=2/account" {
+		t.Fatalf("SetLicense path not escaped: %q", seenRawPaths[0])
+	}
+	if seenRawPaths[1] != "/v0a5641/reg/dev%2F1%3Fx=2" {
+		t.Fatalf("Delete path not escaped: %q", seenRawPaths[1])
+	}
+
+	// 3. Canceled context error is preserved via errors.Is.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = client.SetLicense(ctx, "device", "token", "KEY-999")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("SetLicense must preserve context.Canceled, got %v", err)
 	}
 }

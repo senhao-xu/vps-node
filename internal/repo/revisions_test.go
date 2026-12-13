@@ -41,6 +41,21 @@ func TestReconcileServerExpiryIdempotentAndWriteAvoiding(t *testing.T) {
 		t.Fatalf("revision row updated_at must stay at the seed instant, got %d want %d", updatedAt, base.Unix())
 	}
 
+	// Advancing time with NO expiry/start boundary crossed must also stay
+	// read-only (no write tx, expiry_checked_at untouched).
+	revNoCross, err := r.ReconcileServerExpiry(ctx, serverID, base.Add(30*time.Second))
+	if err != nil || revNoCross != rev0 {
+		t.Fatalf("reconcile without crossing: %d %v", revNoCross, err)
+	}
+	var checkedAt int64
+	if err := r.DB.QueryRowContext(ctx,
+		`SELECT expiry_checked_at FROM server_revisions WHERE server_id = ?`, serverID).Scan(&checkedAt); err != nil {
+		t.Fatalf("read expiry_checked_at: %v", err)
+	}
+	if checkedAt != base.Unix() {
+		t.Fatalf("no-crossing reconcile must not open a write tx to update expiry_checked_at: got %d want %d", checkedAt, base.Unix())
+	}
+
 	// A boundary crossing inside the window reconciles exactly once.
 	expiry := base.Add(time.Minute)
 	if err := r.SetUserExpiry(ctx, userID, nil, &expiry); err != nil {

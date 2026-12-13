@@ -1,11 +1,14 @@
 package httpx_test
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"vps-node/internal/httpx"
 )
@@ -97,4 +100,72 @@ func TestWriteError(t *testing.T) {
 	if errObj["code"] != "not_found" {
 		t.Fatalf("expected code not_found, got %v", errObj["code"])
 	}
+}
+
+func TestServerBaseContextCancelsInFlightRequest(t *testing.T) {
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	defer baseCancel()
+
+	started := make(chan struct{})
+	done := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(done)
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := httpx.NewServer(httpx.ServerOptions{
+		Addr:        ln.Addr().String(),
+		Handler:     handler,
+		Logger:      testLogger(),
+		BaseContext: func(net.Listener) context.Context { return baseCtx },
+	})
+	_ = ln.Close()
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+
+	// Wait briefly for server to start listening.
+	var resp *http.Response
+	reqDone := make(chan error, 1)
+	go func() {
+		for i := 0; i < 50; i++ {
+			r, err := http.Get("http://" + ln.Addr().String() + "/stream")
+			if err == nil {
+				resp = r
+				reqDone <- nil
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		reqDone <- context.DeadlineExceeded
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not start")
+	}
+
+	baseCancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("BaseContext cancellation did not unblock handler")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	<-reqDone
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	<-errCh
 }

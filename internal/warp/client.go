@@ -16,6 +16,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -318,7 +319,7 @@ func splitEndpointHostPort(raw string) (string, int) {
 func (c *Client) SetLicense(ctx context.Context, id, token, key string) error {
 	buf, _ := json.Marshal(map[string]string{"license": key})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut,
-		strings.TrimSuffix(c.base, "/")+"/"+c.params.APIVersion+"/reg/"+id+"/account", bytes.NewReader(buf))
+		strings.TrimSuffix(c.base, "/")+"/"+c.params.APIVersion+"/reg/"+url.PathEscape(id)+"/account", bytes.NewReader(buf))
 	if err != nil {
 		return err
 	}
@@ -327,6 +328,24 @@ func (c *Client) SetLicense(ctx context.Context, id, token, key string) error {
 	req.Header.Set("Authorization", "Bearer "+token)
 	_, err = c.do(req)
 	if err != nil && key != "" {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) {
+			scrubbed := *apiErr
+			scrubbed.Message = strings.ReplaceAll(scrubbed.Message, key, "***")
+			return &scrubbed
+		}
+		if errors.Is(err, context.Canceled) {
+			if strings.Contains(err.Error(), key) {
+				return fmt.Errorf("%s: %w", strings.ReplaceAll(err.Error(), key, "***"), context.Canceled)
+			}
+			return err
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			if strings.Contains(err.Error(), key) {
+				return fmt.Errorf("%s: %w", strings.ReplaceAll(err.Error(), key, "***"), context.DeadlineExceeded)
+			}
+			return err
+		}
 		return errors.New(strings.ReplaceAll(err.Error(), key, "***"))
 	}
 	return err
@@ -335,7 +354,7 @@ func (c *Client) SetLicense(ctx context.Context, id, token, key string) error {
 // Delete removes the panel's own device; an already-gone 404 is success.
 func (c *Client) Delete(ctx context.Context, id, token string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete,
-		strings.TrimSuffix(c.base, "/")+"/"+c.params.APIVersion+"/reg/"+id, nil)
+		strings.TrimSuffix(c.base, "/")+"/"+c.params.APIVersion+"/reg/"+url.PathEscape(id), nil)
 	if err != nil {
 		return err
 	}

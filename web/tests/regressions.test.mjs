@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { URL } from 'node:url'
 import ts from 'typescript'
-import { computed, effectScope, reactive, ref, watch } from 'vue'
+import { computed, effectScope, reactive, ref, toRaw, watch } from 'vue'
 
 function component(t, name, input, mocks, expose) {
   const sourceFile = readFileSync(new URL(`../src/components/${name}.vue`, import.meta.url), 'utf8')
@@ -1369,4 +1369,365 @@ test('NodeFormDialog unbinds WARP in direct mode and preserves egress on socks/p
   assert.equal(updates.length, 1)
   assert.equal(updates[0].payload.chain_warp_account_id, null)
   assert.deepEqual(updates[0].payload.settings, { egress: { default_exit: 'direct', rules: [] } })
+})
+
+test('WarpEgressEditor preserves trailing commas/newlines while committing parsed entries immediately', t => {
+  const policyModel = ref({
+    default_exit: 'direct',
+    rules: [{ exit: 'warp', domains_suffix: ['openai.com'], rule_sets: [], geoip: [], ip_cidr: [], ip_is_private: false }],
+  })
+  const ui = component(
+    t,
+    'node-form/WarpEgressEditor',
+    {},
+    {
+      toRaw,
+      defineModel: () => policyModel,
+      emptyEgressRule: () => ({ exit: 'warp', domains_suffix: [], rule_sets: [], geoip: [], ip_cidr: [], ip_is_private: false }),
+    },
+    ['csv', 'writeCsv', 'syncCsvDraft'],
+  )
+
+  const rule = policyModel.value.rules[0]
+  ui.writeCsv(rule, 'domains_suffix', 'openai.com,')
+  assert.equal(ui.csv(rule, 'domains_suffix'), 'openai.com,')
+  assert.deepEqual(rule.domains_suffix, ['openai.com'])
+
+  ui.writeCsv(rule, 'domains_suffix', 'openai.com\n')
+  assert.equal(ui.csv(rule, 'domains_suffix'), 'openai.com\n')
+  assert.deepEqual(rule.domains_suffix, ['openai.com'])
+
+  ui.writeCsv(rule, 'domains_suffix', 'openai.com, claude.ai')
+  assert.equal(ui.csv(rule, 'domains_suffix'), 'openai.com, claude.ai')
+  assert.deepEqual(rule.domains_suffix, ['openai.com', 'claude.ai'])
+
+  ui.syncCsvDraft(rule, 'domains_suffix')
+  assert.equal(ui.csv(rule, 'domains_suffix'), 'openai.com, claude.ai')
+})
+
+test('WarpAccountsSection ignores stale poll snapshot while POST /probe is in flight and guards duplicate delete', async t => {
+  toasts = []
+  const clock = fakeClock()
+  const listCalls = []
+  const probeReq = deferred()
+  const deleteReq = deferred()
+  let deleteCount = 0
+  let unmount = () => {}
+
+  const accountA = {
+    id: 1, name: 'warp-a', status: 'active', bound_node_id: null,
+    probe: { status: 'ok', warp_mode: 'on', exit_ip: '1.1.1.1', loc: 'US', colo: 'SJC', rtt_ms: 20, error: '', checked_at: '2026-12-01T00:00:00Z' },
+    probe_run: { id: 10, state: 'running', server_id: 1, requested_at: '2026-12-01T00:01:00Z' },
+  }
+  const accountB = {
+    id: 2, name: 'warp-b', status: 'active', bound_node_id: null,
+    probe: { status: 'ok', warp_mode: 'on', exit_ip: '2.2.2.2', loc: 'JP', colo: 'NRT', rtt_ms: 30, error: '', checked_at: '2026-11-30T00:00:00Z' },
+    probe_run: null,
+  }
+
+  const ui = component(
+    t,
+    'WarpAccountsSection',
+    {},
+    {
+      ...clock.globals,
+      onMounted: () => {},
+      onUnmounted: cb => { unmount = cb },
+      useToastStore: () => ({ show: (msg, tone) => toasts.push({ msg, tone }) }),
+      fetchAllPages: async () => ({ items: [] }),
+      listServers: async () => ({ items: [] }),
+      getWarpSettings: async () => ({ customised: false, params: { api_version: '', user_agent: '', cf_client_version: '' } }),
+      putWarpSettings: async () => ({}),
+      createWarpAccount: async () => ({}),
+      registerWarpAccount: async () => ({}),
+      updateWarpAccount: async () => ({}),
+      deleteWarpAccount: () => {
+        deleteCount += 1
+        return deleteReq.promise
+      },
+      probeWarpAccount: () => probeReq.promise,
+      listWarpAccounts: () => {
+        const pending = deferred()
+        listCalls.push(pending)
+        return pending.promise
+      },
+      formatDateTime: () => '',
+    },
+    ['accounts', 'probingIds', 'pollProbes', 'probeAccount', 'confirmDelete', 'deleting', 'remove'],
+  )
+
+  ui.accounts.value = [accountA, accountB]
+
+  // Poll starts before clicking probe on accountB.
+  const poll1 = ui.pollProbes()
+  const probeB = ui.probeAccount(accountB)
+  assert.equal(ui.probingIds.value.has(2), true)
+
+  // Stale snapshot from before POST /probe resolves with accountB.probe_run === null.
+  listCalls[0].resolve([accountA, accountB])
+  await poll1
+  assert.equal(ui.probingIds.value.has(2), true)
+  assert.deepEqual(toasts, [])
+
+  // POST /probe finishes, triggering a fresh poll that observes the new probe_run.
+  probeReq.resolve({ run: { id: 11 }, server_id: 1 })
+  await tick()
+  assert.equal(listCalls.length, 2)
+  listCalls[1].resolve([
+    accountA,
+    { ...accountB, probe_run: { id: 11, state: 'running', server_id: 1, requested_at: '2026-12-01T00:02:00Z' } },
+  ])
+  await probeB
+  assert.equal(ui.probingIds.value.has(2), true)
+  assert.deepEqual(toasts, [])
+
+  // Duplicate delete click while deleting is ignored.
+  ui.confirmDelete.value = accountB
+  const rm1 = ui.remove()
+  const rm2 = ui.remove()
+  assert.equal(ui.deleting.value, true)
+  assert.equal(deleteCount, 1)
+  deleteReq.resolve()
+  await tick()
+  listCalls[2].resolve([accountA])
+  await rm1
+  await rm2
+  assert.equal(ui.deleting.value, false)
+  assert.equal(ui.confirmDelete.value, null)
+
+  unmount()
+})
+
+test('RealitySection cancels in-flight SNI recommend and drops stale results on server switch', async t => {
+  const clock = fakeClock()
+  const detectionCalls = []
+  const runCalls = []
+  const models = {
+    privateKey: ref(''),
+    publicKey: ref(''),
+    shortId: ref(''),
+    serverName: ref(''),
+    serverPort: ref(443),
+    allowInsecure: ref(false),
+  }
+  const ui = component(
+    t,
+    'node-form/RealitySection',
+    { isEdit: false, submitting: false, serverId: 1 },
+    {
+      ...clock.globals,
+      onMounted: () => {},
+      onUnmounted: () => {},
+      defineModel: name => models[name],
+      generateRealityKeypair: async () => ({ private_key: '', public_key: '', short_id: '' }),
+      getServerDetections: serverId => {
+        const pending = deferred()
+        detectionCalls.push({ serverId, ...pending })
+        return pending.promise
+      },
+      runServerDetection: serverId => {
+        const pending = deferred()
+        runCalls.push({ serverId, ...pending })
+        return pending.promise
+      },
+      ApiError: FakeApiError,
+      sniCDNLabel: v => v,
+    },
+    ['recommend', 'recommending', 'candidates', 'recommendError'],
+  )
+
+  const first = ui.recommend()
+  assert.equal(ui.recommending.value, true)
+  assert.equal(detectionCalls[0].serverId, 1)
+
+  // Switch server mid-recommend: recommending resets immediately and stale result is dropped.
+  ui.props.serverId = 2
+  await tick()
+  assert.equal(ui.recommending.value, false)
+
+  detectionCalls[0].resolve({ sni: [{ host: 'old.example', status: 'ok', rtt_ms: 10, cdn: 'CF' }], runs: [] })
+  await first
+  assert.deepEqual(ui.candidates.value, [])
+  assert.equal(models.serverName.value, '')
+  assert.equal(ui.recommending.value, false)
+})
+
+test('overview store resets SSE retry state after a live snapshot and after stopPolling', async t => {
+  const timers = fakeTimers()
+  const events = mockEventsStream()
+  const store = loadOverviewStore(t, {
+    ...timers.globals,
+    getDashboard: async () => zeroDashboard,
+    openDashboardEvents: events.open,
+  })
+
+  store.startPolling()
+  assert.equal(events.streams.length, 1)
+  // First disconnect schedules retry.
+  events.streams[0].handlers.error()
+  assert.equal(timers.withDelay(60000), 1)
+  timers.fire(60000)
+  assert.equal(events.streams.length, 2)
+
+  // Retry succeeds and receives a live snapshot; a later transient disconnect gets a fresh retry.
+  events.streams[1].handlers.snapshot({ ...zeroDashboard, users_total: 5 })
+  events.streams[1].handlers.error()
+  assert.equal(timers.withDelay(60000), 1)
+
+  // Subsequent retry fails without any snapshot -> SSE paused for this session.
+  timers.fire(60000)
+  assert.equal(events.streams.length, 3)
+  events.streams[2].handlers.error()
+  assert.equal(timers.withDelay(60000), 0)
+
+  // Stopping and restarting polling resets eventsFailed so SSE is retried.
+  store.stopPolling()
+  store.startPolling()
+  assert.equal(events.streams.length, 4)
+  store.stopPolling()
+})
+
+test('UserDetailBasic resets rotatingSubscription and ignores stale mutations across user switch', async t => {
+  const rotateReq = deferred()
+  const saveReq = deferred()
+  const aliceUser = {
+    id: 1, username: 'alice', status: 'active', uuid: 'a', created_at: '2026-01-01T00:00:00Z',
+    started_at: null, expires_at: null,
+  }
+  const bobUser = {
+    id: 2, username: 'bob', status: 'active', uuid: 'b', created_at: '2026-01-02T00:00:00Z',
+    started_at: null, expires_at: null,
+  }
+  const ui = component(t, 'user/UserDetailBasic', { user: aliceUser }, {
+    toDataURL: async () => 'data:image/png;base64,',
+    getUserSubscription: async id => ({ configured: true, url: `https://sub.example/${id}` }),
+    createUserSubscription: async () => ({ configured: false, url: null }),
+    resetUserToken: async () => ({ token: 't' }),
+    rotateUserSubscription: () => rotateReq.promise,
+    updateUser: () => saveReq.promise,
+    useCopyFeedback: () => ({ copied: ref(false), copy: async () => true }),
+    formatDateTime: () => '',
+    displayUserStatus: () => ({ label: '', tone: 'success' }),
+  }, ['rotateSubscription', 'rotatingSubscription', 'subscription', 'usernameDraft', 'saveUsername'])
+  await tick()
+
+  const rot = ui.rotateSubscription()
+  assert.equal(ui.rotatingSubscription.value, true)
+  ui.usernameDraft.value = 'alice-new'
+  const save = ui.saveUsername()
+
+  // Switch to bob while alice's requests are in flight.
+  ui.props.user = bobUser
+  await tick()
+  assert.equal(ui.rotatingSubscription.value, false)
+
+  rotateReq.resolve({ configured: true, url: 'https://sub.example/stale-alice' })
+  saveReq.resolve({ ...aliceUser, username: 'alice-new' })
+  await rot
+  await save
+  await tick()
+  assert.equal(ui.subscription.value.url, 'https://sub.example/2')
+  assert.deepEqual(ui.emitted, [])
+})
+
+test('NodeFormDialog preserves egress edits across protocol switch and ignores stale detail responses', async t => {
+  const detailCalls = []
+  const nodeA = {
+    id: 10, server_id: 1, name: 'N1', address: 'a.example', protocol: 'vless',
+    tags: [], ipv6_enabled: false, ipv6_address: '', chain_warp_account_id: 5, server: v6Server,
+  }
+  const nodeB = {
+    id: 11, server_id: 2, name: 'N2', address: 'b.example', protocol: 'shadowsocks',
+    tags: [], ipv6_enabled: false, ipv6_address: '', chain_warp_account_id: null, server: v6Server,
+  }
+  const ui = component(
+    t,
+    'NodeFormDialog',
+    { open: false, node: nodeA },
+    {
+      createNode: async () => ({}),
+      updateNode: async () => ({}),
+      getNode: id => {
+        const pending = deferred()
+        detailCalls.push({ id, ...pending })
+        return pending.promise
+      },
+      fetchAllPages: async () => ({ items: [] }),
+      listServers: async () => ({ items: [] }),
+      listNodes: async () => ({ items: [] }),
+      listCustomNodes: async () => ({ items: [] }),
+      getCustomNodeEntries: async () => ({ entries: [] }),
+      SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],
+      protocolLabel: label => label,
+      useToastStore: () => ({ show: () => {} }),
+      listWarpAccounts: async () => [],
+      registerWarpAccount: async () => ({}),
+      ...loadModule('components/node-form/validation'),
+    },
+    ['protocol', 'egressPolicy', 'loadingDetail', 'detailLoaded', 'changeProtocol'],
+  )
+
+  ui.props.open = true
+  await tick()
+  assert.equal(detailCalls[0].id, 10)
+  detailCalls[0].resolve({
+    protocol: 'vless',
+    server: v6Server,
+    settings: {
+      reality_settings: { server_name: 'www.example.com', server_port: 443 },
+      egress: { default_exit: 'direct', rules: [{ exit: 'warp', domains_suffix: ['openai.com'], rule_sets: [], geoip: [], ip_cidr: [], ip_is_private: false }] },
+    },
+  })
+  await tick()
+  assert.deepEqual(ui.egressPolicy.value.rules[0].domains_suffix, ['openai.com'])
+
+  // Unsaved egress edit must survive protocol switches back and forth.
+  ui.egressPolicy.value.rules[0].domains_suffix = ['openai.com', 'claude.ai']
+  ui.changeProtocol('shadowsocks')
+  ui.changeProtocol('vless')
+  assert.deepEqual(ui.egressPolicy.value.rules[0].domains_suffix, ['openai.com', 'claude.ai'])
+
+  // Closing and reopening for nodeB: stale detail response for nodeA cannot clear loadingDetail.
+  ui.props.open = false
+  await tick()
+  ui.props.node = nodeA
+  ui.props.open = true
+  await tick()
+  const staleCall = detailCalls[1]
+  ui.props.open = false
+  await tick()
+  ui.props.node = nodeB
+  ui.props.open = true
+  await tick()
+  assert.equal(ui.loadingDetail.value, true)
+  staleCall.resolve({ protocol: 'vless', server: v6Server, settings: {} })
+  await tick()
+  assert.equal(ui.loadingDetail.value, true)
+  assert.equal(ui.detailLoaded.value, false)
+  detailCalls[2].resolve({ protocol: 'shadowsocks', server: v6Server, settings: { cipher: '2022-blake3-aes-128-gcm' } })
+  await tick()
+  assert.equal(ui.loadingDetail.value, false)
+  assert.equal(ui.detailLoaded.value, true)
+})
+
+test('template and guard regression invariants stay intact', () => {
+  const settings = readFileSync(new URL('../src/pages/SettingsPage.vue', import.meta.url), 'utf8')
+  assert.match(settings, /v-else-if="activeSection === 'freshness'"/)
+
+  const warp = readFileSync(new URL('../src/components/WarpAccountsSection.vue', import.meta.url), 'utf8')
+  assert.match(warp, /@cancel="confirmDelete = null"/)
+  assert.match(warp, /:loading="deleting"/)
+
+  const nodeDialog = readFileSync(new URL('../src/components/NodeFormDialog.vue', import.meta.url), 'utf8')
+  assert.match(nodeDialog, /:server-id="props\.node\?\.server_id \?\? props\.serverId \?\? \(serverChoice \?\? undefined\)"/)
+
+  const visits = readFileSync(new URL('../src/pages/VisitsPage.vue', import.meta.url), 'utf8')
+  assert.match(visits, /if \(!value \|\| \(!customRange\.value && value === topRange\.value\)\) return/)
+
+  const login = readFileSync(new URL('../src/pages/LoginPage.vue', import.meta.url), 'utf8')
+  assert.match(login, /!redirect\.startsWith\('\/\/'\)/)
+  assert.match(login, /!redirect\.startsWith\('\/\\\\'\)/)
+
+  const userCreate = readFileSync(new URL('../src/components/UserCreateDialog.vue', import.meta.url), 'utf8')
+  assert.match(userCreate, /v-if="!followGroupTemplate"\s+class="field"\s*>\s*<label>流量重置<\/label>/)
 })

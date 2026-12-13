@@ -5,20 +5,29 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"vps-node/internal/agentclient"
 )
+
+func allowAllDialControl(string, string, syscall.RawConn) error { return nil }
 
 func startTLSTestServer(t *testing.T, handler http.HandlerFunc, alpn []string) (*httptest.Server, *SNIDetector) {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(handler)
 	srv.TLS = &tls.Config{NextProtos: alpn}
 	srv.StartTLS()
-	detector := &SNIDetector{port: portFromTestURL(t, srv.URL)}
+	detector := &SNIDetector{
+		port:        portFromTestURL(t, srv.URL),
+		insecureTLS: true,
+		dialControl: allowAllDialControl,
+	}
 	t.Cleanup(srv.Close)
 	return srv, detector
 }
@@ -137,7 +146,7 @@ func TestSNIDetectorProbeGradesHosts(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	deadURL := dead.URL
 	dead.Close()
-	detector = &SNIDetector{port: portFromTestURL(t, deadURL)}
+	detector = &SNIDetector{port: portFromTestURL(t, deadURL), insecureTLS: true, dialControl: allowAllDialControl}
 	items, err = detector.Run(ctx, mustJSON(t, sniRunParams{Hosts: []string{"127.0.0.1"}}))
 	if err != nil {
 		t.Fatal(err)
@@ -222,5 +231,125 @@ func TestNormalizeSNIHosts(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("normalize: got %v want %v", got, want)
 		}
+	}
+}
+
+func TestSNIDetectorRejectPrivateIPControl(t *testing.T) {
+	blocked := []string{
+		"127.0.0.1:443",
+		"[::1]:443",
+		"10.0.0.1:443",
+		"172.16.0.1:443",
+		"192.168.1.1:443",
+		"[fc00::1]:443",
+		"[fd12:3456::1]:443",
+		"169.254.169.254:80",
+		"[fe80::1]:443",
+		"100.64.0.1:443",
+		"224.0.0.1:443",
+		"[ff02::1]:443",
+		"0.0.0.0:443",
+		"[::]:443",
+		"[::ffff:127.0.0.1]:443",
+		"[::ffff:169.254.169.254]:80",
+	}
+	for _, addr := range blocked {
+		if err := rejectPrivateIPControl("tcp", addr, nil); err == nil {
+			t.Fatalf("expected %s to be rejected", addr)
+		}
+	}
+	allowed := []string{
+		"1.1.1.1:443",
+		"8.8.8.8:443",
+		"[2606:4700:4700::1111]:443",
+	}
+	for _, addr := range allowed {
+		if err := rejectPrivateIPControl("tcp", addr, nil); err != nil {
+			t.Fatalf("expected public %s to be allowed, got %v", addr, err)
+		}
+	}
+}
+
+func TestSNIDetectorHardeningProductionDefaults(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.TLS = &tls.Config{NextProtos: []string{"h2", "http/1.1"}}
+	srv.StartTLS()
+	defer srv.Close()
+	port := portFromTestURL(t, srv.URL)
+
+	// 1. Default dialControl refuses loopback targets.
+	prod := NewSNIDetector()
+	prod.port = port
+	items, err := prod.Run(context.Background(), mustJSON(t, sniRunParams{Hosts: []string{"127.0.0.1"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodeSNIResults(t, items)["127.0.0.1"]
+	if got.Status != sniStatusFail || got.Notes != "dial failed" {
+		t.Fatalf("default SNIDetector must reject loopback dial, got %+v", got)
+	}
+
+	// 2. Even when loopback dialing is permitted, production TLS verification
+	// (insecureTLS=false) rejects self-signed certificates.
+	verifyTLS := NewSNIDetector()
+	verifyTLS.port = port
+	verifyTLS.dialControl = allowAllDialControl
+	items, err = verifyTLS.Run(context.Background(), mustJSON(t, sniRunParams{Hosts: []string{"127.0.0.1"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = decodeSNIResults(t, items)["127.0.0.1"]
+	if got.Status != sniStatusFail || got.Notes != "tls handshake failed" {
+		t.Fatalf("default SNIDetector must verify TLS certs and reject self-signed, got %+v", got)
+	}
+
+	// 3. Invalid host syntax fails cleanly without dialing.
+	for _, bad := range []string{"example.com/path", "bad@host.com", "host with space", "-bad.example.com"} {
+		items, err = prod.Run(context.Background(), mustJSON(t, sniRunParams{Hosts: []string{bad}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := decodeSNIResults(t, items)[strings.ToLower(bad)]
+		if res.Status != sniStatusFail || res.Notes != "invalid host" {
+			t.Fatalf("invalid host %q must fail as invalid host, got %+v", bad, res)
+		}
+	}
+
+	// 4. Stalled TLS handshake is bounded by dialTimeout.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	stallDone := make(chan struct{})
+	go func() {
+		defer close(stallDone)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		time.Sleep(2 * time.Second)
+	}()
+	stallDetector := &SNIDetector{
+		port:        ln.Addr().(*net.TCPAddr).Port,
+		dialTimeout: 100 * time.Millisecond,
+		insecureTLS: true,
+		dialControl: allowAllDialControl,
+	}
+	start := time.Now()
+	items, err = stallDetector.Run(context.Background(), mustJSON(t, sniRunParams{Hosts: []string{"127.0.0.1"}}))
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = decodeSNIResults(t, items)["127.0.0.1"]
+	if got.Status != sniStatusFail || got.Notes != "tls handshake failed" {
+		t.Fatalf("stalled TLS handshake must fail, got %+v", got)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("stalled TLS handshake took %v, expected bounded by 100ms timeout", elapsed)
 	}
 }

@@ -2,11 +2,19 @@ package web
 
 import "sync"
 
+type eventSub struct {
+	signals     chan struct{}
+	done        chan struct{}
+	doneClosed  bool
+	sessionHash string
+}
+
 type eventsBroker struct {
 	mu     sync.Mutex
-	subs   []chan struct{}
+	subs   []*eventSub
 	active int
 	max    int
+	closed bool
 }
 
 func newEventsBroker(max int) *eventsBroker {
@@ -19,7 +27,7 @@ func newEventsBroker(max int) *eventsBroker {
 func (b *eventsBroker) acquire() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.active >= b.max {
+	if b.closed || b.active >= b.max {
 		return false
 	}
 	b.active++
@@ -33,21 +41,64 @@ func (b *eventsBroker) release() {
 }
 
 func (b *eventsBroker) subscribe() (<-chan struct{}, func()) {
-	ch := make(chan struct{}, 1)
-	b.mu.Lock()
-	b.subs = append(b.subs, ch)
-	b.mu.Unlock()
-	return ch, func() { b.cancel(ch) }
+	ch, _, cancel := b.subscribeSession("")
+	return ch, cancel
 }
 
-func (b *eventsBroker) cancel(ch chan struct{}) {
+func (b *eventsBroker) subscribeSession(sessionHash string) (<-chan struct{}, <-chan struct{}, func()) {
+	sub := &eventSub{
+		signals:     make(chan struct{}, 1),
+		done:        make(chan struct{}),
+		sessionHash: sessionHash,
+	}
+	b.mu.Lock()
+	if b.closed {
+		sub.doneClosed = true
+		close(sub.done)
+	} else {
+		b.subs = append(b.subs, sub)
+	}
+	b.mu.Unlock()
+	return sub.signals, sub.done, func() { b.cancel(sub) }
+}
+
+func (b *eventsBroker) cancel(target *eventSub) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for i, sub := range b.subs {
-		if sub == ch {
+		if sub == target {
 			b.subs = append(b.subs[:i], b.subs[i+1:]...)
-			close(ch)
+			close(sub.signals)
 			return
+		}
+	}
+}
+
+func (b *eventsBroker) revokeSession(sessionHash string) {
+	if sessionHash == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, sub := range b.subs {
+		if sub.sessionHash == sessionHash && !sub.doneClosed {
+			sub.doneClosed = true
+			close(sub.done)
+		}
+	}
+}
+
+func (b *eventsBroker) close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	b.closed = true
+	for _, sub := range b.subs {
+		if !sub.doneClosed {
+			sub.doneClosed = true
+			close(sub.done)
 		}
 	}
 }
@@ -55,9 +106,9 @@ func (b *eventsBroker) cancel(ch chan struct{}) {
 func (b *eventsBroker) publish() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, ch := range b.subs {
+	for _, sub := range b.subs {
 		select {
-		case ch <- struct{}{}:
+		case sub.signals <- struct{}{}:
 		default:
 		}
 	}

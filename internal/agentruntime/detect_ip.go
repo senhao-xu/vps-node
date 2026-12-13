@@ -226,6 +226,9 @@ func (d *IPDetector) netCoffeeTraceIP(ctx context.Context) (string, error) {
 	if ip == "" {
 		return "", fmt.Errorf("ip.net.coffee did not report the outbound ip")
 	}
+	if net.ParseIP(ip) == nil {
+		return "", fmt.Errorf("ip.net.coffee reported invalid ip %q", ip)
+	}
 	return ip, nil
 }
 
@@ -256,11 +259,14 @@ type ipApiComResponse struct {
 
 func (d *IPDetector) fetchIPApiCom(ctx context.Context) (agentclient.IPResultItem, error) {
 	var result ipApiComResponse
-	if err := d.getJSON(ctx, d.plain, d.ipApiURL, &result); err != nil {
+	if err := d.getJSON(ctx, d.tcp4, d.ipApiURL, &result); err != nil {
 		return agentclient.IPResultItem{}, err
 	}
 	if result.Status != "success" {
 		return agentclient.IPResultItem{}, fmt.Errorf("ip-api.com query failed")
+	}
+	if strings.TrimSpace(result.Query) == "" {
+		return agentclient.IPResultItem{}, fmt.Errorf("ip-api.com returned no ip")
 	}
 
 	ipType := "isp"
@@ -300,8 +306,11 @@ type ippureResponse struct {
 
 func (d *IPDetector) fetchIppure(ctx context.Context) (agentclient.IPResultItem, error) {
 	var result ippureResponse
-	if err := d.getJSON(ctx, d.plain, d.ippureURL, &result); err != nil {
+	if err := d.getJSON(ctx, d.tcp4, d.ippureURL, &result); err != nil {
 		return agentclient.IPResultItem{}, err
+	}
+	if strings.TrimSpace(result.IP) == "" {
+		return agentclient.IPResultItem{}, fmt.Errorf("ippure.com returned no ip")
 	}
 
 	ipType := "hosting"
@@ -347,8 +356,11 @@ type ip2LocationResponse struct {
 
 func (d *IPDetector) fetchIP2Location(ctx context.Context) (agentclient.IPResultItem, error) {
 	var result ip2LocationResponse
-	if err := d.getJSON(ctx, d.plain, d.ip2locationURL, &result); err != nil {
+	if err := d.getJSON(ctx, d.tcp4, d.ip2locationURL, &result); err != nil {
 		return agentclient.IPResultItem{}, err
+	}
+	if strings.TrimSpace(result.IP) == "" {
+		return agentclient.IPResultItem{}, fmt.Errorf("ip2location.io returned no ip")
 	}
 
 	ipType := ""

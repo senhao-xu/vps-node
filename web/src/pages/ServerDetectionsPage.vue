@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Radar, RefreshCw, Server as ServerIcon } from 'lucide-vue-next'
 import { getServer } from '@/api/servers'
@@ -27,16 +27,23 @@ const error = ref('')
 
 const backPath = computed(() => (serverId.value !== null ? `/servers/${serverId.value}` : '/servers'))
 
+let loadSeq = 0
+
 async function loadServer() {
   const id = serverId.value
   if (id === null) {
+    loadSeq += 1
     error.value = '无效的服务器 ID'
     return
   }
+  const seq = ++loadSeq
   error.value = ''
   try {
-    server.value = await getServer(id)
+    const detail = await getServer(id)
+    if (seq !== loadSeq || id !== serverId.value) return
+    server.value = detail
   } catch (err) {
+    if (seq !== loadSeq || id !== serverId.value) return
     error.value = errorMessage(err)
     if ((err as { status?: number }).status === 404) {
       void router.replace('/servers')
@@ -54,6 +61,10 @@ watch(serverId, () => {
 
 onMounted(() => {
   void loadServer()
+})
+
+onUnmounted(() => {
+  loadSeq += 1
 })
 </script>
 

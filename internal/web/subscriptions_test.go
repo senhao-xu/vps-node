@@ -131,6 +131,40 @@ func TestSubscriptionTimeEligibilityAndInvalidToken(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound || errorCode(t, body) != "not_found" {
 		t.Fatalf("invalid token: %d %s", resp.StatusCode, body)
 	}
+	// HEAD on an invalid subscription token must return JSON 404 (not plain 404
+	// that SPA fallback would rewrite to 200 HTML).
+	resp, body = e.do(t, "HEAD", "/s/not-a-token", nil, nil)
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(resp.Header.Get("Content-Type"), "application/json") || body != "" {
+		t.Fatalf("HEAD invalid token: status=%d ct=%q body=%q", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	// HEAD on a valid subscription token must return 200 with headers and empty body.
+	validUser := e.seedUser(t, "head-ok")
+	resp, body = e.do(t, "POST", "/api/users/"+formatID(validUser)+"/subscription", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create sub: %d %s", resp.StatusCode, body)
+	}
+	validPath := extractPath(subscriptionURL(t, body))
+	resp, body = e.do(t, "HEAD", validPath, nil, nil)
+	if resp.StatusCode != http.StatusOK || body != "" {
+		t.Fatalf("HEAD valid token: status=%d body=%q", resp.StatusCode, body)
+	}
+	etag := resp.Header.Get("ETag")
+	if etag == "" || resp.Header.Get("Subscription-Userinfo") == "" {
+		t.Fatalf("HEAD valid token missing headers: etag=%q userinfo=%q", etag, resp.Header.Get("Subscription-Userinfo"))
+	}
+	req, err := http.NewRequest(http.MethodHead, e.ts.URL+validPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("If-None-Match", etag)
+	headResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = headResp.Body.Close()
+	if headResp.StatusCode != http.StatusNotModified {
+		t.Fatalf("HEAD with matching ETag: expected 304, got %d", headResp.StatusCode)
+	}
 	for name, times := range map[string]map[string]string{
 		"future":  {"started_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
 		"expired": {"expires_at": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)},

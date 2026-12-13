@@ -47,7 +47,8 @@ type PublicIPProvider struct {
 	staticIPv6 string
 	url        string
 	url6       string
-	client     *http.Client
+	client4    *http.Client
+	client6    *http.Client
 	// hasIPv6Route reports whether the host can route to a global IPv6 address.
 	// Replaceable so the IPv6 lookup is testable on IPv4-only machines.
 	hasIPv6Route func() bool
@@ -57,6 +58,10 @@ type PublicIPProvider struct {
 	v6 ipFamilyCache
 }
 
+func dialTCP6(ctx context.Context, _, addr string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp6", addr)
+}
+
 func NewPublicIPProvider(staticIP, staticIPv6, url, url6 string) *PublicIPProvider {
 	if strings.TrimSpace(url) == "" {
 		url = defaultPublicIPURL
@@ -64,12 +69,17 @@ func NewPublicIPProvider(staticIP, staticIPv6, url, url6 string) *PublicIPProvid
 	if strings.TrimSpace(url6) == "" {
 		url6 = defaultPublicIPv6URL
 	}
+	t4 := http.DefaultTransport.(*http.Transport).Clone()
+	t4.DialContext = dialTCP4
+	t6 := http.DefaultTransport.(*http.Transport).Clone()
+	t6.DialContext = dialTCP6
 	return &PublicIPProvider{
 		staticIP:     strings.TrimSpace(staticIP),
 		staticIPv6:   strings.TrimSpace(staticIPv6),
 		url:          url,
 		url6:         url6,
-		client:       &http.Client{Timeout: publicIPFetchTimeout},
+		client4:      &http.Client{Timeout: publicIPFetchTimeout, Transport: t4},
+		client6:      &http.Client{Timeout: publicIPFetchTimeout, Transport: t6},
 		hasIPv6Route: hasIPv6Route,
 	}
 }
@@ -159,7 +169,11 @@ func (p *PublicIPProvider) fetch(ctx context.Context, url string, wantV6 bool) s
 	if err != nil {
 		return ""
 	}
-	resp, err := p.client.Do(req)
+	client := p.client4
+	if wantV6 {
+		client = p.client6
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return ""
 	}

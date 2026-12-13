@@ -36,6 +36,11 @@ func fakeWarpAPI(t *testing.T, mode string, licensePUTs *atomic.Int32) *httptest
 			_, _ = w.Write([]byte(`{"code":429,"message":"rate limited"}`))
 			return
 		}
+		if mode == "401" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":401,"message":"invalid token"}`))
+			return
+		}
 		if mode == "403" {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"code":403,"message":"client version rejected"}`))
@@ -159,15 +164,24 @@ func TestWarpAccountRegisterEndpoint(t *testing.T) {
 		t.Fatalf("429 must be retried, got %d %s", resp.StatusCode, body)
 	}
 
-	// Upstream 4xx error must surface its status and message (not 500).
-	forbidden := fakeWarpAPI(t, "403", &atomic.Int32{})
-	eForbidden := newTestEnvWithOptions(t, func(o *web.Options) {
-		o.WarpAPIURL = forbidden.URL
-	})
-	cookieForbidden := eForbidden.login(t)
-	resp, body = eForbidden.do(t, "POST", "/api/warp-accounts/register", map[string]any{"name": "forb"}, cookieForbidden)
-	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "client version rejected") {
-		t.Fatalf("upstream 403 must pass through status and message, got %d %s", resp.StatusCode, body)
+	// Upstream non-429 errors (401/403/etc.) must map to 502 upstream_error so
+	// Cloudflare 401/403 never trigger SPA session logout or misreport auth errors.
+	for _, tc := range []struct {
+		mode    string
+		message string
+	}{
+		{"403", "client version rejected"},
+		{"401", "invalid token"},
+	} {
+		upstream := fakeWarpAPI(t, tc.mode, &atomic.Int32{})
+		eUpstream := newTestEnvWithOptions(t, func(o *web.Options) {
+			o.WarpAPIURL = upstream.URL
+		})
+		cookieUpstream := eUpstream.login(t)
+		resp, body = eUpstream.do(t, "POST", "/api/warp-accounts/register", map[string]any{"name": "err-" + tc.mode}, cookieUpstream)
+		if resp.StatusCode != http.StatusBadGateway || errorCode(t, body) != "upstream_error" || !strings.Contains(body, tc.message) {
+			t.Fatalf("upstream %s must map to 502 upstream_error with message %q, got %d %s", tc.mode, tc.message, resp.StatusCode, body)
+		}
 	}
 
 	// Malformed name fails validation before any network IO.

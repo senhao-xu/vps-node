@@ -116,19 +116,30 @@ func maskAstralRunes(root *yaml.Node) map[rune]rune {
 		if n.Kind != yaml.ScalarNode || !utf8.ValidString(n.Value) || !strings.ContainsFunc(n.Value, isAstral) {
 			return
 		}
+		masked := false
 		n.Value = strings.Map(func(r rune) rune {
 			if !isAstral(r) {
 				return r
 			}
-			if _, ok := masks[r]; !ok {
-				for used[next] {
-					next--
-				}
-				masks[r], used[next] = next, true
+			if placeholder, ok := masks[r]; ok {
+				masked = true
+				return placeholder
 			}
-			return masks[r]
+			for next >= 0xE000 && used[next] {
+				next--
+			}
+			if next < 0xE000 {
+				return r
+			}
+			placeholder := next
+			next--
+			masks[r], used[placeholder] = placeholder, true
+			masked = true
+			return placeholder
 		}, n.Value)
-		n.Style = 0
+		if masked {
+			n.Style = 0
+		}
 	})
 	return masks
 }

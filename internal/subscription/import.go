@@ -113,6 +113,7 @@ func parseShadowsocksURI(line string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	hostport = strings.TrimSuffix(hostport, "/")
 	server, port, err := splitHostPort(hostport)
 	if err != nil {
 		return nil, fmt.Errorf("invalid ss link: %w", err)
@@ -236,6 +237,23 @@ func parseHysteria2URI(line string) (map[string]any, error) {
 	}
 	if ports := q.Get("mport"); ports != "" {
 		proxy["ports"] = ports
+	}
+	pin := strings.TrimSpace(q.Get("pinSHA256"))
+	if pin == "" {
+		pin = strings.TrimSpace(q.Get("pinsha256"))
+	}
+	if pin == "" {
+		for k, vals := range q {
+			if strings.EqualFold(k, "pinSHA256") && len(vals) > 0 {
+				if v := strings.TrimSpace(vals[0]); v != "" {
+					pin = v
+					break
+				}
+			}
+		}
+	}
+	if pin != "" {
+		proxy["fingerprint"] = pin
 	}
 	return proxy, nil
 }

@@ -164,15 +164,22 @@ const egressPolicy = ref<EgressPolicy>({ default_exit: 'direct', rules: [] })
 const toast = useToastStore()
 const warpAccounts = ref<WarpAccount[]>([])
 const loadingWarpAccounts = ref(false)
+let sessionSeq = 0
+let detailSeq = 0
+let entriesSeq = 0
 
 async function loadWarpAccounts(): Promise<void> {
+  const session = sessionSeq
   loadingWarpAccounts.value = true
   try {
-    warpAccounts.value = await listWarpAccounts()
+    const items = await listWarpAccounts()
+    if (session !== sessionSeq || !props.open) return
+    warpAccounts.value = items
   } catch {
+    if (session !== sessionSeq || !props.open) return
     warpAccounts.value = []
   } finally {
-    loadingWarpAccounts.value = false
+    if (session === sessionSeq) loadingWarpAccounts.value = false
   }
 }
 
@@ -180,18 +187,22 @@ const registeringWarpAccount = ref(false)
 
 async function onRegisterWarpAccount(): Promise<void> {
   if (registeringWarpAccount.value) return
+  const session = sessionSeq
   registeringWarpAccount.value = true
   error.value = ''
   try {
     const account = await registerWarpAccount({ name: `warp-${formatStamp()}` })
+    if (session !== sessionSeq || !props.open) return
     await loadWarpAccounts()
+    if (session !== sessionSeq || !props.open) return
     chainMode.value = 'warp'
     chainWarpAccountId.value = account.id
     toast.show('WARP 账户已注册并选中', 'success')
   } catch (err) {
+    if (session !== sessionSeq || !props.open) return
     error.value = errorMessage(err)
   } finally {
-    registeringWarpAccount.value = false
+    if (session === sessionSeq) registeringWarpAccount.value = false
   }
 }
 
@@ -231,6 +242,12 @@ const storedEntryUnsupported = computed(() => {
 watch(
   () => props.open,
   (open) => {
+    sessionSeq += 1
+    detailSeq += 1
+    entriesSeq += 1
+    loadingDetail.value = false
+    loadingCustomEntries.value = false
+    registeringWarpAccount.value = false
     if (!open) return
     error.value = ''
     isEdit.value = props.node !== null
@@ -309,45 +326,58 @@ function resetProtocolFields(serverPort: string | number | null) {
 }
 
 async function loadChainCandidates() {
+  const session = sessionSeq
   loadingChainCandidates.value = true
   try {
     // Page through the whole active list: the backend caps page_size at 100,
     // so a single oversized request would silently drop later nodes from the
     // chain selector.
     const result = await fetchAllPages((page) => listNodes({ status: 'active', page, pageSize: 100 }))
+    if (session !== sessionSeq || !props.open) return
     chainCandidates.value = result.items
   } catch (err) {
+    if (session !== sessionSeq || !props.open) return
     error.value = errorMessage(err)
   } finally {
-    loadingChainCandidates.value = false
+    if (session === sessionSeq) loadingChainCandidates.value = false
   }
 }
 
 /** Load the active custom node sources available as external chain exits. */
 async function ensureCustomSources() {
   if (customSourcesLoaded.value || loadingCustomSources.value) return
+  const session = sessionSeq
   loadingCustomSources.value = true
   try {
     const result = await listCustomNodes()
+    if (session !== sessionSeq || !props.open) return
     customSources.value = result.items.filter((source) => source.status === 'active')
     customSourcesLoaded.value = true
   } catch (err) {
+    if (session !== sessionSeq || !props.open) return
     error.value = errorMessage(err)
   } finally {
-    loadingCustomSources.value = false
+    if (session === sessionSeq) loadingCustomSources.value = false
   }
 }
 
 /** Load a source's stored lines without any network IO (reads the local cache). */
 async function loadCustomEntries(customNodeId: number) {
+  const seq = ++entriesSeq
+  const session = sessionSeq
   loadingCustomEntries.value = true
   customEntriesResult.value = null
   try {
-    customEntriesResult.value = await getCustomNodeEntries(customNodeId)
+    const result = await getCustomNodeEntries(customNodeId)
+    if (seq !== entriesSeq || session !== sessionSeq || !props.open) return
+    customEntriesResult.value = result
   } catch (err) {
+    if (seq !== entriesSeq || session !== sessionSeq || !props.open) return
     error.value = errorMessage(err)
   } finally {
-    loadingCustomEntries.value = false
+    if (seq === entriesSeq && session === sessionSeq) {
+      loadingCustomEntries.value = false
+    }
   }
 }
 
@@ -357,10 +387,15 @@ function onCustomSourceSelect(value: number) {
   chainCustomNodeId.value = next
   chainCustomEntryKey.value = ''
   customEntriesResult.value = null
-  if (next !== null) void loadCustomEntries(next)
+  if (next !== null) {
+    void loadCustomEntries(next)
+  } else {
+    entriesSeq += 1
+    loadingCustomEntries.value = false
+  }
 }
 
-function applyNodeSettings(settings: NodeSettings) {
+function applyEgressSettings(settings: NodeSettings) {
   const egress = settings.egress as unknown as EgressPolicy | undefined
   if (egress && typeof egress === 'object') {
     egressPolicy.value = {
@@ -368,15 +403,18 @@ function applyNodeSettings(settings: NodeSettings) {
       rules: Array.isArray(egress.rules)
         ? egress.rules.map((rule) => ({
             exit: rule.exit === 'direct' ? 'direct' : 'warp',
-            domains_suffix: rule.domains_suffix ?? [],
-            rule_sets: rule.rule_sets ?? [],
-            geoip: rule.geoip ?? [],
-            ip_cidr: rule.ip_cidr ?? [],
+            domains_suffix: [...(rule.domains_suffix ?? [])],
+            rule_sets: [...(rule.rule_sets ?? [])],
+            geoip: [...(rule.geoip ?? [])],
+            ip_cidr: [...(rule.ip_cidr ?? [])],
             ip_is_private: rule.ip_is_private ?? false,
           }))
         : [],
     }
   }
+}
+
+function applyNodeSettings(settings: NodeSettings) {
   if (protocol.value === 'shadowsocks') {
     if (settings.cipher) ssCipher.value = settings.cipher
   } else if (protocol.value === 'vless') {
@@ -416,32 +454,43 @@ function applyNodeSettings(settings: NodeSettings) {
 }
 
 async function loadNodeDetail(nodeId: number) {
+  const seq = ++detailSeq
+  const session = sessionSeq
   loadingDetail.value = true
   try {
     const detail = await getNode(nodeId)
-    if (!props.open || props.node?.id !== nodeId) return
+    if (seq !== detailSeq || session !== sessionSeq || !props.open || props.node?.id !== nodeId) return
     nodeServer.value = detail.server
     originalSettings.value = detail.settings ?? null
-    if (detail.settings && protocol.value === detail.protocol) {
-      applyNodeSettings(detail.settings)
+    if (detail.settings) {
+      applyEgressSettings(detail.settings)
+      if (protocol.value === detail.protocol) {
+        applyNodeSettings(detail.settings)
+      }
     }
     detailLoaded.value = true
   } catch (err) {
+    if (seq !== detailSeq || session !== sessionSeq || !props.open || props.node?.id !== nodeId) return
     error.value = errorMessage(err)
   } finally {
-    loadingDetail.value = false
+    if (seq === detailSeq && session === sessionSeq) {
+      loadingDetail.value = false
+    }
   }
 }
 
 async function loadServers() {
+  const session = sessionSeq
   loadingServers.value = true
   try {
     const result = await fetchAllPages((page) => listServers({ page, pageSize: 100 }))
+    if (session !== sessionSeq || !props.open) return
     servers.value = result.items
   } catch (err) {
+    if (session !== sessionSeq || !props.open) return
     error.value = errorMessage(err)
   } finally {
-    loadingServers.value = false
+    if (session === sessionSeq) loadingServers.value = false
   }
 }
 
@@ -763,7 +812,7 @@ async function submit() {
           v-model:server-port="vlessServerPort"
           v-model:short-id="vlessShortId"
           :is-edit="isEdit"
-          :server-id="props.serverId ?? (serverChoice ?? undefined)"
+          :server-id="props.node?.server_id ?? props.serverId ?? (serverChoice ?? undefined)"
           :submitting="submitting"
           @error="error = $event"
         />

@@ -144,12 +144,33 @@ func (h *Handler) buildNodeSettings(protocol string, raw json.RawMessage, curren
 		}
 	}
 
+	httpClearTLS := false
+	if protocol == repo.ProtocolHTTP {
+		if tlsObj, ok := parsed["tls"].(map[string]any); ok {
+			if sni, ok := tlsObj["server_name"].(string); ok && sni == "" {
+				certVal, certSet := parsed["certificate"]
+				keyVal, keySet := parsed["private_key"]
+				certEmpty := !certSet || certVal == "" || certVal == nil
+				keyEmpty := !keySet || keyVal == "" || keyVal == nil
+				if certEmpty && keyEmpty {
+					httpClearTLS = true
+					delete(parsed, "certificate")
+					delete(parsed, "private_key")
+				}
+			}
+		}
+	}
+
 	leaves := map[string]any{}
 	if err := flattenSettings(protocol, parsed, schema, leaves); err != nil {
 		return "", nil, err
 	}
 	for path, value := range leaves {
 		applySetting(plain, secretFields, path, value, schema[path].secret)
+	}
+	if httpClearTLS {
+		delete(secretFields, "certificate")
+		delete(secretFields, "private_key")
 	}
 	if err := normaliseNodeSettings(protocol, plain, secretFields, leaves); err != nil {
 		return "", nil, err

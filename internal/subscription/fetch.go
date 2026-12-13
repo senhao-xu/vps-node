@@ -3,11 +3,15 @@ package subscription
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -26,13 +30,175 @@ const (
 	DefaultUserAgent = "clash-verge/v2.0.0"
 )
 
-var errTooManyRedirects = fmt.Errorf("too many redirects")
+var (
+	errTooManyRedirects     = errors.New("too many redirects")
+	errBlockedIP            = errors.New("target IP address is blocked")
+	errRedirectToPrivateIP  = errors.New("redirect to private or loopback IP is not allowed")
+	errRedirectDowngrade    = errors.New("redirect from https to http is not allowed")
+	errRedirectInvalidURL   = errors.New("redirect target must be an http or https URL with a host")
+
+	cgnatPrefix   = netip.MustParsePrefix("100.64.0.0/10")
+	thisNetPrefix = netip.MustParsePrefix("0.0.0.0/8")
+)
+
+type fetchPolicyKey struct{}
+
+// fetchPolicy tracks per-request SSRF state across redirect hops. An admin may
+// explicitly point a custom node at an in-network/private address, so direct
+// fetches to private/loopback IPs are allowed; however, link-local/metadata,
+// multicast, and unspecified addresses are always blocked, and a request whose
+// initial target resolved to a public IP cannot redirect onto private,
+// loopback, ULA, or CGNAT space.
+type fetchPolicy struct {
+	mu               sync.Mutex
+	initialChecked   bool
+	initialWasPublic bool
+	redirected       bool
+}
+
+func (p *fetchPolicy) recordInitial(ips []netip.Addr) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.initialChecked {
+		return
+	}
+	p.initialChecked = true
+	p.initialWasPublic = allPublicIPs(ips)
+}
+
+func (p *fetchPolicy) setRedirected() {
+	p.mu.Lock()
+	p.redirected = true
+	p.mu.Unlock()
+}
+
+func (p *fetchPolicy) state() (initialChecked, initialWasPublic, redirected bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.initialChecked, p.initialWasPublic, p.redirected
+}
+
+type ipLookupFunc func(ctx context.Context, host string) ([]netip.Addr, error)
+type rawDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+func defaultLookupNetIP(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+func resolveHostIPs(ctx context.Context, host string, lookup ipLookupFunc) ([]netip.Addr, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{ip.Unmap()}, nil
+	}
+	ips, err := lookup(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no IP addresses resolved for host")
+	}
+	out := make([]netip.Addr, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, ip.Unmap())
+	}
+	return out, nil
+}
+
+// isAlwaysBlockedIP reports whether ip belongs to link-local / cloud metadata
+// (169.254.0.0/16, fe80::/10), multicast, or unspecified (0.0.0.0/8, ::) space.
+func isAlwaysBlockedIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() {
+		return true
+	}
+	return ip.IsUnspecified() ||
+		thisNetPrefix.Contains(ip) ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() ||
+		ip.IsMulticast()
+}
+
+// isPrivateOrSpecialIP reports whether ip is non-public (always-blocked,
+// loopback, RFC1918, ULA fc00::/7, or CGNAT 100.64.0.0/10).
+func isPrivateOrSpecialIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if isAlwaysBlockedIP(ip) {
+		return true
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || cgnatPrefix.Contains(ip)
+}
+
+func allPublicIPs(ips []netip.Addr) bool {
+	if len(ips) == 0 {
+		return false
+	}
+	for _, ip := range ips {
+		if isPrivateOrSpecialIP(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateTargetIPs(ips []netip.Addr, blockPrivate bool) error {
+	for _, ip := range ips {
+		if isAlwaysBlockedIP(ip) {
+			return errBlockedIP
+		}
+		if blockPrivate && isPrivateOrSpecialIP(ip) {
+			return errRedirectToPrivateIP
+		}
+	}
+	return nil
+}
 
 func newFetchClient(insecureSkipVerify bool) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   FetchTimeout,
+		KeepAlive: 30 * time.Second,
+	}
+	return newFetchClientWithDialer(insecureSkipVerify, defaultLookupNetIP, dialer.DialContext)
+}
+
+func newFetchClientWithDialer(insecureSkipVerify bool, lookup ipLookupFunc, rawDial rawDialFunc) *http.Client {
 	// Clone the default transport so environment proxies, HTTP/2 and the
 	// default idle-connection tuning are preserved; only an admin opt-in
 	// disables upstream certificate verification.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := resolveHostIPs(ctx, host, lookup)
+		if err != nil {
+			return nil, err
+		}
+		policy, _ := ctx.Value(fetchPolicyKey{}).(*fetchPolicy)
+		blockPrivate := false
+		if policy != nil {
+			checked, initialPublic, redirected := policy.state()
+			if !redirected {
+				if !checked {
+					policy.recordInitial(ips)
+				}
+			} else if initialPublic {
+				blockPrivate = true
+			}
+		}
+		if err := validateTargetIPs(ips, blockPrivate); err != nil {
+			return nil, err
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, dialErr := rawDial(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
 	if insecureSkipVerify {
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // admin opt-in for self-signed upstreams
 	}
@@ -41,6 +207,40 @@ func newFetchClient(insecureSkipVerify bool) *http.Client {
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= MaxFetchRedirects {
 				return errTooManyRedirects
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return errRedirectInvalidURL
+			}
+			if req.URL.Hostname() == "" {
+				return errRedirectInvalidURL
+			}
+			if len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme == "http" {
+				return errRedirectDowngrade
+			}
+			policy, _ := req.Context().Value(fetchPolicyKey{}).(*fetchPolicy)
+			if policy != nil {
+				checked, _, _ := policy.state()
+				if !checked && len(via) > 0 {
+					// If hop 0 reused a keep-alive connection and skipped DialContext,
+					// classify the initial host now; fail closed to public on lookup error.
+					if initialIPs, err := resolveHostIPs(req.Context(), via[0].URL.Hostname(), lookup); err == nil {
+						policy.recordInitial(initialIPs)
+					} else {
+						policy.mu.Lock()
+						if !policy.initialChecked {
+							policy.initialChecked = true
+							policy.initialWasPublic = true
+						}
+						policy.mu.Unlock()
+					}
+				}
+				policy.setRedirected()
+				_, initialPublic, _ := policy.state()
+				if targetIPs, err := resolveHostIPs(req.Context(), req.URL.Hostname(), lookup); err == nil {
+					if err := validateTargetIPs(targetIPs, initialPublic); err != nil {
+						return err
+					}
+				}
 			}
 			return nil
 		},
@@ -65,9 +265,10 @@ type FetchResult struct {
 // FetchSubscription downloads an upstream subscription document with the given
 // User-Agent; an empty userAgent falls back to DefaultUserAgent. When
 // insecureSkipVerify is true the upstream's TLS certificate is not verified
-// (admin opt-in per custom node). SSRF surface is limited to http/https with a
-// hard timeout and a response size cap; administrators may legitimately point
-// at in-network URLs, so no IP range filtering is applied.
+// (admin opt-in per custom node). Connections always reject link-local /
+// metadata, multicast, and unspecified IPs; redirects reject https->http
+// downgrades and prevent public upstreams from redirecting to private/loopback
+// addresses.
 func FetchSubscription(ctx context.Context, rawURL, userAgent string, insecureSkipVerify bool) (string, error) {
 	result, err := FetchSubscriptionWithMeta(ctx, rawURL, userAgent, insecureSkipVerify)
 	if err != nil {
@@ -82,6 +283,14 @@ func FetchSubscription(ctx context.Context, rawURL, userAgent string, insecureSk
 // the caller keeps its previous cache (a stored empty body would defeat the
 // cache: cached_content == "" reads as "never fetched" on every render).
 func FetchSubscriptionWithMeta(ctx context.Context, rawURL, userAgent string, insecureSkipVerify bool) (FetchResult, error) {
+	client := fetchClient
+	if insecureSkipVerify {
+		client = insecureFetchClient
+	}
+	return fetchSubscriptionWithClient(ctx, client, rawURL, userAgent)
+}
+
+func fetchSubscriptionWithClient(ctx context.Context, client *http.Client, rawURL, userAgent string) (FetchResult, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		// url.Parse embeds the raw (possibly token-carrying) URL in its error.
@@ -93,7 +302,16 @@ func FetchSubscriptionWithMeta(ctx context.Context, rawURL, userAgent string, in
 	if u.Hostname() == "" {
 		return FetchResult{}, fmt.Errorf("subscription URL has no host")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	policy := &fetchPolicy{}
+	if ip, parseErr := netip.ParseAddr(u.Hostname()); parseErr == nil {
+		ip = ip.Unmap()
+		if isAlwaysBlockedIP(ip) {
+			return FetchResult{}, fmt.Errorf("fetch subscription: %w", errBlockedIP)
+		}
+		policy.recordInitial([]netip.Addr{ip})
+	}
+	reqCtx := context.WithValue(ctx, fetchPolicyKey{}, policy)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return FetchResult{}, fmt.Errorf("build subscription request: %w", sanitizeURLError(err))
 	}
@@ -101,10 +319,6 @@ func FetchSubscriptionWithMeta(ctx context.Context, rawURL, userAgent string, in
 		userAgent = DefaultUserAgent
 	}
 	req.Header.Set("User-Agent", userAgent)
-	client := fetchClient
-	if insecureSkipVerify {
-		client = insecureFetchClient
-	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return FetchResult{}, fmt.Errorf("fetch subscription: %w", sanitizeURLError(err))

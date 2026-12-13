@@ -28,9 +28,10 @@ func (r *Repo) BumpServerRevision(ctx context.Context, serverID int64) (int64, e
 
 // ReconcileServerExpiry bumps the server revision once per checkpoint window
 // when an active user's expiry/start boundary crossed inside it. The common
-// heartbeat case (checkpoint still current) is answered with a plain read:
-// the DSN opens write transactions eagerly, so the write tx is only entered
-// when the revision row is missing or the checkpoint must advance.
+// heartbeat case (no boundary crossed) is answered with plain reads: the DSN
+// opens write transactions eagerly, so the write tx is only entered when the
+// revision row is missing/uninitialized or an expiry/start boundary actually
+// crossed.
 func (r *Repo) ReconcileServerExpiry(ctx context.Context, serverID int64, now time.Time) (int64, error) {
 	var revision, checkedAt int64
 	err := r.DB.QueryRowContext(ctx,
@@ -40,6 +41,15 @@ func (r *Repo) ReconcileServerExpiry(ctx context.Context, serverID int64, now ti
 		if now.Unix() <= checkedAt {
 			return revision, nil
 		}
+		if checkedAt > 0 {
+			crossed, checkErr := hasExpiryBoundaryCrossedExec(ctx, r.DB, serverID, checkedAt, now.Unix())
+			if checkErr != nil {
+				return 0, checkErr
+			}
+			if !crossed {
+				return revision, nil
+			}
+		}
 	case errors.Is(err, sql.ErrNoRows):
 		// Missing revision row: agents still read revision 0; the tx below
 		// seeds the row and reconciles any pending boundary change.
@@ -47,6 +57,28 @@ func (r *Repo) ReconcileServerExpiry(ctx context.Context, serverID int64, now ti
 		return 0, mapErr(err)
 	}
 	return r.reconcileServerExpiryTx(ctx, serverID, now)
+}
+
+func hasExpiryBoundaryCrossedExec(ctx context.Context, q execer, serverID, checkedAt, nowUnix int64) (bool, error) {
+	var expired bool
+	// Two EXISTS branches (direct UNION group, each pre-filtered to this
+	// server) keep first-row short-circuit instead of materializing the whole
+	// effective-grant UNION.
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM users u JOIN user_nodes un ON un.user_id = u.id JOIN nodes n ON n.id = un.node_id
+		WHERE n.server_id = ? AND u.status = 'active'
+		  AND ((u.expires_at > ? AND u.expires_at <= ?) OR (u.started_at > ? AND u.started_at <= ?))
+	) OR EXISTS (
+		SELECT 1 FROM users u JOIN user_groups ug ON ug.user_id = u.id
+			JOIN group_nodes gn ON gn.group_id = ug.group_id JOIN nodes n ON n.id = gn.node_id
+		WHERE n.server_id = ? AND u.status = 'active'
+		  AND ((u.expires_at > ? AND u.expires_at <= ?) OR (u.started_at > ? AND u.started_at <= ?))
+	)`, serverID, checkedAt, nowUnix, checkedAt, nowUnix,
+		serverID, checkedAt, nowUnix, checkedAt, nowUnix).Scan(&expired)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	return expired, nil
 }
 
 func (r *Repo) reconcileServerExpiryTx(ctx context.Context, serverID int64, now time.Time) (int64, error) {
@@ -63,22 +95,9 @@ func (r *Repo) reconcileServerExpiryTx(ctx context.Context, serverID int64, now 
 		if now.Unix() <= checkedAt {
 			return nil
 		}
-		var expired bool
-		// Two EXISTS branches (direct UNION group, each pre-filtered to this
-		// server) keep first-row short-circuit inside the write lock instead
-		// of materializing the whole effective-grant UNION.
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM users u JOIN user_nodes un ON un.user_id = u.id JOIN nodes n ON n.id = un.node_id
-			WHERE n.server_id = ? AND u.status = 'active'
-			  AND ((u.expires_at > ? AND u.expires_at <= ?) OR (u.started_at > ? AND u.started_at <= ?))
-		) OR EXISTS (
-			SELECT 1 FROM users u JOIN user_groups ug ON ug.user_id = u.id
-				JOIN group_nodes gn ON gn.group_id = ug.group_id JOIN nodes n ON n.id = gn.node_id
-			WHERE n.server_id = ? AND u.status = 'active'
-			  AND ((u.expires_at > ? AND u.expires_at <= ?) OR (u.started_at > ? AND u.started_at <= ?))
-		)`, serverID, checkedAt, now.Unix(), checkedAt, now.Unix(),
-			serverID, checkedAt, now.Unix(), checkedAt, now.Unix()).Scan(&expired); err != nil {
-			return mapErr(err)
+		expired, err := hasExpiryBoundaryCrossedExec(ctx, tx, serverID, checkedAt, now.Unix())
+		if err != nil {
+			return err
 		}
 		if expired {
 			if err := bumpRevisionExec(ctx, tx, serverID); err != nil {
@@ -86,7 +105,7 @@ func (r *Repo) reconcileServerExpiryTx(ctx context.Context, serverID int64, now 
 			}
 			revision++
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE server_revisions SET expiry_checked_at = ? WHERE server_id = ?`, now.Unix(), serverID)
+		_, err = tx.ExecContext(ctx, `UPDATE server_revisions SET expiry_checked_at = ? WHERE server_id = ?`, now.Unix(), serverID)
 		return mapErr(err)
 	})
 	return revision, err

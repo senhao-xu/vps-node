@@ -353,7 +353,7 @@ onMounted(() => {
         </div>
 
         <div
-          v-else
+          v-else-if="activeSection === 'freshness'"
           class="sec-body"
         >
           <h2 class="sec-title">

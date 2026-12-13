@@ -167,8 +167,12 @@ func (j *Janitor) enforceTrafficRecordsCap(ctx context.Context) (int64, error) {
 	if count <= j.maxTrafficRecords {
 		return 0, nil
 	}
+	cutoffID, ok, err := j.repo.TrafficRecordsCapCutoffID(ctx, j.maxTrafficRecords)
+	if err != nil || !ok {
+		return 0, err
+	}
 	return j.drain(ctx, func(limit int64) (int64, error) {
-		return j.repo.DeleteTrafficRecordsBeyondCap(ctx, j.maxTrafficRecords, limit)
+		return j.repo.DeleteTrafficRecordsUpToIDBatch(ctx, cutoffID, limit)
 	})
 }
 

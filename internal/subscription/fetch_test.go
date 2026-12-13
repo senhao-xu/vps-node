@@ -3,9 +3,12 @@ package subscription
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -197,6 +200,118 @@ func TestFetchSubscription(t *testing.T) {
 		res, err := FetchSubscriptionWithMeta(context.Background(), srv.URL, "", false)
 		if err != nil || res.Userinfo != nil {
 			t.Fatalf("expected nil userinfo, got %+v %v", res.Userinfo, err)
+		}
+	})
+
+	t.Run("blocks cloud metadata and special IPs", func(t *testing.T) {
+		for _, target := range []string{
+			"http://169.254.169.254/latest/meta-data/",
+			"http://[::ffff:169.254.169.254]/latest/meta-data/",
+			"http://[fe80::1]/",
+			"http://0.0.0.0/",
+			"http://[::]/",
+			"http://224.0.0.1/",
+		} {
+			_, err := FetchSubscription(context.Background(), target, "", false)
+			if !errors.Is(err, errBlockedIP) {
+				t.Fatalf("expected errBlockedIP for %q, got %v", target, err)
+			}
+		}
+	})
+
+	t.Run("rejects https to http redirect downgrade", func(t *testing.T) {
+		plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("ss://downgraded"))
+		}))
+		t.Cleanup(plainSrv.Close)
+
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, plainSrv.URL+"/sub", http.StatusFound)
+		}))
+		t.Cleanup(tlsSrv.Close)
+
+		_, err := FetchSubscription(context.Background(), tlsSrv.URL, "", true)
+		if !errors.Is(err, errRedirectDowngrade) {
+			t.Fatalf("expected errRedirectDowngrade, got %v", err)
+		}
+	})
+
+	t.Run("rejects redirect from public host to loopback private or metadata IPs", func(t *testing.T) {
+		secretSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("ss://internal-secret"))
+		}))
+		t.Cleanup(secretSrv.Close)
+
+		var redirectTarget string
+		publicSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, redirectTarget, http.StatusFound)
+		}))
+		t.Cleanup(publicSrv.Close)
+
+		publicAddr := publicSrv.Listener.Addr().String()
+		publicPort := strings.Split(publicAddr, ":")[1]
+
+		lookup := func(_ context.Context, host string) ([]netip.Addr, error) {
+			switch host {
+			case "public.example.test":
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			case "public2.example.test":
+				return []netip.Addr{netip.MustParseAddr("93.184.216.35")}, nil
+			case "private.example.test":
+				return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+			case "cgnat.example.test":
+				return []netip.Addr{netip.MustParseAddr("100.64.0.5")}, nil
+			case "ula.example.test":
+				return []netip.Addr{netip.MustParseAddr("fd00::1")}, nil
+			case "metadata.example.test":
+				return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+			default:
+				return nil, fmt.Errorf("unexpected host %q", host)
+			}
+		}
+		rawDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			var d net.Dialer
+			switch host {
+			case "93.184.216.34":
+				return d.DialContext(ctx, network, publicAddr)
+			case "93.184.216.35":
+				return d.DialContext(ctx, network, secretSrv.Listener.Addr().String())
+			default:
+				return d.DialContext(ctx, network, addr)
+			}
+		}
+
+		client := newFetchClientWithDialer(false, lookup, rawDial)
+		for _, tc := range []struct {
+			name    string
+			target  string
+			wantErr error
+		}{
+			{"loopback literal", secretSrv.URL + "/internal", errRedirectToPrivateIP},
+			{"rfc1918 host", "http://private.example.test/internal", errRedirectToPrivateIP},
+			{"cgnat host", "http://cgnat.example.test/internal", errRedirectToPrivateIP},
+			{"ula host", "http://ula.example.test/internal", errRedirectToPrivateIP},
+			{"metadata literal", "http://169.254.169.254/latest/meta-data/", errBlockedIP},
+			{"metadata host", "http://metadata.example.test/latest/meta-data/", errBlockedIP},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				redirectTarget = tc.target
+				_, err := fetchSubscriptionWithClient(context.Background(), client, "http://public.example.test:"+publicPort+"/sub", "")
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("redirect to %s: got err=%v, want %v", tc.target, err, tc.wantErr)
+				}
+			})
+		}
+
+		// Redirect from one public host to another public host succeeds.
+		redirectTarget = "http://public2.example.test/ok"
+		res, err := fetchSubscriptionWithClient(context.Background(), client, "http://public.example.test:"+publicPort+"/sub", "")
+		if err != nil || res.Content != "ss://internal-secret" {
+			t.Fatalf("public-to-public redirect must succeed: %+v %v", res, err)
 		}
 	})
 }

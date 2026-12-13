@@ -48,18 +48,24 @@ const { copied: linkCopied, copy: copyLink } = useCopyFeedback()
 const usernamePattern = /^[A-Za-z0-9_.-]{1,64}$/
 
 let subscriptionSeq = 0
+let rotateSeq = 0
 let qrSeq = 0
 
 watch(
   () => props.user.id,
   async (userId) => {
     const seq = ++subscriptionSeq
+    rotateSeq += 1
     tokenRevealed.value = null
     // Only `active` counts as "on": an expired user must show the switch off
     // so toggling it on sends an explicit active (re-enable) request.
     statusDraft.value = props.user.status === 'active' ? 'active' : 'disabled'
     usernameDraft.value = props.user.username
     editingUsername.value = false
+    savingUsername.value = false
+    savingStatus.value = false
+    resettingToken.value = false
+    rotatingSubscription.value = false
     // Switching users must not leak the previous user's error banner or any
     // dialog that was left open.
     error.value = ''
@@ -70,13 +76,13 @@ watch(
     loadingSubscription.value = true
     try {
       const next = await getUserSubscription(userId)
-      if (seq !== subscriptionSeq) return
+      if (seq !== subscriptionSeq || userId !== props.user.id) return
       subscription.value = next
     } catch (err) {
-      if (seq !== subscriptionSeq) return
+      if (seq !== subscriptionSeq || userId !== props.user.id) return
       error.value = errorMessage(err)
     } finally {
-      if (seq === subscriptionSeq) loadingSubscription.value = false
+      if (seq === subscriptionSeq && userId === props.user.id) loadingSubscription.value = false
     }
   },
   { immediate: true },
@@ -92,35 +98,36 @@ watch(
 )
 
 async function provisionSubscription() {
-  const userId = props.user.id
+  const targetId = props.user.id
   const seq = ++subscriptionSeq
   loadingSubscription.value = true
   try {
-    const next = await createUserSubscription(userId)
-    if (seq !== subscriptionSeq) return
+    const next = await createUserSubscription(targetId)
+    if (seq !== subscriptionSeq || targetId !== props.user.id) return
     subscription.value = next
   } catch (err) {
-    if (seq !== subscriptionSeq) return
+    if (seq !== subscriptionSeq || targetId !== props.user.id) return
     error.value = errorMessage(err)
   } finally {
-    if (seq === subscriptionSeq) loadingSubscription.value = false
+    if (seq === subscriptionSeq && targetId === props.user.id) loadingSubscription.value = false
   }
 }
 
 async function rotateSubscription() {
-  const userId = props.user.id
-  const seq = ++subscriptionSeq
+  const targetId = props.user.id
+  const seq = ++rotateSeq
+  const subSeq = ++subscriptionSeq
   rotatingSubscription.value = true
   try {
-    const next = await rotateUserSubscription(userId)
-    if (seq !== subscriptionSeq) return
-    subscription.value = next
+    const next = await rotateUserSubscription(targetId)
+    if (seq !== rotateSeq || targetId !== props.user.id) return
+    if (subSeq === subscriptionSeq) subscription.value = next
     showRotateConfirm.value = false
   } catch (err) {
-    if (seq !== subscriptionSeq) return
+    if (seq !== rotateSeq || targetId !== props.user.id) return
     error.value = errorMessage(err)
   } finally {
-    if (seq === subscriptionSeq) rotatingSubscription.value = false
+    if (seq === rotateSeq && targetId === props.user.id) rotatingSubscription.value = false
   }
 }
 
@@ -185,6 +192,7 @@ function cancelUsernameEdit() {
 }
 
 async function saveUsername() {
+  const targetId = props.user.id
   const next = usernameDraft.value.trim()
   if (next === props.user.username) {
     editingUsername.value = false
@@ -197,44 +205,52 @@ async function saveUsername() {
   savingUsername.value = true
   error.value = ''
   try {
-    const updated = await updateUser(props.user.id, { username: next })
+    const updated = await updateUser(targetId, { username: next })
+    if (targetId !== props.user.id) return
     editingUsername.value = false
     emit('updated', updated)
   } catch (err) {
+    if (targetId !== props.user.id) return
     error.value = errorMessage(err)
   } finally {
-    savingUsername.value = false
+    if (targetId === props.user.id) savingUsername.value = false
   }
 }
 
 async function saveStatus(enabled: boolean) {
+  const targetId = props.user.id
   const next: UserStatus = enabled ? 'active' : 'disabled'
   if (next === props.user.status) return
   statusDraft.value = next
   savingStatus.value = true
   error.value = ''
   try {
-    const updated = await updateUser(props.user.id, { status: next })
+    const updated = await updateUser(targetId, { status: next })
+    if (targetId !== props.user.id) return
     emit('updated', updated)
   } catch (err) {
+    if (targetId !== props.user.id) return
     statusDraft.value = props.user.status === 'active' ? 'active' : 'disabled'
     error.value = errorMessage(err)
   } finally {
-    savingStatus.value = false
+    if (targetId === props.user.id) savingStatus.value = false
   }
 }
 
 async function resetToken() {
+  const targetId = props.user.id
   resettingToken.value = true
   error.value = ''
   try {
-    const result = await resetUserToken(props.user.id)
+    const result = await resetUserToken(targetId)
+    if (targetId !== props.user.id) return
     tokenRevealed.value = result.token
     showResetTokenConfirm.value = false
   } catch (err) {
+    if (targetId !== props.user.id) return
     error.value = errorMessage(err)
   } finally {
-    resettingToken.value = false
+    if (targetId === props.user.id) resettingToken.value = false
   }
 }
 </script>

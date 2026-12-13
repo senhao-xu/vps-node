@@ -37,8 +37,10 @@ const error = ref('')
 const servers = ref<Server[]>([])
 const probeServerId = ref<number>(0)
 const probingIds = ref<Set<number>>(new Set())
+const startingProbeIds = new Map<number, { prevCheckedAt: string | null; inFlight: boolean }>()
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let pollDeadline = 0
+let listSeq = 0
 let unmounted = false
 
 const onlineServers = computed(() => servers.value.filter((s) => s.status === 'active'))
@@ -50,6 +52,7 @@ const form = ref({
 })
 const registering = ref(false)
 const confirmDelete = ref<WarpAccount | null>(null)
+const deleting = ref(false)
 
 const warpSettings = ref<WarpSettings | null>(null)
 const showAdvanced = ref(false)
@@ -59,6 +62,7 @@ const paramsForm = ref({ api_version: '', user_agent: '', cf_client_version: '' 
 async function loadSettings(): Promise<void> {
   try {
     const settings = await getWarpSettings()
+    if (unmounted) return
     warpSettings.value = settings
     paramsForm.value = {
       api_version: settings.customised ? settings.params.api_version : '',
@@ -66,7 +70,7 @@ async function loadSettings(): Promise<void> {
       cf_client_version: settings.customised ? settings.params.cf_client_version : '',
     }
   } catch {
-    warpSettings.value = null
+    if (!unmounted) warpSettings.value = null
   }
 }
 
@@ -80,12 +84,13 @@ async function saveParams(): Promise<void> {
       user_agent: paramsForm.value.user_agent.trim(),
       cf_client_version: paramsForm.value.cf_client_version.trim(),
     })
+    if (unmounted) return
     toast.show('注册参数已保存', 'success')
     await loadSettings()
   } catch (err) {
-    error.value = errorMessage(err)
+    if (!unmounted) error.value = errorMessage(err)
   } finally {
-    savingParams.value = false
+    if (!unmounted) savingParams.value = false
   }
 }
 
@@ -98,18 +103,20 @@ async function register(): Promise<void> {
     const input: { name: string; license_key?: string } = { name: form.value.name.trim() }
     if (form.value.license_key.trim() !== '') input.license_key = form.value.license_key.trim()
     const account = await registerWarpAccount(input)
+    if (unmounted) return
     showForm.value = false
     form.value = { name: '', profile: '', license_key: '' }
     await refresh()
+    if (unmounted) return
     if (account.license_error) {
       toast.show(`账户已注册（免费档）：License Key 被拒绝 —— ${account.license_error}`, 'danger')
     } else {
       toast.show('WARP 账户已注册', 'success')
     }
   } catch (err) {
-    error.value = errorMessage(err)
+    if (!unmounted) error.value = errorMessage(err)
   } finally {
-    registering.value = false
+    if (!unmounted) registering.value = false
   }
 }
 
@@ -132,13 +139,18 @@ function clearPollTimer(): void {
 function scheduleProbePoll(): void {
   clearPollTimer()
   if (unmounted) return
-  const hasActive = accounts.value.some((a) => a.probe_run !== null)
+  const hasActive = accounts.value.some((a) => a.probe_run !== null) || startingProbeIds.size > 0
   if (!hasActive) {
     probingIds.value = new Set()
     return
   }
   if (Date.now() > pollDeadline) {
-    probingIds.value = new Set()
+    const inFlightOnly = new Set<number>()
+    for (const [id, state] of startingProbeIds) {
+      if (state.inFlight) inFlightOnly.add(id)
+      else startingProbeIds.delete(id)
+    }
+    probingIds.value = inFlightOnly
     return
   }
   pollTimer = setTimeout(() => {
@@ -146,33 +158,61 @@ function scheduleProbePoll(): void {
   }, PROBE_POLL_INTERVAL_MS)
 }
 
+function reconcilePolledAccounts(prevById: Map<number, WarpAccount>, next: WarpAccount[], notifyFinished: boolean): void {
+  const stillProbing = new Set(probingIds.value)
+  for (const acc of next) {
+    const starting = startingProbeIds.get(acc.id)
+    if (starting) {
+      if (acc.probe_run !== null) {
+        startingProbeIds.delete(acc.id)
+        stillProbing.add(acc.id)
+        continue
+      }
+      const checkedAt = acc.probe?.checked_at ?? null
+      const completedNewProbe = !starting.inFlight && checkedAt !== starting.prevCheckedAt
+      if (!completedNewProbe) {
+        stillProbing.add(acc.id)
+        continue
+      }
+      startingProbeIds.delete(acc.id)
+      stillProbing.delete(acc.id)
+      if (notifyFinished) toastProbeOutcome(acc)
+      continue
+    }
+    const prev = prevById.get(acc.id)
+    const finished = (prev?.probe_run !== null || stillProbing.has(acc.id)) && acc.probe_run === null
+    if (finished) {
+      stillProbing.delete(acc.id)
+      if (notifyFinished) toastProbeOutcome(acc)
+    }
+  }
+  probingIds.value = stillProbing
+}
+
+function toastProbeOutcome(acc: WarpAccount): void {
+  if (acc.probe?.status === 'ok') {
+    const modeLabel = acc.probe.warp_mode === 'plus' ? 'WARP+' : 'WARP'
+    const place = [acc.probe.loc, acc.probe.colo].filter(Boolean).join('/')
+    toast.show(
+      `${acc.name} 可用（${modeLabel} · ${acc.probe.exit_ip}${place ? ` · ${place}` : ''} · ${acc.probe.rtt_ms} ms）`,
+      'success',
+    )
+  } else if (acc.probe?.status === 'fail') {
+    toast.show(`${acc.name} 不可用：${acc.probe.error || '探测失败'}`, 'danger')
+  }
+}
+
 async function pollProbes(): Promise<void> {
   if (unmounted) return
+  const seq = ++listSeq
   try {
     const prevById = new Map(accounts.value.map((a) => [a.id, a]))
     const next = await listWarpAccounts()
-    if (unmounted) return
+    if (unmounted || seq !== listSeq) return
     accounts.value = next
-    const stillProbing = new Set(probingIds.value)
-    for (const acc of next) {
-      const prev = prevById.get(acc.id)
-      const finished = (prev?.probe_run !== null || stillProbing.has(acc.id)) && acc.probe_run === null
-      if (finished) {
-        stillProbing.delete(acc.id)
-        if (acc.probe?.status === 'ok') {
-          const modeLabel = acc.probe.warp_mode === 'plus' ? 'WARP+' : 'WARP'
-          const place = [acc.probe.loc, acc.probe.colo].filter(Boolean).join('/')
-          toast.show(
-            `${acc.name} 可用（${modeLabel} · ${acc.probe.exit_ip}${place ? ` · ${place}` : ''} · ${acc.probe.rtt_ms} ms）`,
-            'success',
-          )
-        } else if (acc.probe?.status === 'fail') {
-          toast.show(`${acc.name} 不可用：${acc.probe.error || '探测失败'}`, 'danger')
-        }
-      }
-    }
-    probingIds.value = stillProbing
+    reconcilePolledAccounts(prevById, next, true)
   } catch {
+    if (unmounted) return
     // Keep polling until deadline on transient network errors.
   }
   scheduleProbePoll()
@@ -180,17 +220,24 @@ async function pollProbes(): Promise<void> {
 
 async function probeAccount(account: WarpAccount): Promise<void> {
   if (probingIds.value.has(account.id) || account.probe_run !== null) return
+  const prevCheckedAt = account.probe?.checked_at ?? null
+  startingProbeIds.set(account.id, { prevCheckedAt, inFlight: true })
   const nextSet = new Set(probingIds.value)
   nextSet.add(account.id)
   probingIds.value = nextSet
+  pollDeadline = Date.now() + PROBE_POLL_TIMEOUT_MS
   error.value = ''
   try {
     const chosenServer = probeServerId.value > 0 ? probeServerId.value : undefined
     await probeWarpAccount(account.id, chosenServer)
+    if (unmounted) return
+    const state = startingProbeIds.get(account.id)
+    if (state) state.inFlight = false
     pollDeadline = Date.now() + PROBE_POLL_TIMEOUT_MS
-    await refresh(true)
-    scheduleProbePoll()
+    await pollProbes()
   } catch (err) {
+    startingProbeIds.delete(account.id)
+    if (unmounted) return
     const cleaned = new Set(probingIds.value)
     cleaned.delete(account.id)
     probingIds.value = cleaned
@@ -199,18 +246,24 @@ async function probeAccount(account: WarpAccount): Promise<void> {
 }
 
 async function refresh(silent = false): Promise<void> {
+  if (unmounted) return
+  const seq = ++listSeq
   if (!silent) loading.value = true
   error.value = ''
   try {
-    accounts.value = await listWarpAccounts()
-    if (accounts.value.some((a) => a.probe_run !== null)) {
+    const prevById = new Map(accounts.value.map((a) => [a.id, a]))
+    const next = await listWarpAccounts()
+    if (unmounted || seq !== listSeq) return
+    accounts.value = next
+    reconcilePolledAccounts(prevById, next, false)
+    if (accounts.value.some((a) => a.probe_run !== null) || startingProbeIds.size > 0) {
       if (pollDeadline < Date.now()) pollDeadline = Date.now() + PROBE_POLL_TIMEOUT_MS
       scheduleProbePoll()
     }
   } catch (err) {
-    error.value = errorMessage(err)
+    if (!unmounted && seq === listSeq) error.value = errorMessage(err)
   } finally {
-    if (!silent) loading.value = false
+    if (!silent && !unmounted && seq === listSeq) loading.value = false
   }
 }
 
@@ -223,14 +276,15 @@ async function submit(): Promise<void> {
     if (form.value.profile.trim() !== '') input.profile = form.value.profile
     if (form.value.license_key.trim() !== '') input.license_key = form.value.license_key.trim()
     await createWarpAccount(input)
+    if (unmounted) return
     toast.show('WARP 账户已创建', 'success')
     showForm.value = false
     form.value = { name: '', profile: '', license_key: '' }
     await refresh()
   } catch (err) {
-    error.value = errorMessage(err)
+    if (!unmounted) error.value = errorMessage(err)
   } finally {
-    creating.value = false
+    if (!unmounted) creating.value = false
   }
 }
 
@@ -238,24 +292,31 @@ async function toggleStatus(account: WarpAccount): Promise<void> {
   const next: WarpAccountStatus = account.status === 'active' ? 'paused' : 'active'
   try {
     await updateWarpAccount(account.id, { status: next })
+    if (unmounted) return
     toast.show(next === 'paused' ? 'WARP 账户已暂停' : 'WARP 账户已恢复', 'success')
     await refresh()
   } catch (err) {
-    toast.show(errorMessage(err), 'danger')
+    if (!unmounted) toast.show(errorMessage(err), 'danger')
   }
 }
 
 async function remove(): Promise<void> {
+  if (deleting.value) return
   const target = confirmDelete.value
   if (target === null) return
+  deleting.value = true
   try {
     await deleteWarpAccount(target.id)
+    if (unmounted) return
     toast.show('WARP 账户已删除', 'success')
     await refresh()
   } catch (err) {
-    toast.show(errorMessage(err), 'danger')
+    if (!unmounted) toast.show(errorMessage(err), 'danger')
   } finally {
-    confirmDelete.value = null
+    if (!unmounted) {
+      deleting.value = false
+      confirmDelete.value = null
+    }
   }
 }
 
@@ -579,9 +640,10 @@ onUnmounted(() => {
       :title="`删除 WARP 账户 ${confirmDelete?.name ?? ''}`"
       :message="'确认删除该 WARP 账户？已绑定节点的账户需先在节点上解绑。'"
       confirm-text="删除"
+      :loading="deleting"
       danger
       @confirm="remove"
-      @close="confirmDelete = null"
+      @cancel="confirmDelete = null"
     />
 
     <div class="warp-advanced">

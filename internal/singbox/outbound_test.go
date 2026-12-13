@@ -1,7 +1,10 @@
 package singbox_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
 	kernelsingbox "vps-node/internal/kernel/singbox"
@@ -265,6 +268,14 @@ func TestProxyToOutboundRejectsInvalidProtocolFields(t *testing.T) {
 	}{
 		{"ss unsupported cipher", map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": "aes-192-gcm", "password": "p"}},
 		{"ss stream cipher", map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": "rc4-md5", "password": "p"}},
+		{"ss2022 aes-128 non-base64 password", map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": "2022-blake3-aes-128-gcm", "password": "not-base64!"}},
+		{"ss2022 aes-128 wrong key length", map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": "2022-blake3-aes-128-gcm", "password": base64.StdEncoding.EncodeToString(make([]byte, 32))}},
+		{"ss2022 aes-128 empty segment", map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": "2022-blake3-aes-128-gcm", "password": base64.StdEncoding.EncodeToString(make([]byte, 16)) + ":"}},
+		{"ss2022 aes-256 wrong key length", map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": "2022-blake3-aes-256-gcm", "password": base64.StdEncoding.EncodeToString(make([]byte, 16))}},
+		{"ss2022 chacha20 multi-key rejected", map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": "2022-blake3-chacha20-poly1305", "password": base64.StdEncoding.EncodeToString(make([]byte, 32)) + ":" + base64.StdEncoding.EncodeToString(make([]byte, 32))}},
+		{"ss2022 chacha20 wrong key length", map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": "2022-blake3-chacha20-poly1305", "password": base64.StdEncoding.EncodeToString(make([]byte, 16))}},
+		{"vmess unknown cipher", map[string]any{"type": "vmess", "server": "a.com", "port": 1, "uuid": "u", "cipher": "aes-256-gcm"}},
+		{"vmess bogus cipher", map[string]any{"type": "vmess", "server": "a.com", "port": 1, "uuid": "u", "cipher": "rc4"}},
 		{"vless bad flow", map[string]any{"type": "vless", "server": "a.com", "port": 1, "uuid": "u", "flow": "xtls-rprx-direct"}},
 		{"vless reality short public-key", map[string]any{"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true, "reality-opts": map[string]any{"public-key": "PUBKEY"}}},
 		{"vless reality non-base64 public-key", map[string]any{"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true, "reality-opts": map[string]any{"public-key": "!!!!invalid!!!!"}}},
@@ -273,6 +284,7 @@ func TestProxyToOutboundRejectsInvalidProtocolFields(t *testing.T) {
 		{"vless reality bad fingerprint", map[string]any{"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true, "reality-opts": map[string]any{"public-key": validRealityKey}, "client-fingerprint": "chrome90"}},
 		{"snell short psk", map[string]any{"type": "snell", "server": "a.com", "port": 1, "psk": "shortpk"}},
 		{"snell v6 unsupported mode", map[string]any{"type": "snell", "server": "a.com", "port": 1, "psk": "valid-psk", "version": 6, "mode": "concurrent"}},
+		{"snell v6 overlong userkey", map[string]any{"type": "snell", "server": "a.com", "port": 1, "psk": "valid-psk", "version": 6, "userkey": strings.Repeat("k", 256)}},
 		{"snell v4 unsupported obfs mode", map[string]any{"type": "snell", "server": "a.com", "port": 1, "psk": "valid-psk", "obfs-opts": map[string]any{"mode": "quic"}}},
 		{"vless ws header array value", map[string]any{"type": "vless", "server": "a.com", "port": 1, "uuid": "u", "network": "ws", "ws-opts": map[string]any{"headers": map[string]any{"X-Array": []any{"a"}}}}},
 		{"trojan ws header nested map", map[string]any{"type": "trojan", "server": "a.com", "port": 1, "password": "p", "network": "ws", "ws-opts": map[string]any{"headers": map[string]any{"X-Nested": map[string]any{"a": "b"}}}}},
@@ -280,8 +292,8 @@ func TestProxyToOutboundRejectsInvalidProtocolFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := singbox.ProxyToOutbound(tc.proxy)
-			if err == nil {
-				t.Fatalf("%s must return an error", tc.name)
+			if !errors.Is(err, singbox.ErrUnrenderable) {
+				t.Fatalf("%s must return ErrUnrenderable, got %v", tc.name, err)
 			}
 		})
 	}
@@ -290,10 +302,40 @@ func TestProxyToOutboundRejectsInvalidProtocolFields(t *testing.T) {
 func TestProxyToOutboundAcceptsValidProtocolFields(t *testing.T) {
 	validRealityKey := "PEmtSVVDt_yrv6Qdcyx3B52_AiG-9da_7olMXDnmDD8"
 
-	for _, cipher := range []string{"aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305", "none"} {
-		if _, err := singbox.ProxyToOutbound(map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": cipher, "password": "p"}); err != nil {
-			t.Fatalf("ss cipher %q must be accepted: %v", cipher, err)
+	key16 := base64.StdEncoding.EncodeToString(make([]byte, 16))
+	key32 := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	for _, tc := range []struct {
+		cipher   string
+		password string
+	}{
+		{"aes-128-gcm", "p"},
+		{"aes-256-gcm", "p"},
+		{"chacha20-ietf-poly1305", "p"},
+		{"xchacha20-ietf-poly1305", "p"},
+		{"2022-blake3-aes-128-gcm", key16},
+		{"2022-blake3-aes-128-gcm", key16 + ":" + key16},
+		{"2022-blake3-aes-256-gcm", key32},
+		{"2022-blake3-aes-256-gcm", key32 + ":" + key32},
+		{"2022-blake3-chacha20-poly1305", key32},
+		{"none", "p"},
+	} {
+		if _, err := singbox.ProxyToOutbound(map[string]any{"type": "ss", "server": "a.com", "port": 1, "cipher": tc.cipher, "password": tc.password}); err != nil {
+			t.Fatalf("ss cipher %q password %q must be accepted: %v", tc.cipher, tc.password, err)
 		}
+	}
+
+	for _, cipher := range []string{"", "auto", "none", "zero", "aes-128-cfb", "aes-128-gcm", "chacha20-poly1305"} {
+		proxy := map[string]any{"type": "vmess", "server": "a.com", "port": 1, "uuid": "u"}
+		if cipher != "" {
+			proxy["cipher"] = cipher
+		}
+		if _, err := singbox.ProxyToOutbound(proxy); err != nil {
+			t.Fatalf("vmess cipher %q must be accepted: %v", cipher, err)
+		}
+	}
+
+	if _, err := singbox.ProxyToOutbound(map[string]any{"type": "snell", "server": "a.com", "port": 1, "psk": "valid-psk", "version": 6, "userkey": strings.Repeat("k", 255)}); err != nil {
+		t.Fatalf("snell v6 255-byte userkey must be accepted: %v", err)
 	}
 
 	for _, flow := range []string{"", "xtls-rprx-vision"} {

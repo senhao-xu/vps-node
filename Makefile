@@ -51,6 +51,7 @@ release-agent:
 		tar -czf dist/panel-agent-$(VERSION)-linux-$$arch.tar.gz -C dist/panel-agent-linux-$$arch \
 			panel-agent panel-agent.service install-agent.sh; \
 	done
+	(cd dist && sha256sum panel-agent-$(VERSION)-linux-*.tar.gz > SHA256SUMS)
 	@echo "release tarballs in dist/ (set DOWNLOAD_BASE/VERSION when installing)"
 
 docker-panel:

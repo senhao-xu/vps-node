@@ -28,20 +28,45 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := clientIP(r)
+	ip := h.clientIP(r)
 	key := ip + "|" + req.Username
 	now := time.Now()
-	if h.limiter.Blocked(key, now) || (h.ipLimiter != nil && h.ipLimiter.Blocked(ip, now)) {
-		writeErr(w, &apiError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "too many login attempts, try again later"})
-		return
+	if h.limiter != nil {
+		if !h.limiter.Begin(key, now) {
+			writeErr(w, &apiError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "too many login attempts, try again later"})
+			return
+		}
+	}
+	keyDone := h.limiter == nil
+	defer func() {
+		if !keyDone {
+			h.limiter.Release(key)
+		}
+	}()
+	ipDone := h.ipLimiter == nil
+	if h.ipLimiter != nil {
+		if !h.ipLimiter.Begin(ip, now) {
+			writeErr(w, &apiError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "too many login attempts, try again later"})
+			return
+		}
+		defer func() {
+			if !ipDone {
+				h.ipLimiter.Release(ip)
+			}
+		}()
 	}
 
 	admin, err := h.repo.GetAdminByUsername(r.Context(), req.Username)
 	if errors.Is(err, repo.ErrNotFound) {
 		adminauth.CheckDummyPassword(req.Password)
-		h.limiter.Fail(key, now)
-		if h.ipLimiter != nil {
-			h.ipLimiter.Fail(ip, now)
+		failNow := time.Now()
+		if !keyDone {
+			keyDone = true
+			h.limiter.FailAttempt(key, failNow)
+		}
+		if !ipDone {
+			ipDone = true
+			h.ipLimiter.FailAttempt(ip, failNow)
 		}
 		writeErr(w, errUnauthorized("invalid username or password"))
 		return
@@ -51,17 +76,26 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !adminauth.CheckPassword(admin.PasswordHash, req.Password) {
-		h.limiter.Fail(key, now)
-		if h.ipLimiter != nil {
-			h.ipLimiter.Fail(ip, now)
+		failNow := time.Now()
+		if !keyDone {
+			keyDone = true
+			h.limiter.FailAttempt(key, failNow)
+		}
+		if !ipDone {
+			ipDone = true
+			h.ipLimiter.FailAttempt(ip, failNow)
 		}
 		writeErr(w, errUnauthorized("invalid username or password"))
 		return
 	}
 
-	h.limiter.Reset(key)
-	if h.ipLimiter != nil {
-		h.ipLimiter.Reset(ip)
+	if !keyDone {
+		keyDone = true
+		h.limiter.SucceedAttempt(key)
+	}
+	if !ipDone {
+		ipDone = true
+		h.ipLimiter.SucceedAttempt(ip)
 	}
 	token, err := h.sessions.Create(r.Context(), admin.ID)
 	if err != nil {
@@ -80,6 +114,7 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
+		h.events.revokeSession(adminauth.HashToken(cookie.Value))
 	}
 	adminauth.ClearSessionCookie(w, h.sessions.Secure)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{})

@@ -47,6 +47,70 @@ func TestLastOnlineAtDoesNotRegressOnStaleBatch(t *testing.T) {
 	}
 }
 
+func TestIngestDeviceBatchOutOfOrderDoesNotRollBackOnlineDevices(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	serverID := mustCreateServer(t, r, "s-ooo")
+	nodeID := mustCreateNode(t, r, serverID, "n-ooo", 443)
+	userA := mustCreateUser(t, r, "uuid-ooo-a")
+	userB := mustCreateUser(t, r, "uuid-ooo-b")
+	agentID, err := r.CreateAgent(ctx, serverID, "agent-ooo", "")
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	t2 := time.Now().Truncate(time.Second).UTC()
+	t1 := t2.Add(-5 * time.Minute)
+
+	// Newer batch seq=2 (T2) arrives first.
+	count, dup, err := r.IngestDeviceBatch(ctx, agentID, 2, serverID, []repo.NewOnlineDevice{
+		{UserID: userA, NodeID: nodeID, IP: "10.0.0.2", Online: 1},
+	}, map[int64]int{userA: 1}, t2.Unix())
+	if err != nil || dup || count != 1 {
+		t.Fatalf("ingest seq=2: count=%d dup=%v err=%v", count, dup, err)
+	}
+
+	// Stale out-of-order batch seq=1 (T1 < T2) arrives later with an old IP and
+	// a different user; online_devices must stay at T2's state while seq=1 is
+	// still recorded in device_batches and userB's last_online_at is updated.
+	count, dup, err = r.IngestDeviceBatch(ctx, agentID, 1, serverID, []repo.NewOnlineDevice{
+		{UserID: userA, NodeID: nodeID, IP: "10.0.0.1", Online: 1},
+		{UserID: userA, NodeID: nodeID, IP: "10.0.0.2", Online: 0},
+	}, map[int64]int{userA: 1, userB: 1}, t1.Unix())
+	if err != nil || dup {
+		t.Fatalf("ingest seq=1: count=%d dup=%v err=%v", count, dup, err)
+	}
+
+	// seq=1 must be recorded as processed (replay returns dup=true).
+	if _, gotDup, err := r.IngestDeviceBatch(ctx, agentID, 1, serverID, nil, nil, t1.Unix()); err != nil || !gotDup {
+		t.Fatalf("replay seq=1 must dedupe: dup=%v err=%v", gotDup, err)
+	}
+
+	devices, err := r.ListDevicesByUser(ctx, userA)
+	if err != nil {
+		t.Fatalf("list online devices: %v", err)
+	}
+	if len(devices) != 1 || devices[0].IP != "10.0.0.2" || devices[0].Online != 1 || devices[0].LastSeenAt.Unix() != t2.Unix() {
+		t.Fatalf("stale batch rolled back online_devices: %+v", devices)
+	}
+
+	ua, err := r.GetUser(ctx, userA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ua.OnlineCount != 1 || ua.LastOnlineAt == nil || !ua.LastOnlineAt.Equal(t2) {
+		t.Fatalf("userA state regressed: %+v", ua)
+	}
+	ub, err := r.GetUser(ctx, userB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ub.LastOnlineAt == nil || !ub.LastOnlineAt.Equal(t1) {
+		t.Fatalf("userB last_online_at must still advance to T1: %+v", ub)
+	}
+}
+
 func TestIngestTrafficBatchLargeBatchMultipleUsersServersNodes(t *testing.T) {
 	r := newTestRepo(t)
 	ctx := context.Background()

@@ -199,3 +199,75 @@ func TestGroupTemplateResetSweep(t *testing.T) {
 		t.Fatalf("sweep must keep the source: %+v", u)
 	}
 }
+
+// Updating speed_limit / device_limit / transfer_enable on a group template
+// bumps the servers of template-following members once per server (deduplicated
+// across multiple members on the same server), even when group node grants do
+// not change.
+func TestGroupTemplateLimitUpdateDeduplicatesRevisionBump(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	serverID := mustCreateServer(t, r, "s-limit")
+	nodeID := mustCreateNode(t, r, serverID, "n-limit", 443)
+	g1 := mustCreateTemplateGroup(t, r, "limits", []int64{nodeID}, templateParams(1000, repo.TrafficResetNone, 50, 2))
+	_ = mustCreateUserWithSubscription(t, r, "uuid-lim-1", []int64{g1}, repo.TrafficSourceGroup)
+	_ = mustCreateUserWithSubscription(t, r, "uuid-lim-2", []int64{g1}, repo.TrafficSourceGroup)
+
+	revBefore := revisionOrZero(t, r, serverID)
+	p := templateParams(1000, repo.TrafficResetNone, 100, 2)
+	p.Name = "limits"
+	p.NodeIDs = []int64{nodeID}
+	if err := r.UpdateGroupAndBump(ctx, g1, p); err != nil {
+		t.Fatalf("update speed limit: %v", err)
+	}
+	if got := revisionOrZero(t, r, serverID); got != revBefore+1 {
+		t.Fatalf("speed_limit change across two members must bump shared server once: %d -> %d", revBefore, got)
+	}
+
+	revBefore = revisionOrZero(t, r, serverID)
+	p.DeviceLimit = 5
+	if err := r.UpdateGroupAndBump(ctx, g1, p); err != nil {
+		t.Fatalf("update device limit: %v", err)
+	}
+	if got := revisionOrZero(t, r, serverID); got != revBefore+1 {
+		t.Fatalf("device_limit change must bump shared server once: %d -> %d", revBefore, got)
+	}
+}
+
+// Changing a user's groups via SetUserGroupsAndBump when the user follows a
+// group template must bump servers where the user has direct nodes, even if the
+// template groups themselves own no managed nodes.
+func TestSetUserGroupsAndBumpBumpsDirectServersOnTemplateChange(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	serverID := mustCreateServer(t, r, "s-direct")
+	directNode := mustCreateNode(t, r, serverID, "n-direct", 443)
+
+	g1 := mustCreateTemplateGroup(t, r, "tpl-a", nil, templateParams(1000, repo.TrafficResetNone, 20, 2))
+	g2 := mustCreateTemplateGroup(t, r, "tpl-b", nil, templateParams(1000, repo.TrafficResetNone, 80, 4))
+
+	userID := mustCreateUserWithSubscription(t, r, "uuid-direct-tpl", []int64{g1}, repo.TrafficSourceGroup)
+	if _, err := r.SetUserNodesAndBump(ctx, userID, []int64{directNode}); err != nil {
+		t.Fatalf("grant direct node: %v", err)
+	}
+
+	// Switch from g1 to g2 (different speed/device limits, no group nodes).
+	revBefore := revisionOrZero(t, r, serverID)
+	if _, err := r.SetUserGroupsAndBump(ctx, userID, []int64{g2}); err != nil {
+		t.Fatalf("switch group: %v", err)
+	}
+	if got := revisionOrZero(t, r, serverID); got != revBefore+1 {
+		t.Fatalf("switching template group must bump direct node server: %d -> %d", revBefore, got)
+	}
+
+	// Leave g2 (rolls back limits to 0, no group nodes).
+	revBefore = revisionOrZero(t, r, serverID)
+	if _, err := r.SetUserGroupsAndBump(ctx, userID, nil); err != nil {
+		t.Fatalf("leave group: %v", err)
+	}
+	if got := revisionOrZero(t, r, serverID); got != revBefore+1 {
+		t.Fatalf("leaving template group must bump direct node server on rollback: %d -> %d", revBefore, got)
+	}
+}

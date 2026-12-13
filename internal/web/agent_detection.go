@@ -243,7 +243,13 @@ type agentWarpResultItem struct {
 	Error     string  `json:"error"`
 }
 
-func decodeWarpResultItems(raw []json.RawMessage) ([]repo.WarpProbeResult, error) {
+func decodeWarpResultItems(raw []json.RawMessage, expectedAccountID int64) ([]repo.WarpProbeResult, error) {
+	if len(raw) > 1 {
+		return nil, errValidation("warp detection accepts at most one result item")
+	}
+	if expectedAccountID < 1 {
+		return nil, errValidation("invalid warp account_id")
+	}
 	results := make([]repo.WarpProbeResult, 0, len(raw))
 	for _, item := range raw {
 		var in agentWarpResultItem
@@ -252,6 +258,9 @@ func decodeWarpResultItems(raw []json.RawMessage) ([]repo.WarpProbeResult, error
 		}
 		if in.AccountID < 1 {
 			return nil, errValidation("invalid warp account_id")
+		}
+		if in.AccountID != expectedAccountID {
+			return nil, errValidation("warp result account_id does not match run")
 		}
 		if in.Status != "ok" && in.Status != "fail" {
 			return nil, errValidation("invalid warp probe status")
@@ -409,15 +418,19 @@ func (h *Handler) handleAgentDetectionResults(w http.ResponseWriter, r *http.Req
 		}
 		applied, err = h.repo.CompleteSNIDetectionRun(r.Context(), run, results, finishedAt, errMsg, now)
 	case repo.DetectionTypeWarp:
+		expectedAccountID := warpRunAccountID(run.ParamsJSON)
+		if len(req.Results) > 1 {
+			writeErr(w, errValidation("warp detection accepts at most one result item"))
+			return
+		}
 		var results []repo.WarpProbeResult
 		if errMsg == "" && len(req.Results) > 0 {
-			if results, err = decodeWarpResultItems(req.Results); err != nil {
+			if results, err = decodeWarpResultItems(req.Results, expectedAccountID); err != nil {
 				writeErr(w, err)
 				return
 			}
 		}
-		fallbackAccountID := warpRunAccountID(run.ParamsJSON)
-		applied, err = h.repo.CompleteWarpDetectionRun(r.Context(), run, results, fallbackAccountID, finishedAt, errMsg, now)
+		applied, err = h.repo.CompleteWarpDetectionRun(r.Context(), run, results, expectedAccountID, finishedAt, errMsg, now)
 	}
 	if err != nil {
 		writeErr(w, err)

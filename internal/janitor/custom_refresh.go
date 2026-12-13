@@ -150,10 +150,15 @@ func (r *CustomNodeRefresher) refreshOneIfDue(ctx context.Context, listed repo.C
 		r.logger.Warn("custom node auto-refresh reload failed", "custom_node_id", listed.ID, "error", err)
 		return
 	}
-	if cn.SourceType != repo.CustomNodeSourceSubscription || cn.Status != repo.CustomNodeStatusActive || !cn.AutoRefreshEnabled {
+	if cn.SourceType != repo.CustomNodeSourceSubscription || cn.Status != repo.CustomNodeStatusActive || !cn.AutoRefreshEnabled || cn.AutoRefreshIntervalMinutes <= 0 {
 		r.clearFailure(cn.ID)
 		return
 	}
+	reloadedMinutes := cn.AutoRefreshIntervalMinutes
+	if reloadedMinutes < repo.MinCustomNodeAutoRefreshMinutes {
+		reloadedMinutes = repo.MinCustomNodeAutoRefreshMinutes
+	}
+	interval = time.Duration(reloadedMinutes) * time.Minute
 	if !cn.FetchedAt.IsZero() && now.Sub(cn.FetchedAt) < interval {
 		return
 	}

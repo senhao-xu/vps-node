@@ -656,3 +656,259 @@ func TestWarpAccountProbeFlow(t *testing.T) {
 		t.Fatalf("detector-level failure must persist to probe snapshot: %+v", probe)
 	}
 }
+
+func TestWarpDetectionResultsRejectIDORAndMultipleItems(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+	serverID := e.seedServer(t, "idor-edge")
+	token := e.agentKey(t, cookie, serverID)
+
+	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("acc-a"), cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create acc-a: %d %s", resp.StatusCode, body)
+	}
+	accAID := int64(jsonMap(t, body)["id"].(float64))
+
+	resp, body = e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("acc-b"), cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create acc-b: %d %s", resp.StatusCode, body)
+	}
+	accBID := int64(jsonMap(t, body)["id"].(float64))
+
+	client, err := agentclient.New(e.ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetKey(token)
+	if _, err := client.Heartbeat(ctx, agentclient.HeartbeatRequest{Version: "1.0.0"}); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/warp-accounts/%d/probe", accAID), nil, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("queue probe: %d %s", resp.StatusCode, body)
+	}
+	runID := int64(jsonMap(t, body)["run"].(map[string]any)["id"].(float64))
+
+	now := e.repo.CurrentTime().UTC().Format("2006-01-02T15:04:05Z")
+
+	// Submitting another account's ID must be rejected with 422 validation.
+	resp, body = e.doAgent(t, http.MethodPost, "/api/agent/detection-results", map[string]any{
+		"run_id":      runID,
+		"type":        "warp",
+		"ok":          true,
+		"started_at":  now,
+		"finished_at": now,
+		"results": []map[string]any{{
+			"account_id": accBID,
+			"status":     "ok",
+			"warp_mode":  "plus",
+			"exit_ip":    "1.2.3.4",
+		}},
+	}, token)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("cross-account result must be 422 validation, got %d %s", resp.StatusCode, body)
+	}
+
+	// Submitting multiple items (even when one matches accA) must be rejected with 422 validation.
+	resp, body = e.doAgent(t, http.MethodPost, "/api/agent/detection-results", map[string]any{
+		"run_id":      runID,
+		"type":        "warp",
+		"ok":          true,
+		"started_at":  now,
+		"finished_at": now,
+		"results": []map[string]any{
+			{"account_id": accAID, "status": "ok", "warp_mode": "on"},
+			{"account_id": accBID, "status": "ok", "warp_mode": "plus"},
+		},
+	}, token)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("multi-item warp result must be 422 validation, got %d %s", resp.StatusCode, body)
+	}
+
+	// Neither acc-b nor acc-a should have a persisted probe snapshot yet.
+	resp, body = e.do(t, "GET", "/api/warp-accounts", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list accounts: %d %s", resp.StatusCode, body)
+	}
+	for _, raw := range jsonMap(t, body)["items"].([]any) {
+		item := raw.(map[string]any)
+		if item["probe"] != nil {
+			t.Fatalf("rejected results must not overwrite probe snapshots: %+v", item)
+		}
+	}
+}
+
+func TestWarpExitFailClosedOnCorruptOrIncompleteAccount(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, e *testEnv, accountID int64)
+	}{
+		{
+			name: "undecryptable secret_enc",
+			mutate: func(t *testing.T, e *testEnv, accountID int64) {
+				if _, err := e.db.Exec(`UPDATE warp_accounts SET secret_enc = X'deadbeef' WHERE id = ?`, accountID); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "missing peer_public_key",
+			mutate: func(t *testing.T, e *testEnv, accountID int64) {
+				if _, err := e.db.Exec(`UPDATE warp_accounts SET peer_public_key = '' WHERE id = ?`, accountID); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "missing tunnel addresses",
+			mutate: func(t *testing.T, e *testEnv, accountID int64) {
+				if _, err := e.db.Exec(`UPDATE warp_accounts SET address_v4 = '', address_v6 = '' WHERE id = ?`, accountID); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "missing account row",
+			mutate: func(t *testing.T, e *testEnv, accountID int64) {
+				if _, err := e.db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := e.db.Exec(`DELETE FROM warp_accounts WHERE id = ?`, accountID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := e.db.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTestEnv(t)
+			cookie := e.login(t)
+			ctx := context.Background()
+			serverID := e.seedServer(t, "failclose")
+			token := e.agentKey(t, cookie, serverID)
+
+			resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("fc-acc"), cookie)
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("create account: %d %s", resp.StatusCode, body)
+			}
+			accountID := int64(jsonMap(t, body)["id"].(float64))
+
+			resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
+				"server_id": serverID, "address": "fc.example.com", "name": "fc-node",
+				"protocol": "shadowsocks", "port": 15001,
+				"settings": map[string]any{
+					"cipher": "2022-blake3-aes-128-gcm",
+					"egress": map[string]any{
+						"default_exit": "warp",
+						"rules":        []map[string]any{{"exit": "direct", "rule_sets": []string{"cn"}}},
+					},
+				},
+				"chain_warp_account_id": accountID,
+			}, cookie)
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("create node: %d %s", resp.StatusCode, body)
+			}
+
+			tc.mutate(t, e, accountID)
+
+			client, err := agentclient.New(e.ts.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.SetKey(token)
+			cfgResp, err := client.Config(ctx, 0)
+			if err != nil {
+				t.Fatalf("config poll: %v", err)
+			}
+			var rendered map[string]any
+			if err := json.Unmarshal(cfgResp.Config.Singbox, &rendered); err != nil {
+				t.Fatalf("decode singbox: %v", err)
+			}
+			if _, has := rendered["endpoints"]; has {
+				t.Fatalf("broken warp account must not emit wireguard endpoint: %s", string(cfgResp.Config.Singbox))
+			}
+			rules := rendered["route"].(map[string]any)["rules"].([]any)
+			if len(rules) != 2 || rules[0].(map[string]any)["outbound"] != "direct" || rules[1].(map[string]any)["action"] != "reject" {
+				t.Fatalf("broken warp account must fail closed (action: reject), got: %s", string(cfgResp.Config.Singbox))
+			}
+		})
+	}
+}
+
+func TestWarpUndecryptableSecretDoesNotStarvePendingDetections(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+	serverID := e.seedServer(t, "pending-edge")
+	token := e.agentKey(t, cookie, serverID)
+
+	resp, body := e.do(t, "POST", "/api/warp-accounts", warpAccountPayload("corrupt-probe-acc"), cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create account: %d %s", resp.StatusCode, body)
+	}
+	accountID := int64(jsonMap(t, body)["id"].(float64))
+
+	client, err := agentclient.New(e.ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetKey(token)
+	if _, err := client.Heartbeat(ctx, agentclient.HeartbeatRequest{Version: "1.0.0"}); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+
+	// Queue both a WARP probe and an IP detection on the same server.
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/warp-accounts/%d/probe", accountID), nil, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("queue warp probe: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/servers/%d/detections/ip/run", serverID), map[string]any{}, cookie)
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
+		t.Fatalf("queue ip detection: %d %s", resp.StatusCode, body)
+	}
+
+	// Corrupt the WARP account's secret_enc so decryption fails.
+	if _, err := e.db.Exec(`UPDATE warp_accounts SET secret_enc = X'deadbeef' WHERE id = ?`, accountID); err != nil {
+		t.Fatal(err)
+	}
+
+	pending, err := client.DetectionPending(ctx)
+	if err != nil {
+		t.Fatalf("pending detections must not fail when one warp secret is undecryptable: %v", err)
+	}
+	if len(pending.Runs) != 2 {
+		t.Fatalf("expected both warp and ip pending runs, got %+v", pending.Runs)
+	}
+	foundWarp := false
+	foundIP := false
+	for _, run := range pending.Runs {
+		switch run.Type {
+		case "ip":
+			foundIP = true
+		case "warp":
+			foundWarp = true
+			var params map[string]any
+			if err := json.Unmarshal(run.Params, &params); err != nil {
+				t.Fatalf("decode warp params: %v", err)
+			}
+			if int64(params["account_id"].(float64)) != accountID {
+				t.Fatalf("unexpected account_id in fallback params: %+v", params)
+			}
+			if _, hasKey := params["private_key"]; hasKey {
+				t.Fatalf("fallback params must not include private_key: %+v", params)
+			}
+			if _, hasErr := params["error"]; !hasErr {
+				t.Fatalf("fallback params must include error marker: %+v", params)
+			}
+		}
+	}
+	if !foundWarp || !foundIP {
+		t.Fatalf("expected both warp and ip runs, got foundWarp=%v foundIP=%v", foundWarp, foundIP)
+	}
+}

@@ -41,20 +41,27 @@ function onKeydown(event: KeyboardEvent) {
   emit('close')
 }
 
+let registered = false
+
 watch(
   () => props.open,
   (open) => {
-    if (open) {
+    if (open && !registered) {
+      registered = true
       pushDialog(dialogId)
       window.addEventListener('keydown', onKeydown)
-    } else {
+    } else if (!open && registered) {
+      registered = false
       removeDialog(dialogId)
       window.removeEventListener('keydown', onKeydown)
     }
   },
+  { immediate: true },
 )
 
 onBeforeUnmount(() => {
+  if (!registered) return
+  registered = false
   removeDialog(dialogId)
   window.removeEventListener('keydown', onKeydown)
 })

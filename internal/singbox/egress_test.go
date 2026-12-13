@@ -92,8 +92,11 @@ func TestRenderEgressOrderedRules(t *testing.T) {
 		t.Fatal("ip matchers must render a dns block")
 	}
 	servers := dns["servers"].([]map[string]any)
-	if servers[0]["tag"] != "dns-direct" || servers[0]["server"] != "1.1.1.1" {
+	if servers[0]["type"] != "local" || servers[0]["tag"] != "dns-direct" {
 		t.Fatalf("unexpected dns server: %+v", servers)
+	}
+	if _, hasServer := servers[0]["server"]; hasServer {
+		t.Fatalf("local dns server must not hardcode IPv4 server address: %+v", servers[0])
 	}
 	route := config["route"].(map[string]any)
 	if route["default_domain_resolver"].(map[string]any)["server"] != "dns-direct" {
@@ -303,5 +306,62 @@ func TestParseEgressValidation(t *testing.T) {
 	}
 	if (Egress{Rules: []EgressRule{{Exit: egressExitDirect, RuleSets: []string{"cn"}}}}).ReferencesWarp() {
 		t.Fatal("all-direct egress must not reference warp")
+	}
+}
+
+func TestRenderWarpEndpointDefaults(t *testing.T) {
+	entry := Node{
+		ID: 7, Protocol: ProtocolShadowsocks, Port: 11001,
+		Settings: map[string]any{"cipher": SSMethod2022Aes128Gcm},
+		Secret:   map[string]any{"password": "pw"},
+	}
+	config, err := Render([]byte("00000000000000000000000000000000"), []Node{entry}, nil, []WarpExit{{
+		EntryNodeID:   7,
+		Address:       []string{"172.16.0.2/32"},
+		PrivateKey:    "QEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
+		PeerPublicKey: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=",
+	}})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	endpoints := config["endpoints"].([]map[string]any)
+	if len(endpoints) != 1 {
+		t.Fatalf("expected 1 endpoint, got %d", len(endpoints))
+	}
+	if endpoints[0]["mtu"] != 1280 {
+		t.Fatalf("default mtu = %v, want 1280", endpoints[0]["mtu"])
+	}
+	peers := endpoints[0]["peers"].([]map[string]any)
+	if peers[0]["address"] != "engage.cloudflareclient.com" || peers[0]["port"] != 2408 {
+		t.Fatalf("default peer = %+v, want engage.cloudflareclient.com:2408", peers[0])
+	}
+}
+
+func TestRenderRejectsDuplicateAndConflictingEntryNodeIDs(t *testing.T) {
+	appKey := []byte("00000000000000000000000000000000")
+	entry := Node{
+		ID: 7, Protocol: ProtocolShadowsocks, Port: 11001,
+		Settings: map[string]any{"cipher": SSMethod2022Aes128Gcm},
+		Secret:   map[string]any{"password": "pw"},
+	}
+	chain := ChainExit{
+		EntryNodeID: 7,
+		Outbound:    map[string]any{"type": "socks", "server": "1.2.3.4", "server_port": 1080},
+	}
+	warp := WarpExit{
+		EntryNodeID:   7,
+		Address:       []string{"172.16.0.2/32"},
+		PrivateKey:    "QEFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
+		PeerPublicKey: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=",
+	}
+
+	if _, err := Render(appKey, []Node{entry}, []ChainExit{chain, chain}, nil); err == nil {
+		t.Fatal("duplicate chain EntryNodeID must fail")
+	}
+	if _, err := Render(appKey, []Node{entry}, nil, []WarpExit{warp, warp}); err == nil {
+		t.Fatal("duplicate warp EntryNodeID must fail")
+	}
+	if _, err := Render(appKey, []Node{entry}, []ChainExit{chain}, []WarpExit{warp}); err == nil {
+		t.Fatal("conflicting chain and warp on same EntryNodeID must fail")
 	}
 }

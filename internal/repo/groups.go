@@ -567,23 +567,39 @@ func (r *Repo) SetUserGroupsAndBump(ctx context.Context, userID int64, groupIDs 
 				return mapErr(err)
 			}
 		}
+		var bumpServerIDs []int64
 		if user.TrafficSource == TrafficSourceGroup {
 			nowTime := time.Unix(now, 0)
+			var templateChanged bool
 			if len(unique) == 1 {
 				t, err := groupTemplateExec(ctx, tx, unique[0])
 				if err != nil {
 					return err
 				}
-				if _, err := applyGroupTemplateToUserExec(ctx, tx, userID, t, user, nowTime); err != nil {
+				templateChanged, err = applyGroupTemplateToUserExec(ctx, tx, userID, t, user, nowTime)
+				if err != nil {
 					return err
 				}
 			} else {
-				if _, err := rollbackUserTemplateExec(ctx, tx, userID, user, nowTime); err != nil {
+				templateChanged, err = rollbackUserTemplateExec(ctx, tx, userID, user, nowTime)
+				if err != nil {
 					return err
 				}
 			}
+			if templateChanged {
+				userServers, err := listServerIDsByUserExec(ctx, tx, userID)
+				if err != nil {
+					return err
+				}
+				bumpServerIDs = append(bumpServerIDs, userServers...)
+			}
 		}
-		return bumpServersOfGroupsExec(ctx, tx, changed)
+		groupServers, err := listServerIDsByGroupsExec(ctx, tx, changed)
+		if err != nil {
+			return err
+		}
+		bumpServerIDs = append(bumpServerIDs, groupServers...)
+		return bumpServersExec(ctx, tx, bumpServerIDs...)
 	})
 	if err != nil {
 		return nil, err
@@ -594,19 +610,19 @@ func (r *Repo) SetUserGroupsAndBump(ctx context.Context, userID int64, groupIDs 
 	return unique, nil
 }
 
-// bumpServersOfGroupsExec bumps the servers owning the managed nodes of the
-// given groups. Group custom-node grants never require a revision bump.
-func bumpServersOfGroupsExec(ctx context.Context, q execer, groupIDs []int64) error {
+// listServerIDsByGroupsExec returns the server IDs owning the managed nodes of
+// the given groups. Group custom-node grants never require a revision bump.
+func listServerIDsByGroupsExec(ctx context.Context, q execer, groupIDs []int64) ([]int64, error) {
 	if len(groupIDs) == 0 {
-		return nil
+		return nil, nil
 	}
 	nodeIDs, err := queryInt64s(ctx, q,
 		`SELECT DISTINCT node_id FROM group_nodes WHERE group_id IN (`+inPlaceholders(len(groupIDs))+`)`,
 		int64Args(groupIDs)...)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return bumpServersOfNodesExec(ctx, q, nodeIDs)
+	return listServerIDsByNodesExec(ctx, q, nodeIDs)
 }
 
 func insertUserGroupsExec(ctx context.Context, q execer, userID int64, groupIDs []int64, now int64) error {

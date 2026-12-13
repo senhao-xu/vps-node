@@ -227,3 +227,33 @@ func TestMarshalClashEmptyAndSparseProxies(t *testing.T) {
 		t.Fatalf("empty proxy map = %q", out)
 	}
 }
+
+func TestMaskAstralRunesExhaustedPUAStaysValidYAML(t *testing.T) {
+	// Generate >6401 distinct astral runes (more than the 6400 BMP PUA slots 0xE000..0xF8FF).
+	const total = 6500
+	var sb strings.Builder
+	for i := 0; i < total; i++ {
+		sb.WriteRune(rune(0x10000 + i))
+	}
+	bigName := sb.String()
+
+	proxies := []map[string]any{
+		{"name": bigName, "type": "ss", "server": "1.2.3.4", "port": 8388, "cipher": "aes-128-gcm", "password": "pw"},
+	}
+	out, err := marshalClash(map[string]any{"mode": "rule"}, proxies)
+	if err != nil {
+		t.Fatalf("marshalClash: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("marshaled output must remain valid YAML after PUA exhaustion: %v", err)
+	}
+	gotProxies, ok := doc["proxies"].([]any)
+	if !ok || len(gotProxies) != 1 {
+		t.Fatalf("unexpected proxies after round-trip: %v", doc["proxies"])
+	}
+	gotName, _ := gotProxies[0].(map[string]any)["name"].(string)
+	if gotName != bigName {
+		t.Fatalf("name length mismatch after PUA exhaustion: got %d runes, want %d", len([]rune(gotName)), len([]rune(bigName)))
+	}
+}

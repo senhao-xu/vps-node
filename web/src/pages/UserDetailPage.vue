@@ -70,6 +70,7 @@ const userId = computed(() => {
 const accountStatus = computed(() => (user.value ? displayUserStatus(user.value) : null))
 
 let loadSeq = 0
+let groupGrantsSeq = 0
 
 async function loadCore() {
   const id = userId.value
@@ -114,14 +115,21 @@ async function loadCore() {
   }
 }
 
-// Refresh only the inherited markers after a group save: a full loadCore()
-// would clobber the other panel's unsaved checkboxes.
+// Refresh inherited markers and materialized traffic template after a group
+// save: a full loadCore() would clobber the other panel's unsaved checkboxes.
 async function refreshGroupGrants() {
   const id = userId.value
   if (id === null) return
+  const seq = ++groupGrantsSeq
+  const coreSeq = loadSeq
   try {
-    const [userNodes, userCustomNodes] = await Promise.all([getUserNodes(id), getUserCustomNodes(id)])
-    if (id !== userId.value) return
+    const [detail, userNodes, userCustomNodes] = await Promise.all([
+      getUser(id),
+      getUserNodes(id),
+      getUserCustomNodes(id),
+    ])
+    if (seq !== groupGrantsSeq || coreSeq !== loadSeq || id !== userId.value) return
+    user.value = detail
     groupNodeIds.value = userNodes.group_node_ids
     groupCustomNodeIds.value = userCustomNodes.group_custom_node_ids
     groupCustomNodeEntries.value = userCustomNodes.group_custom_node_entries

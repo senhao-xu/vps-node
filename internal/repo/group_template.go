@@ -32,7 +32,8 @@ func quotaDepleted(used, quota int64) bool {
 
 // applyGroupTemplateToUserExec overwrites the user's template fields with the
 // group's, recomputes next_reset_at from the user's reset anchor, and reports
-// whether the quota-depletion state flipped (callers bump revisions then).
+// whether the quota-depletion state flipped or any agent-visible limit changed
+// (callers bump revisions then).
 func applyGroupTemplateToUserExec(ctx context.Context, q execer, userID int64, t groupTemplate, before User, now time.Time) (bool, error) {
 	nextReset := ComputeNextTrafficReset(t.TrafficResetMode, resetAnchor(before.StartedAt, before.CreatedAt), now)
 	res, err := q.ExecContext(ctx,
@@ -46,12 +47,16 @@ func applyGroupTemplateToUserExec(ctx context.Context, q execer, userID int64, t
 	if rowsAffected(res) == 0 {
 		return false, ErrNotFound
 	}
-	flipped := quotaDepleted(before.UsedBytes(), before.TransferEnable) != quotaDepleted(before.UsedBytes(), t.TransferEnable)
-	return flipped, nil
+	changed := quotaDepleted(before.UsedBytes(), before.TransferEnable) != quotaDepleted(before.UsedBytes(), t.TransferEnable) ||
+		before.TransferEnable != t.TransferEnable ||
+		before.SpeedLimit != t.SpeedLimit ||
+		before.DeviceLimit != t.DeviceLimit
+	return changed, nil
 }
 
 // rollbackUserTemplateExec restores the system defaults after a group-source
-// user loses its group, and reports whether the depletion state flipped.
+// user loses its group, and reports whether the depletion state flipped or any
+// agent-visible limit changed.
 func rollbackUserTemplateExec(ctx context.Context, q execer, userID int64, before User, now time.Time) (bool, error) {
 	res, err := q.ExecContext(ctx,
 		`UPDATE users SET transfer_enable = 0, traffic_reset_mode = ?, speed_limit = 0, device_limit = 0,
@@ -63,7 +68,11 @@ func rollbackUserTemplateExec(ctx context.Context, q execer, userID int64, befor
 	if rowsAffected(res) == 0 {
 		return false, ErrNotFound
 	}
-	return quotaDepleted(before.UsedBytes(), before.TransferEnable), nil
+	changed := quotaDepleted(before.UsedBytes(), before.TransferEnable) ||
+		before.TransferEnable != 0 ||
+		before.SpeedLimit != 0 ||
+		before.DeviceLimit != 0
+	return changed, nil
 }
 
 // listGroupTemplateMemberIDs returns the members of a group whose traffic
@@ -76,7 +85,7 @@ func listGroupTemplateMemberIDs(ctx context.Context, q execer, groupID int64) ([
 
 // syncGroupTemplateToMembersExec materializes the group's template into every
 // template-following member inside the caller's transaction and bumps the
-// servers of members whose quota-depletion state flipped.
+// servers of members whose quota-depletion state or agent-visible limits changed.
 func syncGroupTemplateToMembersExec(ctx context.Context, q execer, groupID int64, now time.Time) error {
 	members, err := listGroupTemplateMemberIDs(ctx, q, groupID)
 	if err != nil {
@@ -94,8 +103,9 @@ func syncGroupTemplateToMembersExec(ctx context.Context, q execer, groupID int64
 
 // applyTemplateToUsersExec applies a template (or, with t zeroed, the
 // rollback defaults) to the given users, flipping traffic_source when
-// rollback is requested. Flipped users' servers get a revision bump.
+// rollback is requested. Affected users' servers are deduplicated and bumped once.
 func applyTemplateToUsersExec(ctx context.Context, q execer, userIDs []int64, t groupTemplate, now time.Time, rollback bool) error {
+	var affectedServers []int64
 	for _, id := range userIDs {
 		before, err := getUserExec(ctx, q, id)
 		if err != nil {
@@ -104,29 +114,25 @@ func applyTemplateToUsersExec(ctx context.Context, q execer, userIDs []int64, t 
 		if rollback && before.TrafficSource != TrafficSourceGroup {
 			continue
 		}
-		var flipped bool
+		var changed bool
 		if rollback {
-			flipped, err = rollbackUserTemplateExec(ctx, q, id, before, now)
+			changed, err = rollbackUserTemplateExec(ctx, q, id, before, now)
 		} else {
-			flipped, err = applyGroupTemplateToUserExec(ctx, q, id, t, before, now)
+			changed, err = applyGroupTemplateToUserExec(ctx, q, id, t, before, now)
 		}
 		if err != nil {
 			return err
 		}
-		if !flipped {
+		if !changed {
 			continue
 		}
 		serverIDs, err := listServerIDsByUserExec(ctx, q, id)
 		if err != nil {
 			return err
 		}
-		for _, serverID := range serverIDs {
-			if err := bumpRevisionExec(ctx, q, serverID); err != nil {
-				return err
-			}
-		}
+		affectedServers = append(affectedServers, serverIDs...)
 	}
-	return nil
+	return bumpServersExec(ctx, q, affectedServers...)
 }
 
 // rollbackGroupMembersExec restores template-following members of a group to

@@ -10,9 +10,11 @@ import (
 )
 
 // withIPv6Route pins whether the provider sees an IPv6 route, so the IPv6
-// lookup is testable whatever the test machine's own connectivity is.
+// lookup is testable whatever the test machine's own connectivity is. It also
+// lets tests point url6 at an IPv4 httptest.Server (127.0.0.1).
 func withIPv6Route(p *PublicIPProvider, hasRoute bool) *PublicIPProvider {
 	p.hasIPv6Route = func() bool { return hasRoute }
+	p.client6 = &http.Client{Timeout: publicIPFetchTimeout}
 	return p
 }
 
@@ -232,4 +234,71 @@ func TestPublicIPProviderNegativeCachesFailures(t *testing.T) {
 	if hits.Load() != 1 {
 		t.Fatalf("expected single failed attempt within negative cache TTL, got %d", hits.Load())
 	}
+}
+
+func TestPublicIPProviderUsesSeparateV4AndV6Clients(t *testing.T) {
+	v4Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("203.0.113.4"))
+	}))
+	t.Cleanup(v4Srv.Close)
+
+	// NewPublicIPProvider configures distinct tcp4 and tcp6 clients.
+	p := NewPublicIPProvider("", "", v4Srv.URL, v4Srv.URL)
+	p.hasIPv6Route = func() bool { return true }
+	if p.client4 == nil || p.client6 == nil || p.client4 == p.client6 {
+		t.Fatal("expected distinct client4 and client6 HTTP clients")
+	}
+	// client4 connects over IPv4 to the 127.0.0.1 httptest server.
+	if got := p.Get(context.Background()); got != "203.0.113.4" {
+		t.Fatalf("Get() via client4 = %q, want 203.0.113.4", got)
+	}
+	// client6 dials with tcp6, so pointing it at an IPv4-only 127.0.0.1 server
+	// fails to dial (proving tcp6 isolation on dual-stack configs).
+	if got := p.Get6(context.Background()); got.Address != "" || !got.ProbeFailed {
+		t.Fatalf("client6 forcing tcp6 must not dial IPv4 literal, got %+v", got)
+	}
+
+	// Verify fetch routes wantV6=false to client4 and wantV6=true to client6
+	// when both point at the same custom dual-stack URL.
+	var v4Hits, v6Hits atomic.Int32
+	v6Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v6Hits.Add(1)
+		_, _ = w.Write([]byte("2001:db8::6"))
+	}))
+	t.Cleanup(v6Srv.Close)
+	v4Srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v4Hits.Add(1)
+		_, _ = w.Write([]byte("198.51.100.4"))
+	}))
+	t.Cleanup(v4Srv2.Close)
+
+	dual := NewPublicIPProvider("", "", "http://dual.example.test/ip", "http://dual.example.test/ip")
+	dual.hasIPv6Route = func() bool { return true }
+	dual.client4 = &http.Client{Transport: rewriteHostTransport{target: v4Srv2.URL}}
+	dual.client6 = &http.Client{Transport: rewriteHostTransport{target: v6Srv.URL}}
+
+	if got := dual.Get(context.Background()); got != "198.51.100.4" {
+		t.Fatalf("dual Get() = %q, want 198.51.100.4", got)
+	}
+	if got := dual.Get6(context.Background()); got.Address != "2001:db8::6" || got.ProbeFailed {
+		t.Fatalf("dual Get6() = %+v, want 2001:db8::6", got)
+	}
+	if v4Hits.Load() != 1 || v6Hits.Load() != 1 {
+		t.Fatalf("expected 1 hit each on client4 and client6, got v4=%d v6=%d", v4Hits.Load(), v6Hits.Load())
+	}
+}
+
+type rewriteHostTransport struct {
+	target string
+}
+
+func (r rewriteHostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	cloned := req.Clone(req.Context())
+	parsed, err := http.NewRequestWithContext(req.Context(), req.Method, r.target, nil)
+	if err != nil {
+		return nil, err
+	}
+	cloned.URL = parsed.URL
+	cloned.Host = parsed.Host
+	return http.DefaultTransport.RoundTrip(cloned)
 }

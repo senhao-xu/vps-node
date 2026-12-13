@@ -500,7 +500,7 @@ func renderURI(appKey []byte, user User, n Node) (string, error) {
 			}
 			publicKey = derived
 		}
-		q := url.Values{"security": {"reality"}, "encryption": {"none"}, "flow": {"xtls-rprx-vision"}, "sni": {serverName}, "pbk": {publicKey}, "type": {"tcp"}}
+		q := url.Values{"security": {"reality"}, "encryption": {"none"}, "flow": {"xtls-rprx-vision"}, "sni": {serverName}, "pbk": {publicKey}, "type": {"tcp"}, "fp": {"chrome"}}
 		if sid := singbox.SettingString(reality, "short_id"); sid != "" {
 			q.Set("sid", sid)
 		}

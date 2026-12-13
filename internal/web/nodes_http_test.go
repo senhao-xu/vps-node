@@ -290,3 +290,70 @@ func TestHTTPNodeShare(t *testing.T) {
 		t.Fatalf("share link = %q, want %q", links[0].(string), want)
 	}
 }
+
+func TestHTTPNodeDisableTLS(t *testing.T) {
+	cases := []struct {
+		name     string
+		settings map[string]any
+	}{
+		{
+			name:     "clear server_name omitting cert and key",
+			settings: map[string]any{"tls": map[string]any{"server_name": ""}},
+		},
+		{
+			name:     "clear server_name with empty cert and key",
+			settings: map[string]any{"tls": map[string]any{"server_name": ""}, "certificate": "", "private_key": ""},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTestEnv(t)
+			cookie := e.login(t)
+			ctx := context.Background()
+			serverID := e.seedServer(t, "http-downgrade")
+			now := time.Now()
+			cert, key := testTLSMaterial(t, "http.example.com", now.Add(-time.Hour), now.Add(time.Hour))
+
+			nodeID := createHTTPNode(t, e, cookie, serverID, "http-tls", 8443, map[string]any{
+				"tls": map[string]any{"server_name": "http.example.com"}, "certificate": cert, "private_key": key,
+			}, nil)
+
+			userID := e.seedUser(t, "http-user")
+			if err := e.repo.AuthorizeUserNode(ctx, userID, nodeID); err != nil {
+				t.Fatalf("authorize: %v", err)
+			}
+
+			resp, body := e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{
+				"settings": tc.settings,
+			}, cookie)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("disable TLS on HTTP node failed: %d %s", resp.StatusCode, body)
+			}
+
+			// Verify secret_enc is cleared in DB.
+			node, err := e.repo.GetNode(ctx, nodeID)
+			if err != nil {
+				t.Fatalf("get node: %v", err)
+			}
+			if len(node.SecretEnc) != 0 {
+				t.Fatalf("expected secret_enc to be cleared when disabling HTTP TLS, got %d bytes", len(node.SecretEnc))
+			}
+
+			// Verify rendered sing-box config has no TLS block.
+			token := e.agentKey(t, cookie, serverID)
+			resp, body = e.doAgent(t, "GET", "/api/agent/config?version=0", nil, token)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("agent config: %d %s", resp.StatusCode, body)
+			}
+			inbounds := jsonMap(t, body)["config"].(map[string]any)["singbox"].(map[string]any)["inbounds"].([]any)
+			inbound := findInboundByTag(t, inbounds, fmt.Sprintf("http-%d", nodeID))
+			if inbound == nil {
+				t.Fatalf("missing http inbound: %s", body)
+			}
+			if _, hasTLS := inbound["tls"]; hasTLS {
+				t.Fatalf("downgraded HTTP node must not carry tls in sing-box config: %+v", inbound)
+			}
+		})
+	}
+}

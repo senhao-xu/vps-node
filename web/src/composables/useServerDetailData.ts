@@ -1,4 +1,4 @@
-import { ref, type Ref } from 'vue'
+import { onUnmounted, ref, type Ref } from 'vue'
 import type { Router } from 'vue-router'
 import { getAgentKey, getServer, getServerTraffic } from '@/api/servers'
 import { getServerVisits } from '@/api/visits'
@@ -9,8 +9,9 @@ import type { ServerDetail, TrafficQueryParams, Visit } from '@/api/types'
  * Shared fetch/refresh state for the server detail page: the server detail
  * itself, its agent key and the activity-tab visit log.
  *
- * The detail and agent-key loads share one `loadSeq` guard so a server switch
- * invalidates every in-flight request; visit loads keep their own sequence.
+ * Each async lane (`detailSeq`, `agentKeySeq`, `visitsSeq`) keeps its own
+ * sequence counter so concurrent loads do not cancel each other; a server
+ * switch (`resetSession`) or unmount invalidates every in-flight request.
  */
 export function useServerDetailData(serverId: Ref<number | null>, router: Router) {
   const server = ref<ServerDetail | null>(null)
@@ -29,7 +30,9 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
   const visitsError = ref('')
   let visitsLoaded = false
 
-  let loadSeq = 0
+  let detailSeq = 0
+  let agentKeySeq = 0
+  let visitsSeq = 0
 
   async function load() {
     const id = serverId.value
@@ -37,46 +40,44 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
       error.value = '无效的服务器 ID'
       return
     }
-    const seq = ++loadSeq
+    const seq = ++detailSeq
     loading.value = true
     error.value = ''
     try {
       const detail = await getServer(id)
-      if (seq !== loadSeq || id !== serverId.value) return
+      if (seq !== detailSeq || id !== serverId.value) return
       server.value = detail
     } catch (err) {
-      if (seq !== loadSeq || id !== serverId.value) return
+      if (seq !== detailSeq || id !== serverId.value) return
       error.value = errorMessage(err)
       if ((err as { status?: number }).status === 404) {
         void router.replace('/servers')
       }
     } finally {
-      if (seq === loadSeq) loading.value = false
+      if (seq === detailSeq) loading.value = false
     }
   }
 
   async function loadAgentKey() {
     const id = serverId.value
     if (id === null) return
-    const seq = ++loadSeq
+    const seq = ++agentKeySeq
     agentKeyLoading.value = true
     agentKeyError.value = ''
     try {
       const key = (await getAgentKey(id)).agent_key
-      if (seq !== loadSeq || id !== serverId.value) return
+      if (seq !== agentKeySeq || id !== serverId.value) return
       agentKey.value = key
     } catch (err) {
-      if (seq !== loadSeq || id !== serverId.value) return
+      if (seq !== agentKeySeq || id !== serverId.value) return
       agentKey.value = ''
       if ((err as { status?: number }).status !== 409) {
         agentKeyError.value = errorMessage(err)
       }
     } finally {
-      if (seq === loadSeq) agentKeyLoading.value = false
+      if (seq === agentKeySeq) agentKeyLoading.value = false
     }
   }
-
-  let visitsSeq = 0
 
   async function loadVisits() {
     const id = serverId.value
@@ -112,10 +113,26 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
 
   /** Drop per-server session state after the route id changed. */
   function resetSession() {
+    detailSeq += 1
+    agentKeySeq += 1
+    visitsSeq += 1
+    loading.value = false
+    agentKeyLoading.value = false
+    visitsLoading.value = false
     agentKey.value = ''
+    agentKeyError.value = ''
+    visits.value = []
+    visitTotal.value = 0
+    visitsError.value = ''
     visitsLoaded = false
     visitPage.value = 1
   }
+
+  onUnmounted(() => {
+    detailSeq += 1
+    agentKeySeq += 1
+    visitsSeq += 1
+  })
 
   /** First visit of the activity tab fetches once; later switches reuse it. */
   function ensureVisits() {

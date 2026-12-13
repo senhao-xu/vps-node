@@ -70,6 +70,17 @@ var clashSSCiphers = map[string]bool{
 	"none":                    true,
 }
 
+// vmessCiphers mirrors the security values the embedded sing-box vmess client
+// accepts.
+var vmessCiphers = map[string]bool{
+	"auto":              true,
+	"none":              true,
+	"zero":              true,
+	"aes-128-cfb":       true,
+	"aes-128-gcm":       true,
+	"chacha20-poly1305": true,
+}
+
 // vlessFlows are the flow values sing-box vless clients accept.
 const vlessFlowVision = "xtls-rprx-vision"
 
@@ -98,6 +109,11 @@ func shadowsocksProxyOutbound(proxy map[string]any, server string, port int) (ma
 	if !clashSSCiphers[method] {
 		return nil, fmt.Errorf("%w: unsupported ss cipher %q", ErrUnrenderable, method)
 	}
+	if IsSS2022(method) {
+		if err := validateSS2022Password(method, password); err != nil {
+			return nil, err
+		}
+	}
 	return map[string]any{
 		"type":        ProtocolShadowsocks,
 		"server":      server,
@@ -105,6 +121,24 @@ func shadowsocksProxyOutbound(proxy map[string]any, server string, port int) (ma
 		"method":      method,
 		"password":    password,
 	}, nil
+}
+
+func validateSS2022Password(method, password string) error {
+	keyLen, ok := ssKeyLens[method]
+	if !ok {
+		return fmt.Errorf("%w: unsupported ss2022 cipher %q", ErrUnrenderable, method)
+	}
+	if method == SSMethod2022Chacha20 && strings.Contains(password, ":") {
+		return fmt.Errorf("%w: %s does not support multi-key passwords", ErrUnrenderable, method)
+	}
+	segments := strings.Split(password, ":")
+	for _, seg := range segments {
+		raw, err := base64.StdEncoding.DecodeString(seg)
+		if err != nil || len(raw) != keyLen {
+			return fmt.Errorf("%w: invalid %s password key (must be standard base64 of %d bytes)", ErrUnrenderable, method, keyLen)
+		}
+	}
+	return nil
 }
 
 func vlessProxyOutbound(proxy map[string]any, server string, port int) (map[string]any, error) {
@@ -178,6 +212,9 @@ func vmessProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 	security := SettingString(proxy, "cipher")
 	if security == "" {
 		security = "auto"
+	}
+	if !vmessCiphers[security] {
+		return nil, fmt.Errorf("%w: unsupported vmess cipher %q", ErrUnrenderable, security)
 	}
 	outbound := map[string]any{
 		"type":        "vmess",
@@ -283,6 +320,9 @@ func snellProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 		"psk":         psk,
 	}
 	if userkey := SettingString(proxy, "userkey"); userkey != "" {
+		if version == 6 && len(userkey) > 255 {
+			return nil, fmt.Errorf("%w: snell v6 userkey exceeds 255 bytes", ErrUnrenderable)
+		}
 		outbound["userkey"] = userkey
 	}
 	if proxyBool(proxy, "reuse") {

@@ -2,10 +2,16 @@ package singbox_test
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"vps-node/internal/singbox"
 )
+
+var testTLSSecret = map[string]any{
+	"certificate": "-----BEGIN CERTIFICATE-----\nline1\nline2\n-----END CERTIFICATE-----",
+	"private_key": "-----BEGIN PRIVATE KEY-----\nkey1\n-----END PRIVATE KEY-----",
+}
 
 var testAppKey = make([]byte, 32)
 
@@ -167,8 +173,13 @@ func TestRenderHysteria2Obfs(t *testing.T) {
 		ID:       32,
 		Protocol: singbox.ProtocolHysteria2,
 		Port:     8443,
-		Settings: map[string]any{"obfs": map[string]any{"open": true, "type": "salamander", "password": "obfs-secret"}, "hop_interval": "30000-40000"},
-		Users:    []singbox.User{{ID: 1, UUID: "uuid-1"}},
+		Settings: map[string]any{
+			"tls":          map[string]any{"server_name": "hy2.example.com"},
+			"obfs":         map[string]any{"open": true, "type": "salamander", "password": "obfs-secret"},
+			"hop_interval": "30000-40000",
+		},
+		Secret: testTLSSecret,
+		Users:  []singbox.User{{ID: 1, UUID: "uuid-1"}},
 	}
 	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
@@ -186,7 +197,7 @@ func TestRenderHysteria2Obfs(t *testing.T) {
 	}
 
 	// Without obfs_password the inbound must not carry the obfs key.
-	node.Settings = map[string]any{}
+	node.Settings = map[string]any{"tls": map[string]any{"server_name": "hy2.example.com"}}
 	config, err = singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
@@ -214,8 +225,12 @@ func TestRenderHysteria2(t *testing.T) {
 		ID:       31,
 		Protocol: singbox.ProtocolHysteria2,
 		Port:     8443,
-		Settings: map[string]any{"bandwidth": map[string]any{"up": float64(100), "down": float64(200)}},
-		Users:    []singbox.User{{ID: 1, UUID: "uuid-1"}},
+		Settings: map[string]any{
+			"tls":       map[string]any{"server_name": "hy2.example.com"},
+			"bandwidth": map[string]any{"up": float64(100), "down": float64(200)},
+		},
+		Secret: testTLSSecret,
+		Users:  []singbox.User{{ID: 1, UUID: "uuid-1"}},
 	}
 	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
@@ -294,7 +309,8 @@ func TestRenderAnyTLSPaddingScheme(t *testing.T) {
 			"tls":            map[string]any{"server_name": "anytls.example.com"},
 			"padding_scheme": []any{"request:1-10", "response:100-200"},
 		},
-		Users: []singbox.User{{ID: 7, UUID: "uuid-7"}},
+		Secret: testTLSSecret,
+		Users:  []singbox.User{{ID: 7, UUID: "uuid-7"}},
 	}
 	config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
 	if err != nil {
@@ -427,7 +443,9 @@ func TestRenderHTTPTLS(t *testing.T) {
 func TestRenderMultipleNodesShape(t *testing.T) {
 	nodes := []singbox.Node{
 		{ID: 41, Protocol: singbox.ProtocolHysteria2, Port: 10001,
-			Users: []singbox.User{{ID: 1, UUID: "uuid-1"}}},
+			Settings: map[string]any{"tls": map[string]any{"server_name": "hy2.example.com"}},
+			Secret:   testTLSSecret,
+			Users:    []singbox.User{{ID: 1, UUID: "uuid-1"}}},
 		{ID: 42, Protocol: singbox.ProtocolShadowsocks, Port: 10002,
 			Settings: map[string]any{"cipher": singbox.SSMethod2022Aes256Gcm},
 			Users:    []singbox.User{{ID: 2, UUID: "uuid-2"}}},
@@ -464,5 +482,34 @@ func TestRenderMultipleNodesShape(t *testing.T) {
 	var round map[string]any
 	if err := json.Unmarshal(raw, &round); err != nil {
 		t.Fatalf("config must be JSON serializable: %v", err)
+	}
+}
+
+func TestRenderHysteria2AndAnyTLSRequireCompleteTLS(t *testing.T) {
+	for _, proto := range []string{singbox.ProtocolHysteria2, singbox.ProtocolAnyTLS} {
+		cases := []struct {
+			name     string
+			settings map[string]any
+			secret   map[string]any
+		}{
+			{"missing all", nil, nil},
+			{"missing server_name", nil, testTLSSecret},
+			{"missing certificate", map[string]any{"tls": map[string]any{"server_name": "a.example.com"}}, map[string]any{"private_key": "k"}},
+			{"missing private_key", map[string]any{"tls": map[string]any{"server_name": "a.example.com"}}, map[string]any{"certificate": "c"}},
+		}
+		for _, tc := range cases {
+			t.Run(proto+"/"+tc.name, func(t *testing.T) {
+				node := singbox.Node{
+					ID: 99, Protocol: proto, Port: 8443,
+					Settings: tc.settings,
+					Secret:   tc.secret,
+					Users:    []singbox.User{{ID: 1, UUID: "uuid-1"}},
+				}
+				_, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)
+				if !errors.Is(err, singbox.ErrUnrenderable) {
+					t.Fatalf("%s %s must fail with ErrUnrenderable, got %v", proto, tc.name, err)
+				}
+			})
+		}
 	}
 }

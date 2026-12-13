@@ -36,6 +36,8 @@ watch(
   () => props.user.id,
   () => {
     editing.value = false
+    saving.value = false
+    expiring.value = false
     error.value = ''
     showExpireConfirm.value = false
   },
@@ -92,6 +94,7 @@ const heroLabel = computed(() => {
 })
 
 async function extendByDays(days: number) {
+  const targetId = props.user.id
   saving.value = true
   error.value = ''
   try {
@@ -99,17 +102,20 @@ async function extendByDays(days: number) {
       ? Math.max(Date.now(), new Date(props.user.expires_at).getTime())
       : Date.now()
     const nextIso = new Date(baseMs + days * 86_400_000).toISOString()
-    const updated = await updateUser(props.user.id, { expires_at: nextIso })
+    const updated = await updateUser(targetId, { expires_at: nextIso })
+    if (targetId !== props.user.id) return
     toast.show(`有效期已延长 ${days} 天`, 'success')
     emit('updated', updated)
   } catch (err) {
+    if (targetId !== props.user.id) return
     error.value = errorMessage(err)
   } finally {
-    saving.value = false
+    if (targetId === props.user.id) saving.value = false
   }
 }
 
 async function save() {
+  const targetId = props.user.id
   const iso = noExpiry.value ? null : localInputToIso(expiresInput.value)
   if (!noExpiry.value && iso === null) {
     error.value = '请选择有效的到期时间，或开启永不过期'
@@ -118,29 +124,34 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
-    const updated = await updateUser(props.user.id, { expires_at: iso })
+    const updated = await updateUser(targetId, { expires_at: iso })
+    if (targetId !== props.user.id) return
     editing.value = false
     toast.show('到期时间已更新', 'success')
     emit('updated', updated)
   } catch (err) {
+    if (targetId !== props.user.id) return
     error.value = errorMessage(err)
   } finally {
-    saving.value = false
+    if (targetId === props.user.id) saving.value = false
   }
 }
 
 async function expireNow() {
+  const targetId = props.user.id
   expiring.value = true
   error.value = ''
   try {
-    const updated = await expireUserNow(props.user.id)
+    const updated = await expireUserNow(targetId)
+    if (targetId !== props.user.id) return
     showExpireConfirm.value = false
     toast.show('用户已设为立即过期')
     emit('updated', updated)
   } catch (err) {
+    if (targetId !== props.user.id) return
     error.value = errorMessage(err)
   } finally {
-    expiring.value = false
+    if (targetId === props.user.id) expiring.value = false
   }
 }
 </script>

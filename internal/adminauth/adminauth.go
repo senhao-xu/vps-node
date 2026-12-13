@@ -137,6 +137,36 @@ func (s *Sessions) Revoke(ctx context.Context, token string) error {
 	return err
 }
 
+// Valid reports whether token still maps to an active, unexpired session
+// without extending its sliding expiry.
+func (s *Sessions) Valid(ctx context.Context, token string) (bool, error) {
+	if token == "" {
+		return false, nil
+	}
+	return s.ValidHash(ctx, HashToken(token))
+}
+
+// ValidHash reports whether a SHA-256 token hash still maps to an active,
+// unexpired session without extending its sliding expiry.
+func (s *Sessions) ValidHash(ctx context.Context, tokenHash string) (bool, error) {
+	if tokenHash == "" {
+		return false, nil
+	}
+	var expiresAt int64
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT expires_at FROM admin_sessions WHERE token_hash = ?`, tokenHash).Scan(&expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if time.Now().Unix() >= expiresAt {
+		return false, nil
+	}
+	return true, nil
+}
+
 // SameOrigin rejects state-changing browser requests that do not originate
 // from the panel itself: a request advertising Sec-Fetch-Site must declare
 // same-origin or none, and a present Origin header must carry the request's

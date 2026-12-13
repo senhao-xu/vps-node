@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -61,6 +62,19 @@ type Options struct {
 	// EventsMaxClients caps concurrent /api/events SSE streams (default 8).
 	EventsMaxClients int
 
+	// EventsTickInterval overrides the periodic SSE ping/revalidation cadence
+	// (default 15s; intended for tests).
+	EventsTickInterval time.Duration
+
+	// ShutdownCtx, when canceled, terminates active long-lived SSE streams
+	// immediately so graceful server shutdown does not wait for the timeout.
+	ShutdownCtx context.Context
+
+	// TrustedProxies is an optional list of reverse-proxy CIDRs or IPs whose
+	// X-Forwarded-For / X-Real-IP headers are trusted for clientIP resolution.
+	// When empty, clientIP always returns the raw peer address.
+	TrustedProxies []string
+
 	// WarpAPIURL overrides the Cloudflare registration API base (tests point
 	// it at a fake API); empty means the production URL.
 	WarpAPIURL string
@@ -88,14 +102,20 @@ type Handler struct {
 	agentTrafficIntervalSeconds   int
 	panelVersion                  string
 
-	publicIPRefresh publicIPRefreshTracker
-	subCache        *subscriptionCache
-	events          *eventsBroker
+	publicIPRefresh    publicIPRefreshTracker
+	subCache           *subscriptionCache
+	events             *eventsBroker
+	eventsTickInterval time.Duration
+	shutdownCtx        context.Context
+	trustedProxies     []netip.Prefix
 }
 
 type ctxKey int
 
-const ctxKeyAdminID ctxKey = 1
+const (
+	ctxKeyAdminID     ctxKey = 1
+	ctxKeySessionHash ctxKey = 2
+)
 
 func New(o Options) (http.Handler, error) {
 	logger := o.Logger
@@ -110,23 +130,30 @@ func New(o Options) (http.Handler, error) {
 		}
 		ipLimiter = adminauth.NewLimiter(ipMax, o.Limiter.Window, o.Limiter.Lockout)
 	}
+	trustedProxies, err := parseTrustedProxies(o.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
 	nowFn := o.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
 	h := &Handler{
-		db:            o.DB,
-		repo:          o.Repo,
-		sessions:      o.Sessions,
-		limiter:       o.Limiter,
-		ipLimiter:     ipLimiter,
-		appKey:        o.AppKey,
-		logger:        logger,
-		adminUsername: o.AdminUsername,
-		adminPassword: o.AdminPassword,
-		warpAPIURL:    o.WarpAPIURL,
-		subCache:      newSubscriptionCache(nowFn),
-		events:        newEventsBroker(o.EventsMaxClients),
+		db:             o.DB,
+		repo:           o.Repo,
+		sessions:       o.Sessions,
+		limiter:        o.Limiter,
+		ipLimiter:      ipLimiter,
+		appKey:         o.AppKey,
+		logger:         logger,
+		adminUsername:  o.AdminUsername,
+		adminPassword:  o.AdminPassword,
+		warpAPIURL:     o.WarpAPIURL,
+		subCache:           newSubscriptionCache(nowFn),
+		events:             newEventsBroker(o.EventsMaxClients),
+		eventsTickInterval: o.EventsTickInterval,
+		shutdownCtx:        o.ShutdownCtx,
+		trustedProxies:     trustedProxies,
 
 		agentHeartbeatIntervalSeconds: intervalSeconds(o.AgentHeartbeatInterval, defaultHeartbeatIntervalSeconds),
 		agentSyncIntervalSeconds:      intervalSeconds(o.AgentSyncInterval, defaultSyncIntervalSeconds),
@@ -147,7 +174,7 @@ func New(o Options) (http.Handler, error) {
 }
 
 func (h *Handler) handlePublicSubscriptionDispatcher(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.NotFound(w, r)
 		return
 	}
@@ -183,7 +210,7 @@ func (h *Handler) registerAgentRoutes(mux *http.ServeMux) {
 
 func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/login", adminauth.SameOrigin(http.HandlerFunc(h.handleLogin)).ServeHTTP)
-	mux.HandleFunc("POST /api/admin/logout", h.requireAdmin(h.handleLogout))
+	mux.HandleFunc("POST /api/admin/logout", h.requireAdminNoRenew(h.handleLogout))
 	mux.HandleFunc("GET /api/admin/me", h.requireAdmin(h.handleMe))
 
 	mux.HandleFunc("GET /api/users", h.requireAdmin(h.handleUserList))
@@ -303,6 +330,14 @@ func (h *Handler) ensureAdmin(ctx context.Context) error {
 }
 
 func (h *Handler) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return h.requireAdminAuth(next, true)
+}
+
+func (h *Handler) requireAdminNoRenew(next http.HandlerFunc) http.HandlerFunc {
+	return h.requireAdminAuth(next, false)
+}
+
+func (h *Handler) requireAdminAuth(next http.HandlerFunc, renewCookie bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !adminauth.SameOriginRequest(r) {
 			writeErr(w, errForbidden("cross-site request rejected"))
@@ -322,8 +357,11 @@ func (h *Handler) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, err)
 			return
 		}
-		adminauth.SetSessionCookie(w, cookie.Value, h.sessions.Secure, h.sessions.TTL)
+		if renewCookie {
+			adminauth.SetSessionCookie(w, cookie.Value, h.sessions.Secure, h.sessions.TTL)
+		}
 		ctx := context.WithValue(r.Context(), ctxKeyAdminID, adminID)
+		ctx = context.WithValue(ctx, ctxKeySessionHash, adminauth.HashToken(cookie.Value))
 		next(w, r.WithContext(ctx))
 	}
 }
@@ -331,6 +369,11 @@ func (h *Handler) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 func adminIDFrom(ctx context.Context) int64 {
 	id, _ := ctx.Value(ctxKeyAdminID).(int64)
 	return id
+}
+
+func sessionHashFrom(ctx context.Context) string {
+	hash, _ := ctx.Value(ctxKeySessionHash).(string)
+	return hash
 }
 
 func (h *Handler) settingsDTO(ctx context.Context) (settingsDTO, error) {
@@ -409,6 +452,94 @@ func clientIP(r *http.Request) string {
 		return host
 	}
 	return r.RemoteAddr
+}
+
+func parseTrustedProxies(raw []string) ([]netip.Prefix, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	prefixes := make([]netip.Prefix, 0, len(raw))
+	for _, entry := range raw {
+		s := strings.TrimSpace(entry)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "/") {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("invalid trusted proxy CIDR %q: %w", s, err)
+			}
+			addr := p.Addr()
+			if addr.Is4In6() {
+				bits := p.Bits() - 96
+				if bits < 0 {
+					bits = 0
+				}
+				p = netip.PrefixFrom(addr.Unmap(), bits)
+			}
+			prefixes = append(prefixes, p.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted proxy IP %q: %w", s, err)
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
+}
+
+func (h *Handler) isTrustedProxy(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, p := range h.trustedProxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIP resolves the client IP for rate-limiting. When TrustedProxies is
+// empty (default), it always returns the raw peer address from r.RemoteAddr.
+// When TrustedProxies is configured and the direct peer matches a trusted
+// proxy, it extracts the right-most untrusted IP from X-Forwarded-For, falling
+// back to X-Real-IP and then the peer address.
+func (h *Handler) clientIP(r *http.Request) string {
+	peer := clientIP(r)
+	if len(h.trustedProxies) == 0 {
+		return peer
+	}
+	peerAddr, err := netip.ParseAddr(peer)
+	if err != nil || !h.isTrustedProxy(peerAddr) {
+		return peer
+	}
+	if xffHeaders := r.Header.Values("X-Forwarded-For"); len(xffHeaders) > 0 {
+		var hops []string
+		for _, hdr := range xffHeaders {
+			for _, part := range strings.Split(hdr, ",") {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					hops = append(hops, trimmed)
+				}
+			}
+		}
+		for i := len(hops) - 1; i >= 0; i-- {
+			addr, err := netip.ParseAddr(hops[i])
+			if err != nil {
+				break
+			}
+			addr = addr.Unmap()
+			if !h.isTrustedProxy(addr) {
+				return addr.String()
+			}
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if addr, err := netip.ParseAddr(xri); err == nil {
+			return addr.Unmap().String()
+		}
+	}
+	return peer
 }
 
 func isPrivateIP(ip string) bool {

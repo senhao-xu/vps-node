@@ -7,8 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"vps-node/internal/agentclient"
 	"vps-node/internal/agentstate"
@@ -23,6 +25,8 @@ const (
 	shutdownFlushTimeout       = 5 * time.Second
 	trackerIdlePollInterval    = 100 * time.Millisecond
 	publicIPRefreshMinInterval = 5 * time.Second
+	failedApplyInitialBackoff  = 30 * time.Second
+	failedApplyMaxBackoff      = 10 * time.Minute
 )
 
 type Kernel interface {
@@ -36,6 +40,13 @@ type Kernel interface {
 // trackers still hold live connections.
 type idleTracker interface {
 	TrackersIdle() bool
+}
+
+// trafficDrainer is an optional Kernel extension returning incremental per-pair
+// traffic deltas across both the active tracker and retired trackers still
+// winding down from config swaps or Stop.
+type trafficDrainer interface {
+	DrainTraffic() map[kernelsingbox.Pair]kernelsingbox.Traffic
 }
 
 type Loop struct {
@@ -65,6 +76,9 @@ type Loop struct {
 	pendingVisits      []kernelsingbox.Visit
 	lastApplyError     string
 	forceApply         bool
+	lastFailedRevision int64
+	failedAttempts     int
+	retryFailedAfter   time.Time
 	seenDetectionEpoch int64
 	nudgeDetect        func()
 
@@ -74,6 +88,7 @@ type Loop struct {
 	publicIPRefreshAckPending bool
 	lastPublicIPRefresh       time.Time
 	nudgeHeartbeat            func()
+	now                       func() time.Time
 }
 
 type MetricsSource interface {
@@ -116,7 +131,32 @@ func NewLoop(o LoopOptions) *Loop {
 		pending:     map[kernelsingbox.Pair]kernelsingbox.Traffic{},
 		pairRejects: map[kernelsingbox.Pair]int{},
 		forceApply:  true,
+		now:         time.Now,
 	}
+}
+
+func (l *Loop) nowTime() time.Time {
+	if l.now != nil {
+		return l.now()
+	}
+	return time.Now()
+}
+
+func failedApplyBackoff(attempts int) time.Duration {
+	if attempts <= 1 {
+		return failedApplyInitialBackoff
+	}
+	d := failedApplyInitialBackoff
+	for i := 1; i < attempts; i++ {
+		if d >= failedApplyMaxBackoff/2 {
+			return failedApplyMaxBackoff
+		}
+		d *= 2
+	}
+	if d > failedApplyMaxBackoff {
+		return failedApplyMaxBackoff
+	}
+	return d
 }
 
 func discardLogger() *slog.Logger {
@@ -239,7 +279,11 @@ func (l *Loop) shutdownFlush() {
 		return
 	}
 	deadline := time.Now().Add(shutdownFlushTimeout)
-	snapshot := l.kernel.Snapshot()
+	drainer, hasDrainer := l.kernel.(trafficDrainer)
+	var preStopSnapshot kernelsingbox.Snapshot
+	if !hasDrainer {
+		preStopSnapshot = l.kernel.Snapshot()
+	}
 	// Stop() first: closing the instance batch-closes tracked connections and
 	// their close-time records end up in the kernel's tail buffer, which only
 	// a post-Stop DrainVisits can return. The closes wind down asynchronously,
@@ -249,7 +293,11 @@ func (l *Loop) shutdownFlush() {
 	l.waitTrackersIdle(deadline)
 	visits := l.kernel.DrainVisits()
 
-	l.collectDeltas(snapshot.Traffic)
+	if hasDrainer {
+		l.addTrafficDeltas(drainer.DrainTraffic())
+	} else {
+		l.collectDeltas(preStopSnapshot.Traffic)
+	}
 	if l.cfg.Collection.Visits {
 		l.appendPendingVisits(visits)
 	}
@@ -297,12 +345,11 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	if l.metrics != nil {
 		collected, err := l.metrics.Collect()
 		if err != nil {
-			l.logger.Warn("collect system metrics failed", "error", err)
-			return 0, nil
+			l.logger.Warn("collect system metrics failed; continuing heartbeat with partial metrics", "error", err)
 		}
 		m = collected
 	}
-	now := time.Now()
+	now := l.nowTime()
 	l.mu.Lock()
 	lastErr := l.lastApplyError
 	probe := l.publicIPRefreshPending && now.Sub(l.lastPublicIPRefresh) >= publicIPRefreshMinInterval
@@ -345,8 +392,14 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	l.observePanelVersion(resp.PanelVersion)
 	l.mu.Lock()
 	l.publicIPRefreshAckPending = false
+	if l.failedAttempts > 0 && resp.ServerRevision != l.lastFailedRevision {
+		l.lastFailedRevision = 0
+		l.failedAttempts = 0
+		l.retryFailedAfter = time.Time{}
+	}
+	inFailedBackoff := l.failedAttempts > 0 && resp.ServerRevision == l.lastFailedRevision && l.nowTime().Before(l.retryFailedAfter)
 	l.mu.Unlock()
-	if resp.ServerRevision > l.state.AppliedRevision && nudge != nil {
+	if resp.ServerRevision > l.state.AppliedRevision && !inFailedBackoff && nudge != nil {
 		nudge()
 	}
 	if resp.RefreshPublicIP {
@@ -436,23 +489,63 @@ func (l *Loop) syncPass(ctx context.Context) {
 		return
 	}
 
-	l.collectDeltas(l.kernel.Snapshot().Traffic)
+	now := l.nowTime()
+	l.mu.Lock()
+	if l.failedAttempts > 0 && resp.Revision != l.lastFailedRevision {
+		l.lastFailedRevision = 0
+		l.failedAttempts = 0
+		l.retryFailedAfter = time.Time{}
+	}
+	if l.failedAttempts > 0 && resp.Revision == l.lastFailedRevision && now.Before(l.retryFailedAfter) {
+		retryAfter := l.retryFailedAfter
+		l.mu.Unlock()
+		l.logger.Debug("skipping failed config revision during backoff",
+			"revision", resp.Revision, "retry_after", retryAfter)
+		return
+	}
+	l.mu.Unlock()
+
+	drainer, hasDrainer := l.kernel.(trafficDrainer)
+	if hasDrainer {
+		l.addTrafficDeltas(drainer.DrainTraffic())
+	} else {
+		l.collectDeltas(l.kernel.Snapshot().Traffic)
+	}
 	if l.cfg.Collection.Visits {
 		l.appendPendingVisits(l.kernel.DrainVisits())
 	}
 	if err := l.kernel.Start(resp.Config.Singbox, toUserRefs(resp.Users)); err != nil {
+		failNow := l.nowTime()
 		l.mu.Lock()
+		if l.failedAttempts > 0 && l.lastFailedRevision == resp.Revision {
+			l.failedAttempts++
+		} else {
+			l.lastFailedRevision = resp.Revision
+			l.failedAttempts = 1
+		}
+		backoff := failedApplyBackoff(l.failedAttempts)
+		l.retryFailedAfter = failNow.Add(backoff)
 		l.lastApplyError = truncate(err.Error(), 256)
 		l.mu.Unlock()
-		l.logger.Error("start embedded sing-box failed; will retry on the next sync",
-			"revision", resp.Revision, "error", err)
+		l.logger.Error("start embedded sing-box failed; backing off retries for this revision",
+			"revision", resp.Revision, "backoff", backoff.String(), "error", err)
 		return
+	}
+
+	if hasDrainer {
+		if l.cfg.Collection.Visits {
+			l.appendPendingVisits(l.kernel.DrainVisits())
+		}
+		l.addTrafficDeltas(drainer.DrainTraffic())
 	}
 
 	l.mu.Lock()
 	l.lastSeen = map[kernelsingbox.Pair]kernelsingbox.Traffic{}
 	l.lastApplyError = ""
 	l.forceApply = false
+	l.lastFailedRevision = 0
+	l.failedAttempts = 0
+	l.retryFailedAfter = time.Time{}
 	l.mu.Unlock()
 	l.state.AppliedRevision = resp.Revision
 	l.logger.Info("sing-box config applied", "revision", resp.Revision, "renderer", resp.RendererVersion)
@@ -465,7 +558,11 @@ func (l *Loop) telemetryPass(ctx context.Context) {
 	visits := l.kernel.DrainVisits()
 	snapshot := l.kernel.Snapshot()
 	now := time.Now().UTC()
-	l.collectDeltas(snapshot.Traffic)
+	if drainer, ok := l.kernel.(trafficDrainer); ok {
+		l.addTrafficDeltas(drainer.DrainTraffic())
+	} else {
+		l.collectDeltas(snapshot.Traffic)
+	}
 	if l.cfg.Collection.Visits {
 		l.appendPendingVisits(visits)
 	}
@@ -520,6 +617,27 @@ func (l *Loop) collectDeltas(current map[kernelsingbox.Pair]kernelsingbox.Traffi
 	}
 }
 
+func (l *Loop) addTrafficDeltas(deltas map[kernelsingbox.Pair]kernelsingbox.Traffic) {
+	if len(deltas) == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for pair, delta := range deltas {
+		if delta.Upload <= 0 && delta.Download <= 0 {
+			continue
+		}
+		pending := l.pending[pair]
+		if delta.Upload > 0 {
+			pending.Upload += delta.Upload
+		}
+		if delta.Download > 0 {
+			pending.Download += delta.Download
+		}
+		l.pending[pair] = pending
+	}
+}
+
 func (l *Loop) flushTraffic(ctx context.Context, now time.Time) {
 	l.mu.Lock()
 	if len(l.inflight) == 0 {
@@ -563,7 +681,9 @@ func (l *Loop) flushTraffic(ctx context.Context, now time.Time) {
 		for _, rec := range accepted.Records {
 			delete(l.pairRejects, kernelsingbox.Pair{UserID: rec.UserID, NodeID: rec.NodeID})
 		}
-		l.state.TrafficBatchSeq = accepted.BatchSeq
+		if accepted.BatchSeq > l.state.TrafficBatchSeq {
+			l.state.TrafficBatchSeq = accepted.BatchSeq
+		}
 		l.inflightIdx = idx
 		l.mu.Unlock()
 		l.logger.Info("traffic reported", "batch_seq", ack.BatchSeq, "records", ack.Records)
@@ -675,7 +795,9 @@ func (l *Loop) flushDevices(ctx context.Context, devices []kernelsingbox.Device,
 		}
 		idx++
 		l.mu.Lock()
-		l.state.DeviceBatchSeq = batches[idx-1].BatchSeq
+		if seq := batches[idx-1].BatchSeq; seq > l.state.DeviceBatchSeq {
+			l.state.DeviceBatchSeq = seq
+		}
 		l.deviceInflightIdx = idx
 		l.mu.Unlock()
 		l.logger.Info("devices reported", "batch_seq", ack.BatchSeq, "devices", ack.Devices)
@@ -933,8 +1055,22 @@ func toUserRefs(users []agentclient.User) []kernelsingbox.UserRef {
 }
 
 func truncate(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
+	}
 	if len(s) <= n {
 		return s
 	}
-	return s[:n]
+	cut := 0
+	for i, r := range s {
+		size := utf8.RuneLen(r)
+		if i+size > n {
+			break
+		}
+		cut = i + size
+	}
+	return s[:cut]
 }

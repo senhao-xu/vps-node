@@ -153,6 +153,7 @@ function onEntriesConfirmed(entryKeys: string[]) {
 }
 
 async function submit() {
+  if (submitting.value) return
   const trimmedName = name.value.trim()
   if (!trimmedName) {
     error.value = '请输入权限组名称'

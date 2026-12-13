@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"vps-node/internal/agentclient"
 )
@@ -640,5 +642,122 @@ func TestExtractFieldAndGetLine(t *testing.T) {
 	}
 	if _, err := getLine(template, 0); err == nil {
 		t.Fatal("getLine(0) must fail")
+	}
+}
+
+func TestUnlockStatusCodesDoNotFalsePositiveOn403Or429Or5xx(t *testing.T) {
+	ctx := context.Background()
+	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway} {
+		srv := stubJSON(t, status, "access denied / rate limited / error")
+		d := newTestUnlockDetector()
+		d.h.netflixURL = srv.URL + "/title/"
+		d.h.openAIComplianceURL = srv.URL + "/compliance"
+		d.h.openAIiOSURL = srv.URL + "/ios"
+		d.h.claudeURL = srv.URL + "/"
+		d.h.youTubePremiumURL = srv.URL + "/premium"
+		d.h.geminiURL = srv.URL + "/gemini"
+
+		for _, platform := range []string{UnlockNetflix, UnlockChatGPT, UnlockClaude, UnlockYouTubePremium, UnlockGemini} {
+			item := d.runCheck(ctx, platform)
+			if item.Status != unlockStatusUnknown {
+				t.Fatalf("HTTP %d on %s must degrade to unknown (never true), got %+v", status, platform, item)
+			}
+		}
+	}
+
+	// ChatGPT 403 WITH explicit unsupported_country/vpn markers still reports false.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/compliance", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"unsupported_country"}}`))
+	})
+	mux.HandleFunc("/ios", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`VPN access denied`))
+	})
+	gptBlocked := httptest.NewServer(mux)
+	t.Cleanup(gptBlocked.Close)
+	d := newTestUnlockDetector()
+	d.h.openAIComplianceURL = gptBlocked.URL + "/compliance"
+	d.h.openAIiOSURL = gptBlocked.URL + "/ios"
+	item, err := unlockCheckChatGPT(ctx, d)
+	if err != nil || item.Status != unlockStatusFalse {
+		t.Fatalf("chatgpt 403 with explicit markers must return false, got item=%+v err=%v", item, err)
+	}
+
+	// Netflix 404 on both titles is treated as region-blocked (reject).
+	nf404 := stubJSON(t, http.StatusNotFound, "Not Found")
+	d = newTestUnlockDetector()
+	d.h.netflixURL = nf404.URL + "/title/"
+	item, err = unlockCheckNetflix(ctx, d)
+	if err != nil || item.Status != unlockStatusReject {
+		t.Fatalf("netflix 404 on both titles must return reject, got item=%+v err=%v", item, err)
+	}
+}
+
+func TestUnlockMediaTemplateTTLExpiryAndNonBlockingMutex(t *testing.T) {
+	var hits atomic.Int32
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			close(inFlight)
+			<-release
+		}
+		_, _ = w.Write([]byte(disneyTestTemplate))
+	}))
+	t.Cleanup(srv.Close)
+
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	d := NewUnlockDetector()
+	d.h.mediaCookieURL = srv.URL
+	d.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	// Verify mediaMu is NOT held during the HTTP fetch (another goroutine can
+	// acquire mediaMu while the first request is in flight).
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.mediaCookie(context.Background())
+		done <- err
+	}()
+	<-inFlight
+	if !d.mediaMu.TryLock() {
+		close(release)
+		t.Fatal("mediaMu must not be held across network HTTP request")
+	}
+	d.mediaMu.Unlock()
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("first mediaCookie fetch: %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 hit, got %d", hits.Load())
+	}
+
+	// Within 24h TTL, cached value is returned without hitting network.
+	clockMu.Lock()
+	now = now.Add(mediaTemplateTTL - time.Minute)
+	clockMu.Unlock()
+	if _, err := d.mediaCookie(context.Background()); err != nil {
+		t.Fatalf("cached mediaCookie: %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected cached hit within TTL, got %d", hits.Load())
+	}
+
+	// Past 24h TTL, template is refetched.
+	clockMu.Lock()
+	now = now.Add(2 * time.Minute)
+	clockMu.Unlock()
+	if _, err := d.mediaCookie(context.Background()); err != nil {
+		t.Fatalf("refetch mediaCookie after TTL: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected refetch after 24h TTL, got %d hits", hits.Load())
 	}
 }

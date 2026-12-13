@@ -168,6 +168,15 @@ func TestLogoutInvalidatesSession(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("logout: %d %s", resp.StatusCode, body)
 	}
+	var sessionCookies []*http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == adminauth.CookieName {
+			sessionCookies = append(sessionCookies, c)
+		}
+	}
+	if len(sessionCookies) != 1 || sessionCookies[0].Value != "" || sessionCookies[0].MaxAge >= 0 {
+		t.Fatalf("logout must emit exactly one clearing %s cookie, got %+v", adminauth.CookieName, sessionCookies)
+	}
 
 	resp, body = e.do(t, "GET", "/api/admin/me", nil, cookie)
 	if resp.StatusCode != http.StatusUnauthorized || errorCode(t, body) != "unauthorized" {

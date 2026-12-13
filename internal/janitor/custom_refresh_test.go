@@ -220,3 +220,47 @@ func TestCustomNodeRefresherFailureBackoffAndEditReset(t *testing.T) {
 		t.Fatalf("recovery cache not saved: %+v", got)
 	}
 }
+
+func TestCustomNodeRefresherRecomputesReloadedInterval(t *testing.T) {
+	store, appKey := openTestRefresherEnv(t)
+	ctx := context.Background()
+
+	subID := seedCustomSub(t, store, appKey, "reloaded-interval", "https://sub.example.com/i", repo.CustomNodeStatusActive, true, 30)
+	base := time.Unix(1_700_000_000, 0).UTC()
+	if err := store.UpdateCustomNodeCache(ctx, subID, "cached-v1", "", base.Unix()); err != nil {
+		t.Fatalf("seed cache: %v", err)
+	}
+	listed, err := store.GetCustomNode(ctx, subID)
+	if err != nil {
+		t.Fatalf("get listed snapshot: %v", err)
+	}
+
+	// Admin lengthens the interval to 120 minutes after the listing snapshot was taken.
+	if _, err := store.DB.ExecContext(ctx, `UPDATE custom_nodes SET auto_refresh_interval_minutes = 120 WHERE id = ?`, subID); err != nil {
+		t.Fatalf("update interval: %v", err)
+	}
+
+	var calls atomic.Int32
+	refresher := NewCustomNodeRefresher(store, appKey, time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	refresher.now = func() time.Time { return base.Add(45 * time.Minute) }
+	refresher.fetch = func(ctx context.Context, rawURL, userAgent string, insecureSkipVerify bool) (subscription.FetchResult, error) {
+		calls.Add(1)
+		return subscription.FetchResult{Content: "should-not-fetch"}, nil
+	}
+
+	// 45m elapsed: due under stale 30m snapshot, but NOT due under reloaded 120m interval.
+	refresher.refreshOneIfDue(ctx, listed)
+	if calls.Load() != 0 {
+		t.Fatalf("expected skip under reloaded 120m interval, got %d fetch calls", calls.Load())
+	}
+
+	// Setting interval <= 0 in DB after listing must also skip.
+	if _, err := store.DB.ExecContext(ctx, `UPDATE custom_nodes SET auto_refresh_interval_minutes = 0 WHERE id = ?`, subID); err != nil {
+		t.Fatalf("zero interval: %v", err)
+	}
+	refresher.now = func() time.Time { return base.Add(24 * time.Hour) }
+	refresher.refreshOneIfDue(ctx, listed)
+	if calls.Load() != 0 {
+		t.Fatalf("expected skip when reloaded interval <= 0, got %d fetch calls", calls.Load())
+	}
+}

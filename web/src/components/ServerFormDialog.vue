@@ -82,6 +82,7 @@ watch(() => props.open, (open) => {
 })
 
 async function submit() {
+  if (submitting.value) return
   const quota = Number(trafficLimit.value ?? 0)
   const amount = Number(price.value ?? 0)
   if (!name.value.trim()) {

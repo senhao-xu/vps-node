@@ -193,6 +193,42 @@ func TestDeleteServerCascadeUnlinksChainReferences(t *testing.T) {
 	}
 }
 
+func TestDeleteServerCascadeSameServerChainAndRemoteExitBump(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	// Same-server chain: deleting a server whose nodes chain to each other must
+	// succeed without an FK failure when bumping referencing servers.
+	serverSelf := mustCreateServer(t, r, "self-chain")
+	localExit := mustCreateNode(t, r, serverSelf, "local-exit", 2001)
+	_ = mustCreateNodeWithChain(t, r, serverSelf, "local-entry", 1001, &localExit)
+	if err := r.DeleteServerCascade(ctx, serverSelf); err != nil {
+		t.Fatalf("deleting server with same-server chain must succeed: %v", err)
+	}
+
+	// Cross-server entry deletion: deleting an entry server must bump the remote
+	// exit server so its agent drops stale relay pseudo-users.
+	entryServer := mustCreateServer(t, r, "entry-srv")
+	exitServer := mustCreateServer(t, r, "exit-srv")
+	remoteExit := mustCreateNode(t, r, exitServer, "remote-exit", 2002)
+	_ = mustCreateNodeWithChain(t, r, entryServer, "remote-entry", 1002, &remoteExit)
+
+	exitRevBefore, err := r.GetServerRevision(ctx, exitServer)
+	if err != nil {
+		t.Fatalf("get exit rev before: %v", err)
+	}
+	if err := r.DeleteServerCascade(ctx, entryServer); err != nil {
+		t.Fatalf("delete entry server: %v", err)
+	}
+	exitRevAfter, err := r.GetServerRevision(ctx, exitServer)
+	if err != nil {
+		t.Fatalf("get exit rev after: %v", err)
+	}
+	if exitRevAfter != exitRevBefore+1 {
+		t.Fatalf("deleting entry server must bump remote exit server revision: %d -> %d", exitRevBefore, exitRevAfter)
+	}
+}
+
 func TestChainNodeColumns(t *testing.T) {
 	r := newTestRepo(t)
 	ctx := context.Background()

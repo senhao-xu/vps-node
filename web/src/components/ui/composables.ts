@@ -52,23 +52,31 @@ export function useFloatingPanel(
     panelStyle.value = style
   }
 
+  let unmounted = false
+  let attached = false
+
   function detachListeners() {
+    if (!attached) return
+    attached = false
     window.removeEventListener('resize', updatePosition)
     window.removeEventListener('scroll', updatePosition, true)
   }
 
-  let unmounted = false
-
-  watch(open, async (isOpen) => {
-    if (isOpen) {
-      await updatePosition()
-      if (!open.value || unmounted) return
-      window.addEventListener('resize', updatePosition)
-      window.addEventListener('scroll', updatePosition, true)
-    } else {
-      detachListeners()
-    }
-  })
+  watch(
+    open,
+    async (isOpen) => {
+      if (isOpen) {
+        await updatePosition()
+        if (!open.value || unmounted || attached) return
+        attached = true
+        window.addEventListener('resize', updatePosition)
+        window.addEventListener('scroll', updatePosition, true)
+      } else {
+        detachListeners()
+      }
+    },
+    { immediate: true },
+  )
 
   onBeforeUnmount(() => {
     unmounted = true
@@ -143,30 +151,45 @@ export function useFocusTrap(container: Ref<HTMLElement | null>, active: Ref<boo
   }
 
   let unmounted = false
+  let trapped = false
+  let trappedEl: HTMLElement | null = null
 
-  watch(active, async (isActive) => {
-    if (isActive) {
-      previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      await nextTick()
-      if (!active.value || unmounted) return
-      const el = container.value
-      if (!el) return
-      const nodes = focusableNodes()
-      const target = nodes[0]
-      if (target) target.focus()
-      else el.focus()
-      el.addEventListener('keydown', onKeydown)
-    } else {
-      container.value?.removeEventListener('keydown', onKeydown)
-      if (previousFocus && document.contains(previousFocus)) previousFocus.focus()
-      previousFocus = null
-    }
-  })
+  function releaseTrap() {
+    if (!trapped) return
+    trapped = false
+    trappedEl?.removeEventListener('keydown', onKeydown)
+    trappedEl = null
+    if (previousFocus && document.contains(previousFocus)) previousFocus.focus()
+    previousFocus = null
+  }
+
+  watch(
+    active,
+    async (isActive) => {
+      if (isActive) {
+        if (trapped) return
+        trapped = true
+        previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        await nextTick()
+        if (!active.value || unmounted || !trapped) return
+        const el = container.value
+        if (!el) return
+        const nodes = focusableNodes()
+        const target = nodes[0]
+        if (target) target.focus()
+        else el.focus()
+        el.addEventListener('keydown', onKeydown)
+        trappedEl = el
+      } else {
+        releaseTrap()
+      }
+    },
+    { immediate: true },
+  )
 
   onBeforeUnmount(() => {
     unmounted = true
-    container.value?.removeEventListener('keydown', onKeydown)
-    if (active.value && previousFocus && document.contains(previousFocus)) previousFocus.focus()
+    releaseTrap()
   })
 }
 

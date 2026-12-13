@@ -115,6 +115,21 @@ func TestParseShareURI(t *testing.T) {
 			raw:  "socks5://u-2:pw-2@socks.example.com:1081#sk5",
 			want: map[string]any{"name": "sk5", "type": "socks5", "server": "socks.example.com", "port": 1081, "username": "u-2", "password": "pw-2", "udp": true},
 		},
+		{
+			name: "ss sip002 trailing slash before plugin query",
+			raw:  "ss://" + ssUserinfo + "@hk.example.com:443/?plugin=v2ray-plugin%3Btls#ss-plugin",
+			want: map[string]any{"name": "ss-plugin", "type": "ss", "server": "hk.example.com", "port": 443, "cipher": "aes-128-gcm", "password": "pass word", "udp": true},
+		},
+		{
+			name: "hysteria2 pinSHA256",
+			raw:  "hysteria2://passw0rd@hy.example.com:443?sni=hy.example.com&insecure=1&pinSHA256=AA:BB:CC:DD#hy2-pin",
+			want: map[string]any{"name": "hy2-pin", "type": "hysteria2", "server": "hy.example.com", "port": 443, "password": "passw0rd", "sni": "hy.example.com", "skip-cert-verify": true, "fingerprint": "AA:BB:CC:DD"},
+		},
+		{
+			name: "hysteria2 lowercase pinsha256",
+			raw:  "hy2://passw0rd@hy.example.com:443?sni=hy.example.com&pinsha256=11:22:33#hy2-pin-lower",
+			want: map[string]any{"name": "hy2-pin-lower", "type": "hysteria2", "server": "hy.example.com", "port": 443, "password": "passw0rd", "sni": "hy.example.com", "fingerprint": "11:22:33"},
+		},
 	}
 
 	for _, tc := range cases {

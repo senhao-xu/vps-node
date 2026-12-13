@@ -138,11 +138,13 @@ func TestPublicIPProviderInvalidateKeepsLastConfirmedOnFailure(t *testing.T) {
 		},
 		"endpoint timeout": {
 			breakProbe: func(s *probeStub, p *PublicIPProvider) {
-				p.client.Timeout = 50 * time.Millisecond
+				p.client4.Timeout = 50 * time.Millisecond
+				p.client6.Timeout = 50 * time.Millisecond
 				s.setDelay(time.Second)
 			},
 			heal: func(s *probeStub, p *PublicIPProvider) {
-				p.client.Timeout = publicIPFetchTimeout
+				p.client4.Timeout = publicIPFetchTimeout
+				p.client6.Timeout = publicIPFetchTimeout
 				s.setDelay(0)
 			},
 		},

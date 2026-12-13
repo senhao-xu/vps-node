@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,6 +186,11 @@ func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("ETag", entry.etag)
 	if ifNoneMatchMatches(r.Header.Get("If-None-Match"), entry.etag) {
 		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(entry.body)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 	_, _ = w.Write(entry.body)

@@ -87,4 +87,30 @@ func TestDeleteTrafficRecordsBeyondCapUsesIdBoundary(t *testing.T) {
 	if err != nil || n != 12 {
 		t.Fatalf("keep=0 must delete everything: %d %v", n, err)
 	}
+
+	// Single-resolve cutoff + batched delete up to cutoff ID.
+	if err := r.InsertTrafficRecords(ctx, records); err != nil {
+		t.Fatalf("reseed traffic: %v", err)
+	}
+	cutoffID, ok, err := r.TrafficRecordsCapCutoffID(ctx, 10)
+	if err != nil || !ok {
+		t.Fatalf("cutoff lookup: id=%d ok=%v err=%v", cutoffID, ok, err)
+	}
+	var batchDeleted int64
+	for {
+		n, err := r.DeleteTrafficRecordsUpToIDBatch(ctx, cutoffID, 6)
+		if err != nil {
+			t.Fatalf("delete up to cutoff: %v", err)
+		}
+		batchDeleted += n
+		if n < 6 {
+			break
+		}
+	}
+	if batchDeleted != 20 {
+		t.Fatalf("expected 20 rows deleted up to cutoff, got %d", batchDeleted)
+	}
+	if _, ok, err := r.TrafficRecordsCapCutoffID(ctx, 10); err != nil || ok {
+		t.Fatalf("within cap must return ok=false, got ok=%v err=%v", ok, err)
+	}
 }

@@ -164,3 +164,55 @@ func TestVisitFiltersEscapeLikeWildcards(t *testing.T) {
 		t.Fatalf("top hosts non-matching literal %% filter must be empty: %+v %v", hosts, err)
 	}
 }
+
+func TestIngestVisitBatchPreAggregatesAndPreservesFirstServerID(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	s1 := mustCreateServer(t, r, "s1")
+	s2 := mustCreateServer(t, r, "s2")
+	nodeID := mustCreateNode(t, r, s1, "n1", 443)
+	userID := mustCreateUser(t, r, "uuid-visit-agg")
+	agent1, err := r.CreateAgent(ctx, s1, "agent-hash-1", "")
+	if err != nil {
+		t.Fatalf("create agent 1: %v", err)
+	}
+	agent2, err := r.CreateAgent(ctx, s2, "agent-hash-2", "")
+	if err != nil {
+		t.Fatalf("create agent 2: %v", err)
+	}
+
+	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	batch1 := make([]repo.NewVisitRecord, 0, 50)
+	for i := 0; i < 50; i++ {
+		batch1 = append(batch1, repo.NewVisitRecord{
+			UserID: userID, NodeID: nodeID, ServerID: s1,
+			DestHost: "agg.example.com", DestPort: 443, Network: "tcp", ClientIP: "1.1.1.1",
+			Upload: 10, Download: 20, CreatedAt: at.Add(time.Duration(i) * time.Second),
+		})
+	}
+	count, dup, err := r.IngestVisitBatch(ctx, agent1, 1, s1, batch1)
+	if err != nil || dup || count != 50 {
+		t.Fatalf("batch1: count=%d dup=%v err=%v", count, dup, err)
+	}
+
+	// Second batch for same (day, user_id, node_id, dest_host) from s2 must
+	// accumulate hits/bytes while keeping the first-inserted server_id (s1).
+	batch2 := []repo.NewVisitRecord{
+		{UserID: userID, NodeID: nodeID, ServerID: s2, DestHost: "agg.example.com", DestPort: 443, Network: "tcp", ClientIP: "1.1.1.1", Upload: 5, Download: 15, CreatedAt: at},
+	}
+	count, dup, err = r.IngestVisitBatch(ctx, agent2, 1, s2, batch2)
+	if err != nil || dup || count != 1 {
+		t.Fatalf("batch2: count=%d dup=%v err=%v", count, dup, err)
+	}
+
+	var storedServerID, hits, up, down int64
+	if err := r.DB.QueryRowContext(ctx,
+		`SELECT server_id, hits, upload, download FROM visit_daily_domains WHERE user_id = ? AND node_id = ? AND dest_host = 'agg.example.com'`,
+		userID, nodeID).Scan(&storedServerID, &hits, &up, &down); err != nil {
+		t.Fatalf("read daily rollup: %v", err)
+	}
+	if storedServerID != s1 || hits != 51 || up != 505 || down != 1015 {
+		t.Fatalf("unexpected daily rollup: server_id=%d hits=%d up=%d down=%d", storedServerID, hits, up, down)
+	}
+}

@@ -162,6 +162,10 @@ export type GroupInput = {
   custom_node_ids: number[]
   /** Omitted clears every entry whitelist (full-replace contract). */
   custom_node_entries?: CustomNodeEntrySelection[]
+  transfer_enable?: number
+  traffic_reset_mode?: TrafficResetMode
+  speed_limit?: number
+  device_limit?: number
 }
 
 export type GroupUsers = {

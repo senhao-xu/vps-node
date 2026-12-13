@@ -568,6 +568,7 @@ func TestFailStaleDetectionRuns(t *testing.T) {
 	ctx := context.Background()
 	serverID := mustCreateServer(t, r, "s1")
 	now := time.Unix(1800000000, 0)
+	r.Now = func() time.Time { return now }
 
 	oldPending, err := r.CreateDetectionRun(ctx, serverID, repo.DetectionTypeIP, "", now.Add(-time.Hour))
 	if err != nil {
@@ -595,12 +596,12 @@ func TestFailStaleDetectionRuns(t *testing.T) {
 	}
 
 	stalePending, _ := r.GetDetectionRun(ctx, oldPending.ID)
-	if stalePending.State != repo.DetectionStateFailed || stalePending.Error == "" || !stalePending.FinishedAt.Equal(now.Add(-15*time.Minute)) {
-		t.Fatalf("stale pending must be failed with reason and finish time: %+v", stalePending)
+	if stalePending.State != repo.DetectionStateFailed || stalePending.Error == "" || !stalePending.FinishedAt.Equal(now) {
+		t.Fatalf("stale pending must be failed with reason and current finish time: %+v", stalePending)
 	}
 	staleRunning, _ := r.GetDetectionRun(ctx, oldRunning.ID)
-	if staleRunning.State != repo.DetectionStateFailed || staleRunning.Error == "" {
-		t.Fatalf("stale running must be failed: %+v", staleRunning)
+	if staleRunning.State != repo.DetectionStateFailed || staleRunning.Error == "" || !staleRunning.FinishedAt.Equal(now) {
+		t.Fatalf("stale running must be failed with current finish time: %+v", staleRunning)
 	}
 	fresh, _ := r.GetDetectionRun(ctx, freshPending.ID)
 	if fresh.State != repo.DetectionStatePending {

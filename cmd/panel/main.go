@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -69,7 +70,7 @@ func run() error {
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(cfg.DBPath), 0o755); err != nil {
+	if err := ensureDBDir(cfg.DBPath); err != nil {
 		return fmt.Errorf("create db dir: %w", err)
 	}
 
@@ -81,6 +82,9 @@ func run() error {
 
 	if err := database.Migrate(context.Background()); err != nil {
 		return err
+	}
+	if err := hardenDBPermissions(cfg.DBPath); err != nil {
+		return fmt.Errorf("harden db permissions: %w", err)
 	}
 
 	store := repo.New(database.DB)
@@ -101,19 +105,24 @@ func run() error {
 	}
 	logger.Info("app key resolved", "source", cfg.AppKeySource())
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	sessions := adminauth.NewSessions(database.DB, 24*time.Hour, cfg.SecureCookie)
 	limiter := adminauth.NewLimiter(5, 15*time.Minute, 15*time.Minute)
 
 	handler, err := web.New(web.Options{
-		DB:            database.DB,
-		Repo:          store,
-		Sessions:      sessions,
-		Limiter:       limiter,
-		AppKey:        cfg.AppKey(),
-		Logger:        logger,
-		AdminUsername: cfg.Admin.Username,
-		AdminPassword: cfg.Admin.Password,
-		PanelVersion:  panelVersion,
+		DB:             database.DB,
+		Repo:           store,
+		Sessions:       sessions,
+		Limiter:        limiter,
+		AppKey:         cfg.AppKey(),
+		Logger:         logger,
+		AdminUsername:  cfg.Admin.Username,
+		AdminPassword:  cfg.Admin.Password,
+		PanelVersion:   panelVersion,
+		TrustedProxies: cfg.TrustedProxies,
+		ShutdownCtx:    ctx,
 	})
 	if err != nil {
 		return err
@@ -124,9 +133,6 @@ func run() error {
 
 	root := webui.Wrap(mux, logger)
 	srv := httpx.NewServer(httpx.ServerOptions{Addr: cfg.Listen, Handler: root, Logger: logger})
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	sweeper := janitor.New(store, cfg.Retention.SweepInterval, logger).
 		WithCaps(cfg.Retention.MaxTrafficRecords)
@@ -193,4 +199,27 @@ func flagPassed(name string) bool {
 		}
 	})
 	return found
+}
+
+func isMemoryDBPath(dbPath string) bool {
+	return dbPath == ":memory:" || strings.HasPrefix(dbPath, "file::memory:")
+}
+
+func ensureDBDir(dbPath string) error {
+	if isMemoryDBPath(dbPath) {
+		return nil
+	}
+	return os.MkdirAll(filepath.Dir(dbPath), 0o700)
+}
+
+func hardenDBPermissions(dbPath string) error {
+	if isMemoryDBPath(dbPath) {
+		return nil
+	}
+	for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if err := os.Chmod(path, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }

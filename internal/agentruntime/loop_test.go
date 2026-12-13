@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"vps-node/internal/agentclient"
 	"vps-node/internal/agentstate"
@@ -212,6 +214,8 @@ func TestSyncPassRetriesForceUntilApplySucceeds(t *testing.T) {
 	kernel := &stubKernel{failTimes: 1}
 	state := &agentstate.State{AppliedRevision: revision}
 	loop := newTestLoop(t, client, kernel, state)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	loop.now = func() time.Time { return now }
 
 	loop.syncPass(context.Background())
 	if !loop.forceApply {
@@ -221,6 +225,15 @@ func TestSyncPassRetriesForceUntilApplySucceeds(t *testing.T) {
 		t.Fatalf("expected no successful starts, got %d", kernel.startCount())
 	}
 
+	// Within the backoff window, the failing revision must not retry immediately.
+	now = now.Add(failedApplyInitialBackoff - time.Second)
+	loop.syncPass(context.Background())
+	if kernel.startCount() != 0 {
+		t.Fatalf("expected backoff to suppress immediate retry, got %d starts", kernel.startCount())
+	}
+
+	// Once backoff elapses, forceApply retries and succeeds.
+	now = now.Add(2 * time.Second)
 	loop.syncPass(context.Background())
 	if loop.forceApply {
 		t.Fatal("successful apply must clear the force flag")
@@ -1451,5 +1464,359 @@ func TestSyncPassPreservesVisitsAcrossReload(t *testing.T) {
 	defer mu.Unlock()
 	if len(accepted) != 1 || accepted[0].DestHost != "before-reload.example.com" {
 		t.Fatalf("sync reload must preserve buffered visits, got %+v", accepted)
+	}
+}
+
+type countingFailKernel struct {
+	stubKernel
+	attempts int
+	fail     bool
+}
+
+func (k *countingFailKernel) Start(configJSON []byte, users []kernelsingbox.UserRef) error {
+	k.mu.Lock()
+	k.attempts++
+	fail := k.fail
+	k.mu.Unlock()
+	if fail {
+		return errors.New("bind failed")
+	}
+	return k.stubKernel.Start(configJSON, users)
+}
+
+func (k *countingFailKernel) attemptCount() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.attempts
+}
+
+func TestSyncPassAndHeartbeatBackOffFailingRevision(t *testing.T) {
+	var mu sync.Mutex
+	serverRev := int64(2)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		rev := serverRev
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/agent/heartbeat":
+			_ = json.NewEncoder(w).Encode(agentclient.HeartbeatResponse{
+				ServerID:       1,
+				ServerRevision: rev,
+			})
+		case "/api/agent/config":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":   "updated",
+				"revision": rev,
+				"config":   map[string]any{"singbox": json.RawMessage(`{"inbounds":[]}`)},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel := &countingFailKernel{fail: true}
+	state := &agentstate.State{AppliedRevision: 1}
+	loop := NewLoop(LoopOptions{
+		Config: &config.Agent{ServerID: 1, Collection: config.Collection{Traffic: true}},
+		Client: client,
+		State:  state,
+		Kernel: kernel,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	loop.forceApply = false
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	loop.now = func() time.Time { return now }
+
+	ctx := context.Background()
+	// Attempt 1 fails -> backoff 30s.
+	loop.syncPass(ctx)
+	if kernel.attemptCount() != 1 {
+		t.Fatalf("expected 1 start attempt, got %d", kernel.attemptCount())
+	}
+
+	// During the 30s backoff, heartbeat must NOT nudge and syncPass must NOT call Start.
+	nudges := 0
+	nudge := func() { nudges++ }
+	now = now.Add(15 * time.Second)
+	if _, err := loop.heartbeatPass(ctx, nudge); err != nil {
+		t.Fatalf("heartbeatPass: %v", err)
+	}
+	if nudges != 0 {
+		t.Fatalf("heartbeat must suppress nudge during failed-revision backoff, got %d nudges", nudges)
+	}
+	loop.syncPass(ctx)
+	if kernel.attemptCount() != 1 {
+		t.Fatalf("syncPass must not restart kernel during backoff, got %d attempts", kernel.attemptCount())
+	}
+
+	// After 30s elapses, attempt 2 runs and fails -> backoff doubles to 60s.
+	now = now.Add(16 * time.Second)
+	loop.syncPass(ctx)
+	if kernel.attemptCount() != 2 {
+		t.Fatalf("expected retry after 30s backoff, got %d attempts", kernel.attemptCount())
+	}
+	now = now.Add(45 * time.Second)
+	loop.syncPass(ctx)
+	if kernel.attemptCount() != 2 {
+		t.Fatalf("expected 60s exponential backoff after second failure, got %d attempts", kernel.attemptCount())
+	}
+
+	// Publishing a new revision immediately clears backoff on heartbeat & sync.
+	mu.Lock()
+	serverRev = 3
+	mu.Unlock()
+	kernel.mu.Lock()
+	kernel.fail = false
+	kernel.mu.Unlock()
+
+	if _, err := loop.heartbeatPass(ctx, nudge); err != nil {
+		t.Fatalf("heartbeatPass rev 3: %v", err)
+	}
+	if nudges != 1 {
+		t.Fatalf("new revision must immediately clear backoff and nudge, got %d nudges", nudges)
+	}
+	loop.syncPass(ctx)
+	if kernel.attemptCount() != 3 || state.AppliedRevision != 3 {
+		t.Fatalf("new revision must apply immediately, attempts=%d applied=%d", kernel.attemptCount(), state.AppliedRevision)
+	}
+}
+
+type failingMetrics struct {
+	err error
+}
+
+func (f failingMetrics) Collect() (Metrics, error) {
+	return Metrics{UptimeSeconds: 42}, f.err
+}
+
+func TestHeartbeatContinuesWhenMetricsCollectFails(t *testing.T) {
+	var gotReq agentclient.HeartbeatRequest
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/agent/heartbeat" {
+			http.NotFound(w, r)
+			return
+		}
+		hits++
+		_ = json.NewDecoder(r.Body).Decode(&gotReq)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(agentclient.HeartbeatResponse{
+			ServerID:       1,
+			ServerRevision: 5,
+			TrafficSeq:     7,
+		})
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &agentstate.State{}
+	loop := NewLoop(LoopOptions{
+		Config:  &config.Agent{ServerID: 1},
+		Client:  client,
+		State:   state,
+		Metrics: failingMetrics{err: errors.New("/proc unreadable")},
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	loop.mu.Lock()
+	loop.awaitingHeartbeat = true
+	loop.mu.Unlock()
+
+	nudges := 0
+	if _, err := loop.heartbeatPass(context.Background(), func() { nudges++ }); err != nil {
+		t.Fatalf("heartbeatPass: %v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("metrics error must not skip heartbeat, got %d requests", hits)
+	}
+	if gotReq.UptimeSeconds != 42 || gotReq.CPUPercent != 0 {
+		t.Fatalf("expected partial/zeroed metrics in heartbeat, got %+v", gotReq)
+	}
+	if state.TrafficBatchSeq != 7 {
+		t.Fatalf("expected seq reconciliation after metrics error, got %d", state.TrafficBatchSeq)
+	}
+	loop.mu.Lock()
+	waiting := loop.awaitingHeartbeat
+	loop.mu.Unlock()
+	if waiting {
+		t.Fatal("awaitingHeartbeat must clear after heartbeat succeeds despite metrics error")
+	}
+	if nudges != 1 {
+		t.Fatalf("expected nudge for newer revision, got %d", nudges)
+	}
+}
+
+type drainerStubKernel struct {
+	stubKernel
+	onStart func()
+	onStop  func()
+	deltas  map[kernelsingbox.Pair]kernelsingbox.Traffic
+}
+
+func (k *drainerStubKernel) addDelta(pair kernelsingbox.Pair, up, down int64) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.deltas == nil {
+		k.deltas = map[kernelsingbox.Pair]kernelsingbox.Traffic{}
+	}
+	cur := k.deltas[pair]
+	cur.Upload += up
+	cur.Download += down
+	k.deltas[pair] = cur
+}
+
+func (k *drainerStubKernel) Start(configJSON []byte, users []kernelsingbox.UserRef) error {
+	if k.onStart != nil {
+		k.onStart()
+	}
+	return k.stubKernel.Start(configJSON, users)
+}
+
+func (k *drainerStubKernel) Stop() error {
+	if k.onStop != nil {
+		k.onStop()
+	}
+	return k.stubKernel.Stop()
+}
+
+func (k *drainerStubKernel) DrainTraffic() map[kernelsingbox.Pair]kernelsingbox.Traffic {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := k.deltas
+	k.deltas = map[kernelsingbox.Pair]kernelsingbox.Traffic{}
+	return out
+}
+
+func TestLoopPreservesRetiredTrafficAcrossReloadAndShutdown(t *testing.T) {
+	var mu sync.Mutex
+	var totalUp, totalDown int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/agent/config":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":   "updated",
+				"revision": 2,
+				"config":   map[string]any{"singbox": json.RawMessage(`{"inbounds":[]}`)},
+			})
+		case "/api/agent/traffic":
+			var batch agentclient.TrafficBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			mu.Lock()
+			for _, rec := range batch.Records {
+				totalUp += rec.U
+				totalDown += rec.D
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(agentclient.TrafficAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+		case "/api/agent/devices":
+			var batch agentclient.DeviceBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			_ = json.NewEncoder(w).Encode(agentclient.DeviceAck{Accepted: true, BatchSeq: batch.BatchSeq, Devices: int64(len(batch.Devices))})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := kernelsingbox.Pair{UserID: 1, NodeID: 7}
+	kernel := &drainerStubKernel{}
+	// Simulate bytes transferred DURING buildInstance / Start swap and DURING Stop teardown.
+	kernel.onStart = func() { kernel.addDelta(pair, 30, 40) }
+	kernel.onStop = func() { kernel.addDelta(pair, 15, 25) }
+
+	loop := NewLoop(LoopOptions{
+		Config: &config.Agent{Collection: config.Collection{Traffic: true}},
+		Client: client,
+		State:  &agentstate.State{},
+		Kernel: kernel,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	ctx := context.Background()
+
+	kernel.addDelta(pair, 100, 200)
+	loop.syncPass(ctx)      // drains pre-start (100/200) + during-start (30/40)
+	loop.telemetryPass(ctx) // flushes 130/240
+
+	kernel.addDelta(pair, 50, 60)
+	loop.shutdownFlush() // Stop adds 15/25, drains 65/85 and flushes
+
+	mu.Lock()
+	gotUp, gotDown := totalUp, totalDown
+	mu.Unlock()
+	if gotUp != 195 || gotDown != 325 {
+		t.Fatalf("total flushed traffic = %d/%d, want 195/325", gotUp, gotDown)
+	}
+}
+
+func TestFlushTrafficAndDevicesNeverRegressBatchSeq(t *testing.T) {
+	var loop *Loop
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/agent/traffic":
+			var batch agentclient.TrafficBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			// Simulate a concurrent heartbeat advancing TrafficBatchSeq past batch.BatchSeq.
+			loop.reconcileSeq(&agentclient.HeartbeatResponse{TrafficSeq: 50})
+			_ = json.NewEncoder(w).Encode(agentclient.TrafficAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+		case "/api/agent/devices":
+			var batch agentclient.DeviceBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			// Simulate a concurrent heartbeat advancing DeviceBatchSeq past batch.BatchSeq.
+			loop.reconcileSeq(&agentclient.HeartbeatResponse{DeviceSeq: 60})
+			_ = json.NewEncoder(w).Encode(agentclient.DeviceAck{Accepted: true, BatchSeq: batch.BatchSeq, Devices: int64(len(batch.Devices))})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &agentstate.State{TrafficBatchSeq: 1, DeviceBatchSeq: 1}
+	loop = newTestLoop(t, client, &stubKernel{}, state)
+	loop.pending[kernelsingbox.Pair{UserID: 1, NodeID: 7}] = kernelsingbox.Traffic{Upload: 10, Download: 20}
+
+	now := time.Now().UTC()
+	loop.flushTraffic(context.Background(), now)
+	loop.flushDevices(context.Background(), nil, now)
+
+	if state.TrafficBatchSeq != 50 {
+		t.Fatalf("TrafficBatchSeq regressed to %d, want 50", state.TrafficBatchSeq)
+	}
+	if state.DeviceBatchSeq != 60 {
+		t.Fatalf("DeviceBatchSeq regressed to %d, want 60", state.DeviceBatchSeq)
+	}
+}
+
+func TestTruncateUTF8RuneBoundaries(t *testing.T) {
+	// 3-byte Chinese characters: 4 runes = 12 bytes, limit 10 -> 3 runes = 9 bytes.
+	got := truncate("你好世界", 10)
+	if got != "你好世" || !utf8.ValidString(got) || len(got) > 10 {
+		t.Fatalf("truncate chinese = %q (len %d, valid %v)", got, len(got), utf8.ValidString(got))
+	}
+	// 4-byte emoji: limit 3 -> empty string, never split rune.
+	if got := truncate("🚀", 3); got != "" || !utf8.ValidString(got) {
+		t.Fatalf("truncate emoji to 3 = %q", got)
+	}
+	// Invalid UTF-8 bytes are sanitized cleanly.
+	if got := truncate("err:\xff\xfe"+strings.Repeat("x", 20), 10); !utf8.ValidString(got) || len(got) > 10 {
+		t.Fatalf("truncate invalid utf8 = %q (len %d, valid %v)", got, len(got), utf8.ValidString(got))
 	}
 }

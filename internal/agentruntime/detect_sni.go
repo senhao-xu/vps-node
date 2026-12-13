@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"vps-node/internal/agentclient"
@@ -44,10 +46,82 @@ type sniRunParams struct {
 type SNIDetector struct {
 	// port overrides the probe port in tests; zero means the default 443.
 	port int
+	// dialTimeout overrides sniDialTimeout in tests; zero means sniDialTimeout.
+	dialTimeout time.Duration
+	// insecureTLS skips TLS certificate verification in tests with self-signed
+	// servers; production always leaves this false.
+	insecureTLS bool
+	// dialControl overrides the dialer's Control check in tests that dial
+	// loopback servers; nil defaults to rejectPrivateIPControl.
+	dialControl func(network, address string, c syscall.RawConn) error
 }
 
 func NewSNIDetector() *SNIDetector {
-	return &SNIDetector{}
+	return &SNIDetector{
+		dialControl: rejectPrivateIPControl,
+	}
+}
+
+func (d *SNIDetector) effectiveTimeout() time.Duration {
+	if d.dialTimeout > 0 {
+		return d.dialTimeout
+	}
+	return sniDialTimeout
+}
+
+func (d *SNIDetector) effectiveDialControl() func(network, address string, c syscall.RawConn) error {
+	if d.dialControl != nil {
+		return d.dialControl
+	}
+	return rejectPrivateIPControl
+}
+
+func rejectPrivateIPControl(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("invalid dial address %q: %w", address, err)
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return fmt.Errorf("invalid dial ip %q: %w", host, err)
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsInterfaceLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() ||
+		cgnatPrefix.Contains(addr) {
+		return fmt.Errorf("refusing to dial non-public address %s", addr)
+	}
+	return nil
+}
+
+func isValidSNIHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (d *SNIDetector) Type() string { return detectionTypeSNI }
@@ -109,11 +183,20 @@ func normalizeSNIHosts(raw []string) []string {
 func (d *SNIDetector) probe(ctx context.Context, host string) agentclient.SNIResultItem {
 	item := agentclient.SNIResultItem{Host: host, Status: sniStatusFail}
 
+	if !isValidSNIHost(host) {
+		item.Notes = "invalid host"
+		return item
+	}
+
 	port := d.port
 	if port == 0 {
 		port = defaultSNIPort
 	}
-	dialer := &net.Dialer{Timeout: sniDialTimeout}
+	timeout := d.effectiveTimeout()
+	dialer := &net.Dialer{
+		Timeout: timeout,
+		Control: d.effectiveDialControl(),
+	}
 
 	started := time.Now()
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
@@ -124,10 +207,13 @@ func (d *SNIDetector) probe(ctx context.Context, host string) agentclient.SNIRes
 	tlsConn := tls.Client(conn, &tls.Config{
 		ServerName:         host,
 		NextProtos:         []string{"h2", "http/1.1"},
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: d.insecureTLS,
 		MinVersion:         tls.VersionTLS12,
 	})
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
+	hsCtx, hsCancel := context.WithTimeout(ctx, timeout)
+	err = tlsConn.HandshakeContext(hsCtx)
+	hsCancel()
+	if err != nil {
 		_ = conn.Close()
 		item.Notes = "tls handshake failed"
 		return item
@@ -173,12 +259,17 @@ func (d *SNIDetector) classifyHTTP(ctx context.Context, host string, item *agent
 	if port == 0 {
 		port = defaultSNIPort
 	}
+	timeout := d.effectiveTimeout()
+	control := d.effectiveDialControl()
 	client := &http.Client{
-		Timeout: sniDialTimeout,
+		Timeout: timeout,
 		Transport: &http.Transport{
 			DisableKeepAlives: true,
 			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				dialer := &net.Dialer{Timeout: sniDialTimeout}
+				dialer := &net.Dialer{
+					Timeout: timeout,
+					Control: control,
+				}
 				conn, err := dialer.DialContext(ctx, network, addr)
 				if err != nil {
 					return nil, err
@@ -186,9 +277,12 @@ func (d *SNIDetector) classifyHTTP(ctx context.Context, host string, item *agent
 				tlsConn := tls.Client(conn, &tls.Config{
 					ServerName:         host,
 					NextProtos:         []string{"http/1.1"},
-					InsecureSkipVerify: true,
+					InsecureSkipVerify: d.insecureTLS,
 				})
-				if err := tlsConn.HandshakeContext(ctx); err != nil {
+				hsCtx, hsCancel := context.WithTimeout(ctx, timeout)
+				err = tlsConn.HandshakeContext(hsCtx)
+				hsCancel()
+				if err != nil {
 					_ = conn.Close()
 					return nil, err
 				}
@@ -200,7 +294,7 @@ func (d *SNIDetector) classifyHTTP(ctx context.Context, host string, item *agent
 		},
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+host+":"+strconv.Itoa(port)+"/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+net.JoinHostPort(host, strconv.Itoa(port))+"/", nil)
 	if err != nil {
 		return
 	}

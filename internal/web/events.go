@@ -32,14 +32,24 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	rc := http.NewResponseController(w)
-	signals, unsubscribe := h.events.subscribe()
+	sessionHash := sessionHashFrom(r.Context())
+	signals, revoked, unsubscribe := h.events.subscribeSession(sessionHash)
 	defer unsubscribe()
+
+	var shutdownDone <-chan struct{}
+	if h.shutdownCtx != nil {
+		shutdownDone = h.shutdownCtx.Done()
+	}
 
 	if !h.writeSSESnapshot(w, rc, r) {
 		return
 	}
 
-	ticker := time.NewTicker(sseSnapshotInterval)
+	tickInterval := h.eventsTickInterval
+	if tickInterval <= 0 {
+		tickInterval = sseSnapshotInterval
+	}
+	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 
 	var (
@@ -47,11 +57,30 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request) {
 		coalesceC <-chan time.Time
 		pending   bool
 	)
+	defer func() {
+		if coalesce != nil {
+			coalesce.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-shutdownDone:
+			return
+		case <-revoked:
+			return
 		case <-ticker.C:
+			if sessionHash != "" && h.sessions != nil {
+				valid, err := h.sessions.ValidHash(r.Context(), sessionHash)
+				if err != nil {
+					h.logger.Warn("events session revalidation failed", "error", err)
+					return
+				}
+				if !valid {
+					return
+				}
+			}
 			if !writeSSE(w, rc, ": ping\n\n") || !h.writeSSESnapshot(w, rc, r) {
 				return
 			}

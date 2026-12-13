@@ -509,7 +509,13 @@ func (h *Handler) buildWarpProbeOfferParams(ctx context.Context, serverID int64,
 	}
 	secrets, err := decodeWarpSecrets(h.appKey, acc.SecretEnc)
 	if err != nil {
-		return nil, err
+		h.logger.Error("failed to decrypt warp account secrets for probe offer",
+			"server_id", serverID, "warp_account_id", acc.ID, "error", err)
+		buf, _ := json.Marshal(map[string]any{
+			"account_id": acc.ID,
+			"error":      "warp account secret could not be decrypted",
+		})
+		return buf, nil
 	}
 
 	var reserved []int
@@ -911,19 +917,29 @@ func decodeWarpSecrets(appKey []byte, enc []byte) (*warpAccountSecrets, error) {
 }
 
 // warpExits resolves the WARP exits for the active nodes of one server.
-// Paused or revoked accounts are emitted as Disabled so sing-box fail-closes
-// WARP-targeted traffic (action: reject) instead of leaking to direct. A
-// missing, undecryptable, or structurally incomplete account degrades that
-// node safely so one bad account never breaks the whole config build.
+// Paused, revoked, missing, undecryptable, or structurally incomplete accounts
+// are emitted as Disabled so sing-box fail-closes WARP-targeted traffic
+// (action: reject) instead of leaking to direct. Unexpected database errors
+// abort the config build so the agent is never served a degraded config.
 func (h *Handler) warpExits(ctx context.Context, active []repo.Node) ([]singbox.WarpExit, error) {
 	exits := []singbox.WarpExit{}
 	for _, n := range active {
 		if n.ChainWarpAccountID == nil {
 			continue
 		}
-		acc, err := h.repo.GetWarpAccount(ctx, *n.ChainWarpAccountID)
+		accountID := *n.ChainWarpAccountID
+		acc, err := h.repo.GetWarpAccount(ctx, accountID)
 		if err != nil {
-			continue
+			if errors.Is(err, repo.ErrNotFound) {
+				h.logger.Warn("warp account not found; failing closed",
+					"node_id", n.ID, "warp_account_id", accountID)
+				exits = append(exits, singbox.WarpExit{
+					EntryNodeID: n.ID,
+					Disabled:    true,
+				})
+				continue
+			}
+			return nil, err
 		}
 		if acc.Status != repo.WarpAccountStatusActive {
 			exits = append(exits, singbox.WarpExit{
@@ -934,6 +950,12 @@ func (h *Handler) warpExits(ctx context.Context, active []repo.Node) ([]singbox.
 		}
 		secrets, err := decodeWarpSecrets(h.appKey, acc.SecretEnc)
 		if err != nil || secrets.PrivateKey == "" || acc.PeerPublicKey == "" {
+			h.logger.Error("warp account secrets invalid or incomplete; failing closed",
+				"node_id", n.ID, "warp_account_id", acc.ID, "error", err)
+			exits = append(exits, singbox.WarpExit{
+				EntryNodeID: n.ID,
+				Disabled:    true,
+			})
 			continue
 		}
 		var reserved []int
@@ -965,6 +987,12 @@ func (h *Handler) warpExits(ctx context.Context, active []repo.Node) ([]singbox.
 			}
 		}
 		if len(address) == 0 {
+			h.logger.Error("warp account missing tunnel address; failing closed",
+				"node_id", n.ID, "warp_account_id", acc.ID)
+			exits = append(exits, singbox.WarpExit{
+				EntryNodeID: n.ID,
+				Disabled:    true,
+			})
 			continue
 		}
 		peerAddress := strings.TrimSpace(acc.Endpoint)

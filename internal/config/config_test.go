@@ -121,6 +121,49 @@ func TestLoadPanelInvalidLogLevel(t *testing.T) {
 	}
 }
 
+func TestLoadPanelTrustedProxies(t *testing.T) {
+	t.Setenv("PANEL_APP_KEY", validAppKey)
+
+	// Default is empty.
+	cfg, err := config.LoadPanel("")
+	if err != nil {
+		t.Fatalf("load default: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("expected empty default trusted proxies, got %v", cfg.TrustedProxies)
+	}
+
+	// File config.
+	path := writePanelConfig(t, "trusted_proxies:\n  - 127.0.0.1\n  - 172.16.0.0/12\n")
+	cfg, err = config.LoadPanel(path)
+	if err != nil {
+		t.Fatalf("load file: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 2 || cfg.TrustedProxies[0] != "127.0.0.1" || cfg.TrustedProxies[1] != "172.16.0.0/12" {
+		t.Fatalf("unexpected file trusted proxies: %v", cfg.TrustedProxies)
+	}
+
+	// Env override.
+	t.Setenv("PANEL_TRUSTED_PROXIES", "10.0.0.0/8, ::1 , 192.168.1.1")
+	cfg, err = config.LoadPanel(path)
+	if err != nil {
+		t.Fatalf("load env: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 3 || cfg.TrustedProxies[0] != "10.0.0.0/8" || cfg.TrustedProxies[1] != "::1" || cfg.TrustedProxies[2] != "192.168.1.1" {
+		t.Fatalf("unexpected env trusted proxies: %v", cfg.TrustedProxies)
+	}
+
+	// Invalid entry rejected.
+	t.Setenv("PANEL_TRUSTED_PROXIES", "10.0.0.0/8,not-an-ip")
+	if _, err := config.LoadPanel(""); err == nil {
+		t.Fatal("expected error for invalid PANEL_TRUSTED_PROXIES entry")
+	}
+	t.Setenv("PANEL_TRUSTED_PROXIES", "10.0.0.0/99")
+	if _, err := config.LoadPanel(""); err == nil {
+		t.Fatal("expected error for invalid PANEL_TRUSTED_PROXIES CIDR")
+	}
+}
+
 func TestLoadPanelAppKeySources(t *testing.T) {
 	t.Setenv("PANEL_APP_KEY", validAppKey)
 	cfg, err := config.LoadPanel("")

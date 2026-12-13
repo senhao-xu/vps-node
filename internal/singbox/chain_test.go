@@ -240,7 +240,10 @@ func TestRenderChainHTTP(t *testing.T) {
 	tlsExit := singbox.Node{
 		ID: 2, Protocol: singbox.ProtocolHTTP, Port: 8443,
 		Settings: map[string]any{"tls": map[string]any{"server_name": "http.exit.com"}},
-		Secret:   map[string]any{"certificate": "-----BEGIN CERTIFICATE-----\nc1\n-----END CERTIFICATE-----"},
+		Secret: map[string]any{
+			"certificate": "-----BEGIN CERTIFICATE-----\nc1\n-----END CERTIFICATE-----",
+			"private_key": "-----BEGIN PRIVATE KEY-----\nk1\n-----END PRIVATE KEY-----",
+		},
 	}
 	config, err = singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{
 		EntryNodeID: 1, EntryServerID: 3, Exit: tlsExit, DialAddress: "exit.example.com",
@@ -256,6 +259,25 @@ func TestRenderChainHTTP(t *testing.T) {
 	if cert, ok := tlsMap["certificate"].([]string); !ok || len(cert) != 3 {
 		t.Fatalf("stored exit certificate must be pinned, got %+v", tlsMap)
 	}
+
+	// Partial TLS on an HTTP exit (missing private_key or certificate or server_name)
+	// stays plaintext on the server side, so the chain outbound must match and omit tls.
+	for _, partial := range []singbox.Node{
+		{ID: 2, Protocol: singbox.ProtocolHTTP, Port: 8443, Settings: map[string]any{"tls": map[string]any{"server_name": "http.exit.com"}}},
+		{ID: 2, Protocol: singbox.ProtocolHTTP, Port: 8443, Settings: map[string]any{"tls": map[string]any{"server_name": "http.exit.com"}}, Secret: map[string]any{"certificate": "cert"}},
+		{ID: 2, Protocol: singbox.ProtocolHTTP, Port: 8443, Secret: map[string]any{"certificate": "cert", "private_key": "key"}},
+	} {
+		config, err = singbox.Render(testAppKey, []singbox.Node{entry}, []singbox.ChainExit{{
+			EntryNodeID: 1, EntryServerID: 3, Exit: partial, DialAddress: "exit.example.com",
+		}}, nil)
+		if err != nil {
+			t.Fatalf("render partial tls http chain: %v", err)
+		}
+		chain = config["outbounds"].([]map[string]any)[1]
+		if _, has := chain["tls"]; has {
+			t.Fatalf("partial tls http exit must omit outbound tls to match server plaintext, got %+v", chain)
+		}
+	}
 }
 
 func TestRenderRelayUsersInjected(t *testing.T) {
@@ -270,7 +292,10 @@ func TestRenderRelayUsersInjected(t *testing.T) {
 			privateKey, _ := testRealityKey(t)
 			node.Settings = map[string]any{"reality_settings": map[string]any{"server_name": "a.com"}}
 			node.Secret = map[string]any{"private_key": privateKey}
-		case singbox.ProtocolHysteria2, singbox.ProtocolAnyTLS, singbox.ProtocolSocks, singbox.ProtocolHTTP:
+		case singbox.ProtocolHysteria2, singbox.ProtocolAnyTLS:
+			node.Settings = map[string]any{"tls": map[string]any{"server_name": "a.com"}}
+			node.Secret = testTLSSecret
+		case singbox.ProtocolSocks, singbox.ProtocolHTTP:
 			node.Settings = map[string]any{"tls": map[string]any{"server_name": "a.com"}}
 		}
 		config, err := singbox.Render(testAppKey, []singbox.Node{node}, nil, nil)

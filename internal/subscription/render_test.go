@@ -788,3 +788,28 @@ func TestRenderIPv6ExtraEntry(t *testing.T) {
 		t.Fatalf("matching IPv6 address must not duplicate the entry, got %v", got)
 	}
 }
+
+func TestRenderVLESSRealityIncludesChromeFingerprint(t *testing.T) {
+	appKey := make([]byte, 32)
+	node := testNode(t, "vless")
+
+	encoded, err := RenderGeneral(appKey, User{UUID: "user-uuid"}, []Node{node})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := string(raw)
+	if !strings.Contains(link, "fp=chrome") {
+		t.Fatalf("vless reality share link must include fp=chrome: %q", link)
+	}
+	parsed, err := ParseShareURI(link)
+	if err != nil {
+		t.Fatalf("parse vless link %q: %v", link, err)
+	}
+	if parsed["client-fingerprint"] != "chrome" {
+		t.Fatalf("parsed client-fingerprint = %v, want chrome", parsed["client-fingerprint"])
+	}
+}

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
@@ -20,17 +19,17 @@ import (
 	"github.com/sagernet/sing/service"
 )
 
-var runtimeCacheSeq atomic.Uint64
-
 type Runtime struct {
 	mu              sync.Mutex
 	inst            *box.Box
 	tracker         *ConnTracker
 	pendingTrackers []*ConnTracker
+	retiredTraffic  map[Pair]Traffic
 	lastConfig      []byte
 	lastUsers       []UserRef
 	stopGen         uint64
 	cachePath       string
+	cacheTempDir    string
 	cachePathIsTemp bool
 }
 
@@ -149,9 +148,14 @@ func (r *Runtime) Stop() error {
 	r.tracker = nil
 	r.lastConfig = nil
 	r.lastUsers = nil
-	if r.cachePathIsTemp && r.cachePath != "" {
-		_ = os.Remove(r.cachePath)
+	if r.cachePathIsTemp {
+		if r.cacheTempDir != "" {
+			_ = os.RemoveAll(r.cacheTempDir)
+		} else if r.cachePath != "" {
+			_ = os.Remove(r.cachePath)
+		}
 		r.cachePath = ""
+		r.cacheTempDir = ""
 		r.cachePathIsTemp = false
 	}
 	return err
@@ -212,9 +216,19 @@ func (r *Runtime) DrainVisits() []Visit {
 		visits = append(visits, pt.drainVisits()...)
 		if live {
 			// Connections from a previous generation are still closing;
-			// keep the tracker for their remaining close records.
+			// keep the tracker for their remaining close records and traffic.
 			r.mu.Lock()
 			r.pendingTrackers = append(r.pendingTrackers, pt)
+			r.mu.Unlock()
+		} else if rem := pt.drainTraffic(); len(rem) > 0 {
+			// Preserve any undrained bytes from this idle retired tracker
+			// before dropping it so DrainTraffic never loses reload/teardown
+			// accounting.
+			r.mu.Lock()
+			if r.retiredTraffic == nil {
+				r.retiredTraffic = make(map[Pair]Traffic, len(rem))
+			}
+			addTrafficMap(r.retiredTraffic, rem)
 			r.mu.Unlock()
 		}
 	}
@@ -222,6 +236,42 @@ func (r *Runtime) DrainVisits() []Visit {
 		visits = append(visits, tracker.drainVisits()...)
 	}
 	return visits
+}
+
+// DrainTraffic returns incremental per-pair byte deltas accumulated since the
+// previous DrainTraffic call across both the active tracker and any retired
+// trackers (including retired trackers already pruned by DrainVisits).
+func (r *Runtime) DrainTraffic() map[Pair]Traffic {
+	r.mu.Lock()
+	acc := r.retiredTraffic
+	r.retiredTraffic = nil
+	pending := append([]*ConnTracker(nil), r.pendingTrackers...)
+	active := r.tracker
+	r.mu.Unlock()
+
+	if acc == nil {
+		acc = map[Pair]Traffic{}
+	}
+	for _, pt := range pending {
+		if delta := pt.drainTraffic(); len(delta) > 0 {
+			addTrafficMap(acc, delta)
+		}
+	}
+	if active != nil {
+		if delta := active.drainTraffic(); len(delta) > 0 {
+			addTrafficMap(acc, delta)
+		}
+	}
+	return acc
+}
+
+func addTrafficMap(dst, src map[Pair]Traffic) {
+	for pair, delta := range src {
+		cur := dst[pair]
+		cur.Upload += delta.Upload
+		cur.Download += delta.Download
+		dst[pair] = cur
+	}
 }
 
 // TrackersIdle reports whether every retired tracker has released all of its
@@ -256,12 +306,18 @@ func (r *Runtime) ensureCachePathLocked() string {
 	if stateDir := strings.TrimSpace(os.Getenv("STATE_DIRECTORY")); stateDir != "" {
 		if first, _, _ := strings.Cut(stateDir, ":"); first != "" {
 			r.cachePath = filepath.Join(first, "singbox-cache.db")
+			r.cacheTempDir = ""
 			r.cachePathIsTemp = false
 			return r.cachePath
 		}
 	}
-	seq := runtimeCacheSeq.Add(1)
-	r.cachePath = filepath.Join(os.TempDir(), fmt.Sprintf("panel-agent-singbox-%d-%d.db", os.Getpid(), seq))
+	dir, err := os.MkdirTemp("", "panel-agent-singbox-*")
+	if err != nil {
+		return ""
+	}
+	_ = os.Chmod(dir, 0o700)
+	r.cacheTempDir = dir
+	r.cachePath = filepath.Join(dir, "cache.db")
 	r.cachePathIsTemp = true
 	return r.cachePath
 }

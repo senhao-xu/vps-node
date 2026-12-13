@@ -19,6 +19,7 @@ else
     DEFAULT_DOWNLOAD_BASE="https://github.com/senhao-xu/vps-node/releases/download/v$PANEL_VERSION"
 fi
 PANEL_DOWNLOAD_BASE="${PANEL_DOWNLOAD_BASE:-$DEFAULT_DOWNLOAD_BASE}"
+PANEL_SHA256="${PANEL_SHA256:-}"
 PANEL_URL="${PANEL_URL:-}"
 SERVER_ID="${SERVER_ID:-}"
 AGENT_KEY="${AGENT_KEY:-}"
@@ -52,14 +53,55 @@ fi
 TARBALL="panel-agent-$PANEL_VERSION-linux-$ARCH.tar.gz"
 URL="$PANEL_DOWNLOAD_BASE/$TARBALL"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
+download() {
+    url="$1"
+    out="$2"
+    if command -v curl >/dev/null 2>&1; then
+        case "$url" in
+            https://*) curl -fsSL --proto '=https' --tlsv1.2 "$url" -o "$out" ;;
+            *) curl -fsSL "$url" -o "$out" ;;
+        esac
+    else
+        wget -qO "$out" "$url"
+    fi
+}
+
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        echo "neither sha256sum nor shasum found to verify checksum" >&2
+        return 1
+    fi
+}
 
 echo "downloading $URL"
-if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$URL" -o "$TMP/$TARBALL"
-else
-    wget -qO "$TMP/$TARBALL" "$URL"
+download "$URL" "$TMP/$TARBALL"
+
+EXPECTED_SHA256=""
+if [ -n "$PANEL_SHA256" ]; then
+    EXPECTED_SHA256=$(printf '%s' "$PANEL_SHA256" | tr 'A-F' 'a-f')
+elif download "$PANEL_DOWNLOAD_BASE/SHA256SUMS" "$TMP/SHA256SUMS" 2>/dev/null && [ -s "$TMP/SHA256SUMS" ]; then
+    EXPECTED_SHA256=$(awk -v f="$TARBALL" '$2 == f || $2 == ("*" f) { print $1; exit }' "$TMP/SHA256SUMS" | tr 'A-F' 'a-f')
+    if [ -z "$EXPECTED_SHA256" ]; then
+        echo "checksum for $TARBALL not found in SHA256SUMS" >&2
+        exit 1
+    fi
 fi
+
+if [ -n "$EXPECTED_SHA256" ]; then
+    ACTUAL_SHA256=$(sha256_file "$TMP/$TARBALL" | tr 'A-F' 'a-f')
+    if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+        echo "SHA-256 checksum mismatch for $TARBALL (expected $EXPECTED_SHA256, got $ACTUAL_SHA256)" >&2
+        exit 1
+    fi
+    echo "verified SHA-256 for $TARBALL"
+fi
+
 tar -xzf "$TMP/$TARBALL" -C "$TMP"
 
 install -m 0755 "$TMP/panel-agent" "$BIN_DIR/panel-agent"

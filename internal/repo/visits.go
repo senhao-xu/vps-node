@@ -71,6 +71,28 @@ func visitDay(t time.Time) int64 {
 	return time.Unix(t.Unix(), 0).UTC().Truncate(24 * time.Hour).Unix()
 }
 
+const (
+	// Keep each multi-row INSERT well below SQLite's SQLITE_MAX_VARIABLE_NUMBER (32766):
+	//   - visit_records carries 10 params/row       -> 3000 rows/chunk (30000)
+	//   - visit_daily_domains carries 8 params/row  -> 3500 rows/chunk (28000)
+	visitRecordChunkRows = 3000
+	visitDailyChunkRows  = 3500
+)
+
+type visitDailyKey struct {
+	day      int64
+	userID   int64
+	nodeID   int64
+	destHost string
+}
+
+type visitDailyAgg struct {
+	key      visitDailyKey
+	hits     int64
+	upload   int64
+	download int64
+}
+
 func (r *Repo) IngestVisitBatch(ctx context.Context, agentID, seq, serverID int64, records []NewVisitRecord) (int64, bool, error) {
 	var (
 		count     int64
@@ -86,24 +108,74 @@ func (r *Repo) IngestVisitBatch(ctx context.Context, agentID, seq, serverID int6
 		if !errors.Is(err, sql.ErrNoRows) {
 			return mapErr(err)
 		}
-		for _, rec := range records {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO visit_records (user_id, node_id, server_id, dest_host, dest_port, network, client_ip, upload, download, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				rec.UserID, rec.NodeID, serverID, rec.DestHost, rec.DestPort, rec.Network, rec.ClientIP, rec.Upload, rec.Download, rec.CreatedAt.Unix()); err != nil {
-				return mapErr(err)
+
+		// Chunked multi-row INSERT into visit_records while pre-aggregating
+		// daily domain rollups by (day, user_id, node_id, dest_host).
+		dailyIndex := make(map[visitDailyKey]int, len(records))
+		dailyRows := make([]visitDailyAgg, 0, len(records))
+		for start := 0; start < len(records); start += visitRecordChunkRows {
+			chunk := records[start:min(start+visitRecordChunkRows, len(records))]
+			var sb strings.Builder
+			args := make([]any, 0, len(chunk)*10)
+			for i, rec := range chunk {
+				if i > 0 {
+					sb.WriteByte(',')
+				}
+				sb.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				args = append(args, rec.UserID, rec.NodeID, serverID, rec.DestHost, rec.DestPort, rec.Network, rec.ClientIP, rec.Upload, rec.Download, rec.CreatedAt.Unix())
+
+				key := visitDailyKey{
+					day:      visitDay(rec.CreatedAt),
+					userID:   rec.UserID,
+					nodeID:   rec.NodeID,
+					destHost: rec.DestHost,
+				}
+				if idx, ok := dailyIndex[key]; ok {
+					dailyRows[idx].hits++
+					dailyRows[idx].upload += rec.Upload
+					dailyRows[idx].download += rec.Download
+				} else {
+					dailyIndex[key] = len(dailyRows)
+					dailyRows = append(dailyRows, visitDailyAgg{
+						key:      key,
+						hits:     1,
+						upload:   rec.Upload,
+						download: rec.Download,
+					})
+				}
 			}
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO visit_daily_domains (day, user_id, node_id, server_id, dest_host, hits, upload, download)
-				 VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-				 ON CONFLICT (day, user_id, node_id, dest_host) DO UPDATE SET
-				   hits = hits + 1,
-				   upload = upload + excluded.upload,
-				   download = download + excluded.download`,
-				visitDay(rec.CreatedAt), rec.UserID, rec.NodeID, serverID, rec.DestHost, rec.Upload, rec.Download); err != nil {
+				`INSERT INTO visit_records (user_id, node_id, server_id, dest_host, dest_port, network, client_ip, upload, download, created_at)
+				 VALUES `+sb.String(), args...); err != nil {
 				return mapErr(err)
 			}
 		}
+
+		// Chunked multi-row UPSERT into visit_daily_domains; server_id is
+		// written on first insert and ignored on conflict per contract.
+		for start := 0; start < len(dailyRows); start += visitDailyChunkRows {
+			chunk := dailyRows[start:min(start+visitDailyChunkRows, len(dailyRows))]
+			var sb strings.Builder
+			args := make([]any, 0, len(chunk)*8)
+			for i, agg := range chunk {
+				if i > 0 {
+					sb.WriteByte(',')
+				}
+				sb.WriteString("(?, ?, ?, ?, ?, ?, ?, ?)")
+				args = append(args, agg.key.day, agg.key.userID, agg.key.nodeID, serverID, agg.key.destHost, agg.hits, agg.upload, agg.download)
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO visit_daily_domains (day, user_id, node_id, server_id, dest_host, hits, upload, download)
+				 VALUES `+sb.String()+`
+				 ON CONFLICT (day, user_id, node_id, dest_host) DO UPDATE SET
+				   hits = hits + excluded.hits,
+				   upload = upload + excluded.upload,
+				   download = download + excluded.download`,
+				args...); err != nil {
+				return mapErr(err)
+			}
+		}
+
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO visit_batches (agent_id, seq, received_at, records) VALUES (?, ?, ?, ?)`,
 			agentID, seq, nowUnix(), len(records)); err != nil {

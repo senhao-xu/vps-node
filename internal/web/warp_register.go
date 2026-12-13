@@ -193,14 +193,11 @@ func mapWarpRegisterErr(err error) error {
 				Message: "cloudflare WARP /reg rate limited; retry later or import a wgcf profile",
 			}
 		}
-		if apiErr.Status >= 400 && apiErr.Status < 500 {
-			return &apiError{
-				Status:  apiErr.Status,
-				Code:    "validation",
-				Message: apiErr.Error(),
-			}
+		return &apiError{
+			Status:  http.StatusBadGateway,
+			Code:    "upstream_error",
+			Message: apiErr.Error(),
 		}
-		return errInternal(apiErr.Error())
 	}
 	return errInternal("cloudflare registration failed: " + err.Error())
 }

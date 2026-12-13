@@ -99,22 +99,26 @@ export const useOverviewStore = defineStore('overview', () => {
 
   function openEvents(isRetry = false) {
     if (eventsFailed || events || !polling) return
+    let receivedSnapshot = false
     events = openDashboardEvents({
       snapshot: (payload) => {
+        receivedSnapshot = true
         applySnapshot(payload)
         clearPollTimer()
       },
-      error: () => onEventsError(isRetry),
+      error: () => onEventsError(isRetry && !receivedSnapshot),
     })
   }
 
   function onEventsError(isRetry: boolean) {
     closeEvents()
-    if (polling) refreshAndSchedule()
+    if (!polling) return
+    refreshAndSchedule()
     if (isRetry) {
       eventsFailed = true
       return
     }
+    clearEventsRetryTimer()
     eventsRetryTimer = setTimeout(() => {
       eventsRetryTimer = null
       openEvents(true)
@@ -124,6 +128,7 @@ export const useOverviewStore = defineStore('overview', () => {
   function startPolling() {
     if (polling) return
     polling = true
+    eventsFailed = false
     document.addEventListener('visibilitychange', onVisibilityChange)
     if (!document.hidden) refreshAndSchedule()
     openEvents()
@@ -132,6 +137,7 @@ export const useOverviewStore = defineStore('overview', () => {
   function stopPolling() {
     if (!polling) return
     polling = false
+    eventsFailed = false
     clearPollTimer()
     clearEventsRetryTimer()
     closeEvents()

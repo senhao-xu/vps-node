@@ -280,7 +280,7 @@ function onNodeFilter(value: string) {
 }
 
 function onPeriodChange(value: PeriodValue) {
-  if (!value || value === topRange.value) return
+  if (!value || (!customRange.value && value === topRange.value)) return
   topRange.value = value
   customRange.value = false
   applyPeriodToInputs()

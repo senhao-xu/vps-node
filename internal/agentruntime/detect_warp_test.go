@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"vps-node/internal/agentclient"
 	kernelsingbox "vps-node/internal/kernel/singbox"
@@ -36,7 +38,7 @@ func TestWarpDetectorLiveAndFallback(t *testing.T) {
 			}
 			return nil, false, nil
 		},
-		dialEphemeral: func(cfg kernelsingbox.WarpProbeEndpoint) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
+		dialEphemeral: func(ctx context.Context, cfg kernelsingbox.WarpProbeEndpoint) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
 			ephCalls.Add(1)
 			dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, network, addr)
@@ -99,7 +101,7 @@ func TestWarpDetectorFailureCases(t *testing.T) {
 	d := &WarpDetector{
 		traceURL:    warpOffServer.URL,
 		insecureTLS: true,
-		dialEphemeral: func(cfg kernelsingbox.WarpProbeEndpoint) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
+		dialEphemeral: func(ctx context.Context, cfg kernelsingbox.WarpProbeEndpoint) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
 			return func(ctx context.Context, network, addr string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, network, addr)
 			}, func() {}, nil
@@ -125,7 +127,7 @@ func TestWarpDetectorFailureCases(t *testing.T) {
 	// Dial failure
 	dFail := &WarpDetector{
 		traceURL: warpOffServer.URL,
-		dialEphemeral: func(cfg kernelsingbox.WarpProbeEndpoint) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
+		dialEphemeral: func(ctx context.Context, cfg kernelsingbox.WarpProbeEndpoint) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
 			return nil, nil, errors.New("udp 2408 unreachable")
 		},
 	}
@@ -147,5 +149,115 @@ func TestWarpDetectorFailureCases(t *testing.T) {
 	_ = json.Unmarshal(items[0], &got)
 	if got.Status != "fail" || !strings.Contains(got.Error, "no longer exists") {
 		t.Fatalf("unexpected missing item: %+v", got)
+	}
+}
+
+func TestWarpDetectorConcurrentFallbackStartsOnceAndNoLeakOnCleanup(t *testing.T) {
+	// 1. Concurrent dialFn calls falling back to ephemeral must start only once
+	// and close exactly once on cleanup.
+	var startCalls atomic.Int32
+	var closeCalls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	d := &WarpDetector{
+		dialLive: func(ctx context.Context, tag, network, addr string) (net.Conn, bool, error) {
+			return nil, false, nil
+		},
+		dialEphemeral: func(ctx context.Context, cfg kernelsingbox.WarpProbeEndpoint) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
+			if startCalls.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c1, c2 := net.Pipe()
+				_ = c2.Close()
+				return c1, nil
+			}
+			return dial, func() { closeCalls.Add(1) }, nil
+		},
+	}
+
+	params := warpProbeParams{
+		AccountID:     1,
+		EndpointTag:   "warp-1",
+		Address:       []string{"172.16.0.2/32"},
+		PrivateKey:    "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
+		PeerPublicKey: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wSf1sQ=",
+	}
+	dialFn, cleanup, err := d.prepareDialer(context.Background(), params)
+	if err != nil {
+		t.Fatalf("prepareDialer: %v", err)
+	}
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			conn, err := dialFn(context.Background(), "tcp", "example.com:443")
+			if err != nil {
+				errs <- err
+				return
+			}
+			_ = conn.Close()
+		}()
+	}
+	<-started
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent dial failed: %v", err)
+	}
+	cleanup()
+	cleanup() // idempotent
+
+	if startCalls.Load() != 1 {
+		t.Fatalf("expected 1 ephemeral start across %d concurrent dials, got %d", workers, startCalls.Load())
+	}
+	if closeCalls.Load() != 1 {
+		t.Fatalf("expected 1 ephemeral close, got %d", closeCalls.Load())
+	}
+
+	// 2. If cleanup() runs while dialEphemeral is still in flight, the returned
+	// instance must be closed immediately and dial must fail with context.Canceled.
+	var leakClose atomic.Int32
+	inFlight := make(chan struct{})
+	finishStart := make(chan struct{})
+	d2 := &WarpDetector{
+		dialLive: func(ctx context.Context, tag, network, addr string) (net.Conn, bool, error) {
+			return nil, false, nil
+		},
+		dialEphemeral: func(ctx context.Context, cfg kernelsingbox.WarpProbeEndpoint) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
+			close(inFlight)
+			<-finishStart
+			dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return nil, errors.New("should not be dialed after cleanup")
+			}
+			return dial, func() { leakClose.Add(1) }, nil
+		},
+	}
+	dialFn2, cleanup2, err := d2.prepareDialer(context.Background(), params)
+	if err != nil {
+		t.Fatalf("prepareDialer 2: %v", err)
+	}
+	dialErrCh := make(chan error, 1)
+	go func() {
+		_, err := dialFn2(context.Background(), "tcp", "example.com:443")
+		dialErrCh <- err
+	}()
+	<-inFlight
+	cleanup2()
+	close(finishStart)
+
+	if err := <-dialErrCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("dial after concurrent cleanup must return context.Canceled, got %v", err)
+	}
+	if leakClose.Load() != 1 {
+		t.Fatalf("in-flight ephemeral instance must be closed immediately on cleanup, got %d closes", leakClose.Load())
 	}
 }

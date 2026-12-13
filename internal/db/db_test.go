@@ -33,8 +33,8 @@ func TestMigrateIdempotent(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 31 {
-		t.Fatalf("expected 31 applied migrations, got %d", count)
+	if count != 32 {
+		t.Fatalf("expected 32 applied migrations, got %d", count)
 	}
 
 	for _, table := range []string{
@@ -199,6 +199,14 @@ func TestSQLitePragmas(t *testing.T) {
 	}
 	if journalMode != "wal" {
 		t.Fatalf("expected journal_mode=wal, got %q", journalMode)
+	}
+
+	var synchronous int
+	if err := d.QueryRow(`PRAGMA synchronous`).Scan(&synchronous); err != nil {
+		t.Fatalf("read synchronous: %v", err)
+	}
+	if synchronous != 1 {
+		t.Fatalf("expected synchronous=1 (NORMAL), got %d", synchronous)
 	}
 }
 

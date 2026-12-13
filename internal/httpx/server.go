@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"strings"
@@ -15,9 +16,10 @@ type Server struct {
 }
 
 type ServerOptions struct {
-	Addr    string
-	Handler http.Handler
-	Logger  *slog.Logger
+	Addr        string
+	Handler     http.Handler
+	Logger      *slog.Logger
+	BaseContext func(net.Listener) context.Context
 }
 
 func NewServer(opts ServerOptions) *Server {
@@ -25,6 +27,7 @@ func NewServer(opts ServerOptions) *Server {
 		srv: &http.Server{
 			Addr:              opts.Addr,
 			Handler:           WrapHandler(opts.Handler, opts.Logger),
+			BaseContext:       opts.BaseContext,
 			ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout:       30 * time.Second,
 			WriteTimeout:      60 * time.Second,

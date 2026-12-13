@@ -789,3 +789,108 @@ func TestReversedIPAndCIDRCover(t *testing.T) {
 		t.Fatal("invalid CIDR must not match")
 	}
 }
+
+func TestBackRouteASNResolverDoHMOASAndValidation(t *testing.T) {
+	moasSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"Status":0,"Answer":[{"type":16,"data":"\"23456 4134 | 202.97.80.0/20 | CN | apnic | 1998-08-17\""}]}`)
+	}))
+	defer moasSrv.Close()
+
+	badASNSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"Status":0,"Answer":[{"type":16,"data":"\"-4134 99999999999 | 202.97.80.0/20 | CN\""}]}`)
+	}))
+	defer badASNSrv.Close()
+
+	resolver := &backRouteASNResolver{
+		whoisAddrs:  []string{"127.0.0.1:1"},
+		dohBases:    []string{badASNSrv.URL, moasSrv.URL},
+		whoisBudget: 50 * time.Millisecond,
+		dohBudget:   2 * time.Second,
+		dohQuery:    1 * time.Second,
+		parallel:    2,
+		cacheTTL:    time.Hour,
+	}
+	got := resolver.resolve(context.Background(), []string{"202.97.87.133"})
+	if got["202.97.87.133"] != "4134" {
+		t.Fatalf("MOAS DoH answer must resolve last uint32 ASN, got %v", got)
+	}
+}
+
+func TestBackRouteASNResolverBoundedReadsAndCacheCap(t *testing.T) {
+	// 1. Oversized DoH response (>64 KiB) is bounded and fails decode cleanly.
+	hugeDoH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"Status":0,"Padding":"%s","Answer":[{"type":16,"data":"\"4134 | 202.97.80.0/20 | CN\""}]}`,
+			strings.Repeat("x", maxDoHResponseBytes+4096))
+	}))
+	defer hugeDoH.Close()
+
+	resolver := &backRouteASNResolver{
+		whoisAddrs:  []string{"127.0.0.1:1"},
+		dohBases:    []string{hugeDoH.URL},
+		whoisBudget: 50 * time.Millisecond,
+		dohBudget:   2 * time.Second,
+		dohQuery:    1 * time.Second,
+		parallel:    2,
+		cacheTTL:    time.Hour,
+	}
+	if got := resolver.resolve(context.Background(), []string{"202.97.87.133"}); len(got) != 0 {
+		t.Fatalf("oversized DoH response must be truncated/rejected, got %v", got)
+	}
+
+	// 2. Oversized bulkWhois response (>256 KiB) is bounded to 256 KiB.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		scanner := bufio.NewScanner(conn)
+		for scanner.Scan() {
+			if scanner.Text() == "end" {
+				break
+			}
+		}
+		// Write >256 KiB of junk BEFORE the target line so the cap cuts it off.
+		_, _ = conn.Write([]byte(strings.Repeat("junk line\n", maxWhoisResponseBytes/10+100)))
+		_, _ = conn.Write([]byte("4134 | 202.97.87.133 | 202.97.80.0/20 | CN\n"))
+	}()
+	whoisRes := resolver.bulkWhois(context.Background(), ln.Addr().String(), []string{"202.97.87.133"})
+	if len(whoisRes) != 0 {
+		t.Fatalf("bulkWhois must stop reading past %d bytes, got %v", maxWhoisResponseBytes, whoisRes)
+	}
+
+	// 3. CacheStore prunes expired entries and enforces maxCache cap.
+	capped := &backRouteASNResolver{
+		cacheTTL: time.Hour,
+		maxCache: 3,
+	}
+	capped.cache = map[string]asnCacheEntry{
+		"1.1.1.1": {asn: "13335", expires: time.Now().Add(-time.Minute)}, // expired
+		"2.2.2.2": {asn: "2", expires: time.Now().Add(10 * time.Minute)},
+		"3.3.3.3": {asn: "3", expires: time.Now().Add(20 * time.Minute)},
+	}
+	// Inserting 4.4.4.4 should prune expired 1.1.1.1 first without evicting live entries.
+	capped.cacheStore("4.4.4.4", "4")
+	if _, ok := capped.cache["1.1.1.1"]; ok {
+		t.Fatal("expired entry must be pruned on cacheStore")
+	}
+	if len(capped.cache) != 3 {
+		t.Fatalf("cache size = %d, want 3", len(capped.cache))
+	}
+	// Inserting 5.5.5.5 when all 3 are live must evict the earliest-expiring entry (2.2.2.2).
+	capped.cacheStore("5.5.5.5", "5")
+	if len(capped.cache) != 3 {
+		t.Fatalf("cache size must stay capped at 3, got %d", len(capped.cache))
+	}
+	if _, ok := capped.cache["2.2.2.2"]; ok {
+		t.Fatal("oldest-expiring entry 2.2.2.2 must be evicted when cap is exceeded")
+	}
+	if capped.cache["5.5.5.5"].asn != "5" {
+		t.Fatalf("new entry must be stored, got %+v", capped.cache)
+	}
+}

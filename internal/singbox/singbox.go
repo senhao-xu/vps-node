@@ -235,6 +235,24 @@ func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (
 		inbounds = append(inbounds, inbound)
 		nodeByID[n.ID] = n
 	}
+	seenChains := make(map[int64]bool, len(chains))
+	for _, c := range chains {
+		if seenChains[c.EntryNodeID] {
+			return nil, fmt.Errorf("%w: duplicate chain exit for entry node %d", ErrUnrenderable, c.EntryNodeID)
+		}
+		seenChains[c.EntryNodeID] = true
+	}
+	seenWarps := make(map[int64]bool, len(warps))
+	for _, w := range warps {
+		if seenWarps[w.EntryNodeID] {
+			return nil, fmt.Errorf("%w: duplicate warp exit for entry node %d", ErrUnrenderable, w.EntryNodeID)
+		}
+		if seenChains[w.EntryNodeID] {
+			return nil, fmt.Errorf("%w: entry node %d cannot have both chain and warp exits", ErrUnrenderable, w.EntryNodeID)
+		}
+		seenWarps[w.EntryNodeID] = true
+	}
+
 	outbounds := []map[string]any{{"type": "direct", "tag": "direct"}}
 	var rules []map[string]any
 	for _, c := range chains {
@@ -327,7 +345,7 @@ func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (
 	if dnsNeeded {
 		config["dns"] = map[string]any{
 			"servers": []map[string]any{
-				{"type": "udp", "tag": "dns-direct", "server": "1.1.1.1"},
+				{"type": "local", "tag": "dns-direct"},
 			},
 			"final": "dns-direct",
 		}
@@ -344,9 +362,21 @@ func Render(appKey []byte, nodes []Node, chains []ChainExit, warps []WarpExit) (
 // packets); reserved carries Cloudflare's client_id bytes without which the
 // tunnel silently blackholes.
 func renderWarpEndpoint(w WarpExit) map[string]any {
+	peerAddress := strings.TrimSpace(w.PeerAddress)
+	if peerAddress == "" {
+		peerAddress = "engage.cloudflareclient.com"
+	}
+	peerPort := w.PeerPort
+	if peerPort <= 0 {
+		peerPort = 2408
+	}
+	mtu := w.MTU
+	if mtu <= 0 {
+		mtu = 1280
+	}
 	peer := map[string]any{
-		"address":     w.PeerAddress,
-		"port":        w.PeerPort,
+		"address":     peerAddress,
+		"port":        peerPort,
 		"public_key":  w.PeerPublicKey,
 		"allowed_ips": []string{"0.0.0.0/0", "::/0"},
 	}
@@ -359,7 +389,7 @@ func renderWarpEndpoint(w WarpExit) map[string]any {
 		"address":     w.Address,
 		"private_key": w.PrivateKey,
 		"peers":       []map[string]any{peer},
-		"mtu":         w.MTU,
+		"mtu":         mtu,
 	}
 	return endpoint
 }
@@ -509,6 +539,9 @@ func renderHysteria2(appKey []byte, n Node) (map[string]any, error) {
 	serverName := SettingString(SettingMap(n.Settings, "tls"), "server_name")
 	certificate := SettingString(n.Secret, "certificate")
 	privateKey := SettingString(n.Secret, "private_key")
+	if serverName == "" || certificate == "" || privateKey == "" {
+		return nil, fmt.Errorf("%w: node %d: missing hysteria2 tls material", ErrUnrenderable, n.ID)
+	}
 	users := make([]map[string]any, 0, len(n.Users)+len(n.Relays))
 	for _, u := range n.Users {
 		users = append(users, map[string]any{
@@ -522,11 +555,11 @@ func renderHysteria2(appKey []byte, n Node) (map[string]any, error) {
 			"password": DeriveRelayPassword(appKey, n.ID, relay.EntryServerID),
 		})
 	}
-	tls := map[string]any{"enabled": true}
-	if serverName != "" && certificate != "" && privateKey != "" {
-		tls["server_name"] = serverName
-		tls["certificate"] = strings.Split(certificate, "\n")
-		tls["key"] = strings.Split(privateKey, "\n")
+	tls := map[string]any{
+		"enabled":     true,
+		"server_name": serverName,
+		"certificate": strings.Split(certificate, "\n"),
+		"key":         strings.Split(privateKey, "\n"),
 	}
 	inbound := map[string]any{
 		"type":        ProtocolHysteria2,
@@ -559,6 +592,9 @@ func renderAnyTLS(appKey []byte, n Node) (map[string]any, error) {
 	serverName := SettingString(SettingMap(n.Settings, "tls"), "server_name")
 	certificate := SettingString(n.Secret, "certificate")
 	privateKey := SettingString(n.Secret, "private_key")
+	if serverName == "" || certificate == "" || privateKey == "" {
+		return nil, fmt.Errorf("%w: node %d: missing anytls tls material", ErrUnrenderable, n.ID)
+	}
 	users := make([]map[string]any, 0, len(n.Users)+len(n.Relays))
 	for _, u := range n.Users {
 		users = append(users, map[string]any{
@@ -572,11 +608,11 @@ func renderAnyTLS(appKey []byte, n Node) (map[string]any, error) {
 			"password": DeriveRelayPassword(appKey, n.ID, relay.EntryServerID),
 		})
 	}
-	tls := map[string]any{"enabled": true}
-	if serverName != "" && certificate != "" && privateKey != "" {
-		tls["server_name"] = serverName
-		tls["certificate"] = strings.Split(certificate, "\n")
-		tls["key"] = strings.Split(privateKey, "\n")
+	tls := map[string]any{
+		"enabled":     true,
+		"server_name": serverName,
+		"certificate": strings.Split(certificate, "\n"),
+		"key":         strings.Split(privateKey, "\n"),
 	}
 	inbound := map[string]any{
 		"type":        ProtocolAnyTLS,
@@ -881,26 +917,20 @@ func renderSOCKSOutbound(appKey []byte, c ChainExit, tag string) (map[string]any
 }
 
 // httpChainTLS builds the optional client TLS block for an HTTP exit outbound.
-// It returns nil for a plaintext exit. Unlike chainTLS (hysteria2/anytls, which
-// always speak TLS) HTTP TLS is opt-in, so the block is omitted unless the exit
-// carries a server name or certificate. A stored certificate is pinned;
-// otherwise the handshake falls back to insecure.
+// It returns nil for a plaintext exit. The completeness gate matches
+// httpServerTLS so a partially configured exit stays plaintext on both ends.
 func httpChainTLS(n Node) map[string]any {
 	serverName := SettingString(SettingMap(n.Settings, "tls"), "server_name")
 	certificate := SettingString(n.Secret, "certificate")
-	if serverName == "" && certificate == "" {
+	privateKey := SettingString(n.Secret, "private_key")
+	if serverName == "" || certificate == "" || privateKey == "" {
 		return nil
 	}
-	tls := map[string]any{"enabled": true}
-	if serverName != "" {
-		tls["server_name"] = serverName
+	return map[string]any{
+		"enabled":     true,
+		"server_name": serverName,
+		"certificate": strings.Split(certificate, "\n"),
 	}
-	if certificate != "" {
-		tls["certificate"] = strings.Split(certificate, "\n")
-	} else {
-		tls["insecure"] = true
-	}
-	return tls
 }
 
 func renderHTTPOutbound(appKey []byte, c ChainExit, tag string) (map[string]any, error) {

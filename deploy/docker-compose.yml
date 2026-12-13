@@ -16,6 +16,7 @@ services:
       PANEL_APP_KEY: "${PANEL_APP_KEY:-}"
       PANEL_ADMIN_USER: ${PANEL_ADMIN_USER:-admin}
       PANEL_ADMIN_PASSWORD: "${PANEL_ADMIN_PASSWORD:-admin}"
+      PANEL_SECURE_COOKIES: "${PANEL_SECURE_COOKIES:-false}"
       PANEL_LOG_LEVEL: ${PANEL_LOG_LEVEL:-info}
     volumes:
       - panel-data:/data
@@ -49,4 +50,5 @@ volumes:
 #   caddy-data:
 #   caddy-config:
 #
-# When Caddy is enabled, remove the panel "ports" mapping so :8080 is not exposed directly.
+# When Caddy is enabled, remove the panel "ports" mapping so :8080 is not exposed directly,
+# and set PANEL_SECURE_COOKIES=true in .env so session cookies carry the Secure attribute.

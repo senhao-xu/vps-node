@@ -52,6 +52,17 @@ func TestWarpAccountCRUD(t *testing.T) {
 		t.Fatalf("patch must apply: %+v", acc)
 	}
 
+	// Omitting both acc.SecretEnc and secretEnc must preserve the stored secret.
+	patchNoSecret := warpAccountFixture("acc-1-keep-secret")
+	patchNoSecret.SecretEnc = nil
+	if err := r.UpdateWarpAccountAndBump(ctx, id, patchNoSecret, nil, nil); err != nil {
+		t.Fatalf("update without secret: %v", err)
+	}
+	acc, _ = r.GetWarpAccount(ctx, id)
+	if acc.Name != "acc-1-keep-secret" || len(acc.SecretEnc) != 1 || acc.SecretEnc[0] != 9 {
+		t.Fatalf("nil secret must preserve existing secret_enc: %+v", acc)
+	}
+
 	if err := r.SetWarpAccountStatus(ctx, id, repo.WarpAccountStatusActive); err != nil {
 		t.Fatalf("status: %v", err)
 	}

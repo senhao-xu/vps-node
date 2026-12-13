@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-tun"
@@ -111,10 +112,11 @@ func inboundTag(protocol string, id int64) string {
 type ConnTracker struct {
 	table *Table
 
-	mu     sync.Mutex
-	nextID uint64
-	pairs  map[Pair]*pairCounters
-	live   map[uint64]*connEntry
+	mu      sync.Mutex
+	nextID  uint64
+	pairs   map[Pair]*pairCounters
+	drained map[Pair]Traffic
+	live    map[uint64]*connEntry
 
 	visitMu       sync.Mutex
 	visits        []Visit
@@ -123,9 +125,10 @@ type ConnTracker struct {
 
 func NewConnTracker(users []UserRef) *ConnTracker {
 	return &ConnTracker{
-		table: buildTable(users),
-		pairs: map[Pair]*pairCounters{},
-		live:  map[uint64]*connEntry{},
+		table:   buildTable(users),
+		pairs:   map[Pair]*pairCounters{},
+		drained: map[Pair]Traffic{},
+		live:    map[uint64]*connEntry{},
 	}
 }
 
@@ -227,10 +230,57 @@ func destinationHost(destination M.Socksaddr) string {
 		host = destination.Addr.Unmap().String()
 	}
 	host = strings.ToLower(strings.TrimSpace(host))
-	if len(host) > maxVisitHost {
-		host = host[:maxVisitHost]
+	return truncateUTF8(host, maxVisitHost)
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
 	}
-	return host
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for i, r := range s {
+		size := utf8.RuneLen(r)
+		if i+size > maxBytes {
+			break
+		}
+		n = i + size
+	}
+	return s[:n]
+}
+
+// drainTraffic returns incremental per-pair byte deltas since the previous
+// drainTraffic call on this tracker. Counters are monotonic per tracker, so
+// repeated drains never double-count.
+func (t *ConnTracker) drainTraffic() map[Pair]Traffic {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.pairs) == 0 {
+		return nil
+	}
+	var deltas map[Pair]Traffic
+	for pair, counters := range t.pairs {
+		cur := Traffic{
+			Upload:   counters.upload.Load(),
+			Download: counters.download.Load(),
+		}
+		prev := t.drained[pair]
+		up := cur.Upload - prev.Upload
+		down := cur.Download - prev.Download
+		if up > 0 || down > 0 {
+			if deltas == nil {
+				deltas = make(map[Pair]Traffic, len(t.pairs))
+			}
+			deltas[pair] = Traffic{Upload: up, Download: down}
+			t.drained[pair] = cur
+		}
+	}
+	return deltas
 }
 
 func (t *ConnTracker) release(e *connEntry) {

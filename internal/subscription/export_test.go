@@ -34,6 +34,7 @@ func TestRenderProxyShareLinkRoundTrip(t *testing.T) {
 		"vless-plain": "vless://uuid-3@v3.example.com:80?type=tcp&security=none#vless-plain",
 		"trojan":      "trojan://t%3Apass%40x@t.example.com:443?sni=t.example.com&type=grpc&serviceName=grpc-svc&fp=chrome&allowInsecure=1#trojan-grpc",
 		"hysteria2":   "hysteria2://hy-pass@h.example.com:443?sni=h.example.com&insecure=1&obfs=salamander&obfs-password=ob&p&mport=20000-50000#hy2",
+		"hy2-pinned":  "hysteria2://hy-pass@h.example.com:443?insecure=1&sni=h.example.com&pinSHA256=AA:BB:CC:DD:EE:FF#hy2-pin",
 		"anytls":      "anytls://at-pass@a.example.com:443?sni=a.example.com&insecure=1#anytls",
 		"socks5":      "socks://" + base64.RawURLEncoding.EncodeToString([]byte("user:pass")) + "@s.example.com:1080#socks",
 		"socks-anon":  "socks://anon.example.com:1080#socks-anon",
@@ -150,6 +151,15 @@ func TestRenderProxyShareLinkRejectsUnusableProxies(t *testing.T) {
 		{"trojan missing password", map[string]any{"name": "s", "type": "trojan", "server": "s.example.com", "port": 1}},
 		{"hysteria2 missing password", map[string]any{"name": "s", "type": "hysteria2", "server": "s.example.com", "port": 1}},
 		{"anytls missing password", map[string]any{"name": "s", "type": "anytls", "server": "s.example.com", "port": 1}},
+		{"server with newline", map[string]any{"name": "s", "type": "ss", "server": "a.example.com\nvless://evil", "port": 443, "cipher": "aes-128-gcm", "password": "p"}},
+		{"server with cr", map[string]any{"name": "s", "type": "ss", "server": "a.example.com\r", "port": 443, "cipher": "aes-128-gcm", "password": "p"}},
+		{"server with nul", map[string]any{"name": "s", "type": "ss", "server": "a.example.com\x00", "port": 443, "cipher": "aes-128-gcm", "password": "p"}},
+		{"server with space", map[string]any{"name": "s", "type": "ss", "server": "a.example.com b", "port": 443, "cipher": "aes-128-gcm", "password": "p"}},
+		{"server with at", map[string]any{"name": "s", "type": "vless", "server": "evil@good.example.com", "port": 443, "uuid": "u"}},
+		{"server with query", map[string]any{"name": "s", "type": "trojan", "server": "a.example.com?x=1", "port": 443, "password": "p"}},
+		{"server with hash", map[string]any{"name": "s", "type": "trojan", "server": "a.example.com#frag", "port": 443, "password": "p"}},
+		{"server with slash", map[string]any{"name": "s", "type": "trojan", "server": "a.example.com/path", "port": 443, "password": "p"}},
+		{"hysteria2 invalid fingerprint", map[string]any{"name": "s", "type": "hysteria2", "server": "h.example.com", "port": 443, "password": "p", "fingerprint": "AA:BB&insecure=0\n#x"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -202,5 +212,48 @@ func TestRenderGeneralLinksMergedWithoutProxiesUnchanged(t *testing.T) {
 	}
 	if plain != base64.StdEncoding.EncodeToString([]byte("")) {
 		t.Fatalf("no nodes and no custom entries must render empty output: %q", plain)
+	}
+}
+
+func TestRenderProxyShareLinkEscapesFragmentAndPreventsLineInjection(t *testing.T) {
+	evilName := "HK #1 / 50% off\nvless://injected@evil.example.com:443#evil"
+	proxies := []map[string]any{
+		{"name": evilName, "type": "ss", "server": "a.example.com", "port": 8388, "cipher": "aes-128-gcm", "password": "p"},
+		{"name": evilName, "type": "vless", "server": "a.example.com", "port": 443, "uuid": "u-1"},
+		{"name": evilName, "type": "trojan", "server": "a.example.com", "port": 443, "password": "p"},
+		{"name": evilName, "type": "hysteria2", "server": "a.example.com", "port": 443, "password": "p", "sni": "a.example.com", "fingerprint": "AA:BB:CC"},
+		{"name": evilName, "type": "anytls", "server": "a.example.com", "port": 443, "password": "p", "sni": "a.example.com"},
+		{"name": evilName, "type": "socks5", "server": "a.example.com", "port": 1080, "username": "u", "password": "p"},
+		{"name": evilName, "type": "http", "server": "a.example.com", "port": 8080, "username": "u", "password": "p"},
+		{"name": evilName, "type": "vmess", "server": "a.example.com", "port": 443, "uuid": "u-1"},
+	}
+
+	for _, p := range proxies {
+		typ := p["type"].(string)
+		t.Run(typ, func(t *testing.T) {
+			link, err := RenderProxyShareLink(p)
+			if err != nil {
+				t.Fatalf("render %s: %v", typ, err)
+			}
+			if strings.ContainsAny(link, "\r\n") {
+				t.Fatalf("%s share link must not contain raw newlines: %q", typ, link)
+			}
+			if typ != "vmess" && strings.Contains(link, " ") {
+				t.Fatalf("%s share link fragment must be percent-escaped: %q", typ, link)
+			}
+			if typ == "hysteria2" && !strings.Contains(link, "pinSHA256=AA:BB:CC") {
+				t.Fatalf("hysteria2 share link must preserve unencoded colons in pinSHA256: %q", link)
+			}
+			parsed, err := ParseShareURI(link)
+			if err != nil {
+				t.Fatalf("re-parse %s link %q: %v", typ, link, err)
+			}
+			if parsed["name"] != evilName {
+				t.Fatalf("%s round-trip name mismatch: got %q want %q", typ, parsed["name"], evilName)
+			}
+			if typ == "hysteria2" && parsed["fingerprint"] != "AA:BB:CC" {
+				t.Fatalf("hysteria2 fingerprint did not round-trip: %v", parsed)
+			}
+		})
 	}
 }

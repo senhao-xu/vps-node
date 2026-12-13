@@ -169,6 +169,12 @@ func TestNetCoffeeFailurePaths(t *testing.T) {
 	if _, err := d.Run(ctx, nil); err == nil {
 		t.Fatal("lookup without ip must fail")
 	}
+
+	traceInvalidIP := stubServer(t, http.StatusOK, "ip=../../etc/passwd\n")
+	d = testIPDetector(traceInvalidIP.URL, lookup.URL+"/", "http://unused.invalid/x", "https://unused.invalid/y", "https://unused.invalid/z")
+	if _, err := d.Run(ctx, nil); err == nil || !strings.Contains(err.Error(), "invalid ip") {
+		t.Fatalf("trace returning non-IP must fail validation, got %v", err)
+	}
 }
 
 func TestIPApiComNormalization(t *testing.T) {
@@ -402,5 +408,49 @@ func TestIPDetectorImplementsDetector(t *testing.T) {
 	var d Detector = NewIPDetector()
 	if d.Type() != "ip" {
 		t.Fatalf("detector type = %q, want ip", d.Type())
+	}
+}
+
+type failingRoundTripper struct{}
+
+func (failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, net.ErrClosed
+}
+
+func TestIPDetectorUsesTCP4AndRejectsEmptyIPs(t *testing.T) {
+	ctx := context.Background()
+
+	// Empty IP responses from ippure / ip2location / ip-api must fail.
+	emptyIppure := stubServer(t, http.StatusOK, `{"asn":1,"countryCode":"US"}`)
+	d := testIPDetector("", "", "", emptyIppure.URL, "")
+	if _, err := d.Run(ctx, json.RawMessage(`{"source":"ippure.com"}`)); err == nil {
+		t.Fatal("ippure without ip must error")
+	}
+
+	emptyIP2Loc := stubServer(t, http.StatusOK, `{"country_code":"US"}`)
+	d = testIPDetector("", "", "", "", emptyIP2Loc.URL)
+	if _, err := d.Run(ctx, json.RawMessage(`{"source":"ip2location.io"}`)); err == nil {
+		t.Fatal("ip2location without ip must error")
+	}
+
+	emptyIPApi := stubServer(t, http.StatusOK, `{"status":"success","countryCode":"US"}`)
+	d = testIPDetector("", "", emptyIPApi.URL, "", "")
+	if _, err := d.Run(ctx, json.RawMessage(`{"source":"ip-api.com"}`)); err == nil {
+		t.Fatal("ip-api without query ip must error")
+	}
+
+	// Sabotage d.plain so ip-api.com, ippure.com, and ip2location.io prove they
+	// all use the IPv4-pinned d.tcp4 client.
+	ipapi := stubServer(t, http.StatusOK, `{"status":"success","countryCode":"US","query":"198.51.100.1"}`)
+	ippure := stubServer(t, http.StatusOK, `{"ip":"198.51.100.2","countryCode":"US"}`)
+	ip2loc := stubServer(t, http.StatusOK, `{"ip":"198.51.100.3","country_code":"US"}`)
+	d = testIPDetector("", "", ipapi.URL, ippure.URL, ip2loc.URL)
+	d.plain = &http.Client{Transport: failingRoundTripper{}}
+
+	for _, src := range []string{IPSourceIPApiCom, IPSourceIppure, IPSourceIP2Location} {
+		items := runIPDetector(t, d, json.RawMessage(`{"source":"`+src+`"}`))
+		if len(items) != 1 || items[0].IP == "" {
+			t.Fatalf("source %s must use tcp4 client, got %+v", src, items)
+		}
 	}
 }

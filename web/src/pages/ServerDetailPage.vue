@@ -158,12 +158,15 @@ async function generateAgentKeyNow() {
   generatingAgentKey.value = true
   agentKeyError.value = ''
   try {
-    agentKey.value = (await generateAgentKey(current.id)).agent_key
+    const nextKey = (await generateAgentKey(current.id)).agent_key
+    if (serverId.value !== current.id) return
+    agentKey.value = nextKey
     toast.show('已生成新的 Agent Key', 'success')
   } catch (err) {
+    if (serverId.value !== current.id) return
     agentKeyError.value = errorMessage(err)
   } finally {
-    generatingAgentKey.value = false
+    if (serverId.value === current.id) generatingAgentKey.value = false
   }
 }
 
@@ -173,13 +176,16 @@ async function confirmResetAgentKey() {
   resettingAgentKey.value = true
   agentKeyError.value = ''
   try {
-    agentKey.value = (await generateAgentKey(current.id)).agent_key
+    const nextKey = (await generateAgentKey(current.id)).agent_key
+    if (serverId.value !== current.id) return
+    agentKey.value = nextKey
     showResetKeyConfirm.value = false
     toast.show('Agent Key 已重置，请同步更新节点配置')
   } catch (err) {
+    if (serverId.value !== current.id) return
     agentKeyError.value = errorMessage(err)
   } finally {
-    resettingAgentKey.value = false
+    if (serverId.value === current.id) resettingAgentKey.value = false
   }
 }
 
@@ -217,6 +223,9 @@ async function confirmDeleteNode() {
 }
 
 watch(serverId, () => {
+  generatingAgentKey.value = false
+  resettingAgentKey.value = false
+  showResetKeyConfirm.value = false
   resetSession()
   syncTabFromQuery()
   void load().then(() => {

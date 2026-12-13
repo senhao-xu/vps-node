@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -288,6 +290,77 @@ func TestLimiterBoundsEntriesAndPrunesExpired(t *testing.T) {
 	if got := len(l.entries); got != 1 {
 		t.Fatalf("expected expired entries to be pruned, got %d", got)
 	}
+}
+
+func TestLimiterBeginPreventsConcurrentBurstBypass(t *testing.T) {
+	const maxAttempts = 5
+	const burst = 32
+	l := NewLimiter(maxAttempts, time.Minute, time.Minute)
+	now := time.Now()
+	key := "1.2.3.4|admin"
+
+	var allowed atomic.Int32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if !l.Begin(key, now) {
+				return
+			}
+			allowed.Add(1)
+			// Simulate slow password verification before recording failure.
+			time.Sleep(10 * time.Millisecond)
+			l.FailAttempt(key, now)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if got := allowed.Load(); got != maxAttempts {
+		t.Fatalf("concurrent burst allowed %d attempts, want exactly %d", got, maxAttempts)
+	}
+	if !l.Blocked(key, now.Add(time.Second)) {
+		t.Fatal("key must be locked out after failed burst")
+	}
+	if l.Begin(key, now.Add(time.Second)) {
+		t.Fatal("Begin must reject while locked out")
+	}
+	if !l.Begin(key, now.Add(2*time.Minute)) {
+		t.Fatal("Begin must succeed after lockout expires")
+	}
+	l.SucceedAttempt(key)
+	if l.Blocked(key, now.Add(2*time.Minute)) {
+		t.Fatal("SucceedAttempt must leave key unblocked")
+	}
+}
+
+func TestLimiterReleaseFreesSlotWithoutCountingFailure(t *testing.T) {
+	l := NewLimiter(2, time.Minute, time.Minute)
+	now := time.Now()
+	key := "1.2.3.4|admin"
+
+	if !l.Begin(key, now) {
+		t.Fatal("first Begin must succeed")
+	}
+	if !l.Begin(key, now) {
+		t.Fatal("second Begin must succeed")
+	}
+	if l.Begin(key, now) {
+		t.Fatal("third concurrent Begin must be blocked")
+	}
+	l.Release(key)
+	l.Release(key)
+
+	if l.Blocked(key, now) {
+		t.Fatal("released slots must not block")
+	}
+	if !l.Begin(key, now) {
+		t.Fatal("Begin after Release must succeed")
+	}
+	l.SucceedAttempt(key)
 }
 
 func TestSameOriginRequest(t *testing.T) {
