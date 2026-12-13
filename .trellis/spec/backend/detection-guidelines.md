@@ -14,6 +14,7 @@
 - Panel agent routes: `GET /api/agent/detections/pending`, `POST /api/agent/detection-results` (handlers in `internal/web/agent_detection.go`).
 - Panel admin routes: `POST /api/servers/:id/detections/:type/run`, `GET /api/servers/:id/detections` (handlers in `internal/web/detection_admin.go`).
 - Repo: `internal/repo/detection.go` — runs CRUD + per-type snapshot upserts. One snapshot table per type, PK `(server_id, <dimension key>)`, latest-value only.
+- Types today: `ip`, `unlock`, `back_route`, `sni` (REALITY handshake-target probing; default host pool per server country lives in `internal/web/sni_candidates.go`, the agent probe in `internal/agentruntime/detect_sni.go` computes `ok`/`warn`/`fail` itself — the panel stores the verdict verbatim).
 
 ### 3. Contracts
 - Lifecycle: admin creates a `pending` run (tx: insert run + `epoch=epoch+1` in `server_detection_epochs`) → agent heartbeat sees `detection_epoch` > applied → pulls pending → executes (concurrency ≤2, per-run 90s timeout) → reports once → panel transitions `running → completed|failed` and upserts snapshots in ONE tx (`CompleteIPDetectionRun` pattern). Duplicate reports hit terminal-state no-op → `{"accepted":false}` 200.

@@ -666,6 +666,7 @@ async function submit() {
           v-model:server-port="vlessServerPort"
           v-model:short-id="vlessShortId"
           :is-edit="isEdit"
+          :server-id="props.serverId ?? (serverChoice ?? undefined)"
           :submitting="submitting"
           @error="error = $event"
         />

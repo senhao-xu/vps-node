@@ -511,10 +511,39 @@ func toBackRouteDetectionDTO(res repo.BackRouteResult) backRouteDetectionDTO {
 	}
 }
 
+type sniDetectionDTO struct {
+	Host         string  `json:"host"`
+	Status       string  `json:"status"`
+	TLSVersion   string  `json:"tls_version"`
+	ALPN         string  `json:"alpn"`
+	HTTPStatus   int     `json:"http_status"`
+	RedirectHost string  `json:"redirect_host"`
+	CDN          string  `json:"cdn"`
+	Notes        string  `json:"notes"`
+	RTTMS        float64 `json:"rtt_ms"`
+	DetectedAt   *string `json:"detected_at"`
+}
+
+func toSNIDetectionDTO(res repo.SNIResult) sniDetectionDTO {
+	return sniDetectionDTO{
+		Host:         res.Host,
+		Status:       res.Status,
+		TLSVersion:   res.TLSVersion,
+		ALPN:         res.ALPN,
+		HTTPStatus:   res.HTTPStatus,
+		RedirectHost: res.RedirectHost,
+		CDN:          res.CDN,
+		Notes:        res.Notes,
+		RTTMS:        res.RTTMS,
+		DetectedAt:   rfc3339UnixPtr(res.DetectedAt),
+	}
+}
+
 type detectionsDTO struct {
 	Epoch     int64                   `json:"epoch"`
 	Runs      []detectionRunDTO       `json:"runs"`
 	IP        []ipDetectionDTO        `json:"ip"`
 	Unlock    []unlockDetectionDTO    `json:"unlock"`
 	BackRoute []backRouteDetectionDTO `json:"back_route"`
+	SNI       []sniDetectionDTO       `json:"sni"`
 }

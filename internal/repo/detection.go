@@ -10,6 +10,7 @@ const (
 	DetectionTypeIP        = "ip"
 	DetectionTypeUnlock    = "unlock"
 	DetectionTypeBackRoute = "back_route"
+	DetectionTypeSNI       = "sni"
 
 	DetectionStatePending   = "pending"
 	DetectionStateRunning   = "running"
@@ -470,6 +471,112 @@ func (r *Repo) ListBackRouteDetectionResults(ctx context.Context, serverID int64
 		var res BackRouteResult
 		var detectedAt int64
 		if err := rows.Scan(&res.ServerID, &res.City, &res.Telecom, &res.Unicom, &res.Mobile, &detectedAt); err != nil {
+			return nil, mapErr(err)
+		}
+		res.DetectedAt = toTime(detectedAt)
+		results = append(results, res)
+	}
+	return results, rows.Err()
+}
+
+type SNIResult struct {
+	ServerID     int64
+	Host         string
+	Status       string
+	TLSVersion   string
+	ALPN         string
+	HTTPStatus   int
+	RedirectHost string
+	CDN          string
+	Notes        string
+	RTTMS        float64
+	DetectedAt   time.Time
+}
+
+func upsertSNIDetectionRow(ctx context.Context, db execer, serverID int64, res SNIResult, detectedAt time.Time) error {
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO sni_detection_results
+		 (server_id, host, status, tls_version, alpn, http_status, redirect_host, cdn, notes, rtt_ms, detected_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (server_id, host) DO UPDATE SET
+		   status = excluded.status, tls_version = excluded.tls_version, alpn = excluded.alpn,
+		   http_status = excluded.http_status, redirect_host = excluded.redirect_host,
+		   cdn = excluded.cdn, notes = excluded.notes, rtt_ms = excluded.rtt_ms,
+		   detected_at = excluded.detected_at`,
+		serverID, res.Host, res.Status, res.TLSVersion, res.ALPN, res.HTTPStatus,
+		res.RedirectHost, res.CDN, res.Notes, res.RTTMS, detectedAt.Unix())
+	return mapErr(err)
+}
+
+func (r *Repo) UpsertSNIDetectionResults(ctx context.Context, serverID int64, results []SNIResult, detectedAt time.Time) error {
+	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		for _, res := range results {
+			if err := upsertSNIDetectionRow(ctx, tx, serverID, res, detectedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// CompleteSNIDetectionRun claims the run, stores the host snapshots and moves
+// the run to its terminal state in one transaction. It reports false when the
+// run was already terminal, in which case nothing is written.
+func (r *Repo) CompleteSNIDetectionRun(ctx context.Context, run DetectionRun, results []SNIResult, detectedAt time.Time, errMsg string, now time.Time) (bool, error) {
+	terminal := DetectionStateCompleted
+	if errMsg != "" {
+		terminal = DetectionStateFailed
+	}
+	applied := false
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		var state string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT state FROM detection_runs WHERE id = ?`, run.ID).Scan(&state); err != nil {
+			return mapErr(err)
+		}
+		if state == DetectionStateCompleted || state == DetectionStateFailed {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE detection_runs SET state = 'running', started_at = ? WHERE id = ? AND state = 'pending'`,
+			now.Unix(), run.ID); err != nil {
+			return mapErr(err)
+		}
+		if errMsg == "" {
+			for _, res := range results {
+				if err := upsertSNIDetectionRow(ctx, tx, run.ServerID, res, detectedAt); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE detection_runs SET state = ?, error = ?, finished_at = ? WHERE id = ? AND state IN ('pending', 'running')`,
+			terminal, errMsg, detectedAt.Unix(), run.ID); err != nil {
+			return mapErr(err)
+		}
+		applied = true
+		return nil
+	})
+	return applied, err
+}
+
+func (r *Repo) ListSNIDetectionResults(ctx context.Context, serverID int64) ([]SNIResult, error) {
+	rows, err := r.DB.QueryContext(ctx,
+		`SELECT server_id, host, status, tls_version, alpn, http_status, redirect_host, cdn, notes, rtt_ms, detected_at
+		 FROM sni_detection_results WHERE server_id = ?
+		 ORDER BY CASE status WHEN 'ok' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END, rtt_ms, host`,
+		serverID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	results := []SNIResult{}
+	for rows.Next() {
+		var res SNIResult
+		var detectedAt int64
+		if err := rows.Scan(&res.ServerID, &res.Host, &res.Status, &res.TLSVersion, &res.ALPN,
+			&res.HTTPStatus, &res.RedirectHost, &res.CDN, &res.Notes, &res.RTTMS, &detectedAt); err != nil {
 			return nil, mapErr(err)
 		}
 		res.DetectedAt = toTime(detectedAt)

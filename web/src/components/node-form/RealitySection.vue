@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { generateRealityKeypair } from '@/api/nodes'
-import { errorMessage } from '@/api/http'
+import { getServerDetections, runServerDetection } from '@/api/detections'
+import { ApiError, errorMessage } from '@/api/http'
+import type { SNIDetectionResult } from '@/api/types'
+import { sniCDNLabel } from '@/utils/labels'
 import CopyText from '@/components/CopyText.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 
@@ -9,6 +12,8 @@ const props = defineProps<{
   isEdit: boolean
   /** 对话框提交中时禁用“一键生成”按钮（与原实现一致）。 */
   submitting: boolean
+  /** 节点所属服务器；缺省（创建时未选定服务器）则禁用推荐。 */
+  serverId?: number
 }>()
 
 const emit = defineEmits<{
@@ -38,6 +43,119 @@ async function generate() {
   } finally {
     generating.value = false
   }
+}
+
+const SNI_POLL_INTERVAL_MS = 3000
+const SNI_POLL_TIMEOUT_MS = 90000
+
+const candidates = ref<SNIDetectionResult[]>([])
+const recommending = ref(false)
+const showCandidates = ref(false)
+const recommendError = ref('')
+/** serverName 由推荐自动填入时标记，切换服务器后随之清空。 */
+const autoFilled = ref(false)
+
+const okCandidates = computed(() => candidates.value.filter((c) => c.status === 'ok').slice(0, 8))
+
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollDeadline = 0
+let disposed = false
+
+onUnmounted(() => {
+  disposed = true
+  if (pollTimer !== null) clearTimeout(pollTimer)
+})
+
+watch(
+  () => props.serverId,
+  (id, old) => {
+    if (id === old) return
+    candidates.value = []
+    showCandidates.value = false
+    recommendError.value = ''
+    if (autoFilled.value && serverName.value) {
+      serverName.value = ''
+      autoFilled.value = false
+    }
+  },
+)
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    pollTimer = setTimeout(resolve, ms)
+  })
+}
+
+function applyBest(): void {
+  if (!serverName.value && okCandidates.value.length > 0) {
+    serverName.value = okCandidates.value[0]!.host
+    autoFilled.value = true
+  }
+}
+
+/** 挂载时（创建模式）拉取已有探测结果静默预填；编辑模式不打扰。 */
+onMounted(async () => {
+  if (props.isEdit || !props.serverId) return
+  try {
+    const overview = await getServerDetections(props.serverId)
+    if (disposed) return
+    candidates.value = overview.sni ?? []
+    applyBest()
+  } catch {
+    // 推荐是可选增强，失败静默。
+  }
+})
+
+async function pollUntilTerminal(): Promise<void> {
+  pollDeadline = Date.now() + SNI_POLL_TIMEOUT_MS
+  while (Date.now() < pollDeadline && !disposed) {
+    await sleep(SNI_POLL_INTERVAL_MS)
+    if (disposed || !props.serverId) return
+    const overview = await getServerDetections(props.serverId)
+    if (disposed) return
+    candidates.value = overview.sni ?? []
+    const run = overview.runs.find((r) => r.type === 'sni')
+    if (run && (run.state === 'completed' || run.state === 'failed')) {
+      if (run.state === 'failed') {
+        recommendError.value = run.error ? `探测失败：${run.error}` : '探测失败'
+      }
+      applyBest()
+      return
+    }
+  }
+}
+
+async function recommend() {
+  if (!props.serverId || recommending.value || props.submitting) return
+  recommending.value = true
+  recommendError.value = ''
+  try {
+    const overview = await getServerDetections(props.serverId)
+    if (disposed) return
+    candidates.value = overview.sni ?? []
+    if (okCandidates.value.length > 0) {
+      showCandidates.value = true
+      applyBest()
+      return
+    }
+    // 无结果则现场发起探测；409 表示已有任务在跑，直接等它。
+    try {
+      await runServerDetection(props.serverId, 'sni')
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 409)) throw err
+    }
+    showCandidates.value = true
+    await pollUntilTerminal()
+  } catch (err) {
+    if (!disposed) recommendError.value = errorMessage(err)
+  } finally {
+    if (!disposed) recommending.value = false
+  }
+}
+
+function pick(candidate: SNIDetectionResult) {
+  serverName.value = candidate.host
+  showCandidates.value = false
 }
 </script>
 
@@ -82,14 +200,51 @@ async function generate() {
       >
     </div>
     <div class="form-row">
-      <div class="field">
-        <label for="vless-server-name">Server Name</label>
+      <div class="field sni-field">
+        <div class="sni-head">
+          <label for="vless-server-name">Server Name</label>
+          <button
+            type="button"
+            class="btn secondary small"
+            :disabled="recommending || props.submitting || !props.serverId"
+            :title="props.serverId ? '按服务器地区实测并推荐伪装目标' : '先选择服务器后可用'"
+            @click="recommend"
+          >
+            {{ recommending ? '探测中…' : '推荐' }}
+          </button>
+        </div>
         <input
           id="vless-server-name"
           v-model="serverName"
           type="text"
           placeholder="例如 www.example.com"
         >
+        <p
+          v-if="recommendError"
+          class="sni-error"
+        >
+          {{ recommendError }}
+        </p>
+        <div
+          v-if="showCandidates && okCandidates.length > 0"
+          class="sni-list"
+        >
+          <button
+            v-for="candidate in okCandidates"
+            :key="candidate.host"
+            type="button"
+            class="sni-item"
+            @click="pick(candidate)"
+          >
+            <span class="mono">{{ candidate.host }}</span>
+            <span class="sni-meta">
+              {{ Math.round(candidate.rtt_ms) }}ms · {{ sniCDNLabel(candidate.cdn) }}
+            </span>
+          </button>
+          <p class="sni-hint">
+            按实测握手延迟排序，点击填入；完整结果见服务器的「REALITY SNI 优选」检测面板。
+          </p>
+        </div>
       </div>
       <div class="field port-field">
         <label for="vless-server-port">握手端口</label>
@@ -193,6 +348,67 @@ async function generate() {
 
 .port-field {
   flex: 0 1 110px !important;
+}
+
+.sni-field {
+  min-width: 0;
+}
+
+.sni-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
+.sni-error {
+  margin: 0;
+  color: var(--color-danger, #c0392b);
+  font-size: 11.5px;
+}
+
+.sni-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: var(--spacing-sm);
+  padding: var(--spacing-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.sni-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  background: none;
+  cursor: pointer;
+  text-align: left;
+  font-size: var(--font-size-sm);
+  color: var(--color-text, inherit);
+}
+
+.sni-item:hover {
+  border-color: var(--color-border);
+  background: var(--color-surface-raised, rgba(0, 0, 0, 0.03));
+}
+
+.sni-item .sni-meta {
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.sni-hint {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 @media (max-width: 560px) {

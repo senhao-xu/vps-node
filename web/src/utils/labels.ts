@@ -5,6 +5,7 @@ import type {
   NodeStatus,
   Protocol,
   ServerStatus,
+  SNIDetectionResult,
   TrafficResetMode,
   User,
   UserStatus,
@@ -111,6 +112,8 @@ export function detectionTypeLabel(type: DetectionType): string {
       return '流媒体解锁'
     case 'back_route':
       return '回程路由'
+    case 'sni':
+      return 'SNI 优选'
     default:
       return type
   }
@@ -185,6 +188,36 @@ export function unlockStatusInfo(status: UnlockStatus): StatusInfo {
       return { label: '受限', tone: 'warning' }
     default:
       return { label: '未知', tone: 'muted' }
+  }
+}
+
+export function sniStatusInfo(status: SNIDetectionResult['status']): StatusInfo {
+  switch (status) {
+    case 'ok':
+      return { label: '推荐', tone: 'success' }
+    case 'warn':
+      return { label: '慎用', tone: 'warning' }
+    default:
+      return { label: '不可用', tone: 'danger' }
+  }
+}
+
+export function sniCDNLabel(cdn: string): string {
+  switch (cdn) {
+    case 'Direct':
+      return '源站直连'
+    case 'CF':
+      return 'Cloudflare（免费档）'
+    case 'CloudFront':
+      return 'CloudFront（免费档）'
+    case 'Akamai':
+      return 'Akamai'
+    case 'Fastly':
+      return 'Fastly'
+    case 'EntCDN':
+      return '企业级 CDN'
+    default:
+      return cdn || '—'
   }
 }
 

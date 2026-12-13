@@ -17,6 +17,7 @@ var detectionTypes = map[string]bool{
 	repo.DetectionTypeIP:        true,
 	repo.DetectionTypeUnlock:    true,
 	repo.DetectionTypeBackRoute: true,
+	repo.DetectionTypeSNI:       true,
 }
 
 var ipDetectionSources = map[string]bool{
@@ -159,6 +160,70 @@ func decodeUnlockResultItems(raw []json.RawMessage) ([]repo.UnlockResult, error)
 	return results, nil
 }
 
+var sniStatuses = map[string]bool{
+	"ok":   true,
+	"warn": true,
+	"fail": true,
+}
+
+var sniCDNs = map[string]bool{
+	"Direct":     true,
+	"CF":         true,
+	"Akamai":     true,
+	"Fastly":     true,
+	"CloudFront": true,
+	"EntCDN":     true,
+}
+
+type agentSNIResultItem struct {
+	Host         string  `json:"host"`
+	Status       string  `json:"status"`
+	TLSVersion   string  `json:"tls_version"`
+	ALPN         string  `json:"alpn"`
+	HTTPStatus   int     `json:"http_status"`
+	RedirectHost string  `json:"redirect_host"`
+	CDN          string  `json:"cdn"`
+	Notes        string  `json:"notes"`
+	RTTMS        float64 `json:"rtt_ms"`
+}
+
+func decodeSNIResultItems(raw []json.RawMessage) ([]repo.SNIResult, error) {
+	results := make([]repo.SNIResult, 0, len(raw))
+	for _, item := range raw {
+		var in agentSNIResultItem
+		if err := json.Unmarshal(item, &in); err != nil {
+			return nil, errValidation("invalid sni result item")
+		}
+		if !isValidSNIHost(strings.ToLower(in.Host)) {
+			return nil, errValidation("invalid sni host")
+		}
+		if !sniStatuses[in.Status] {
+			return nil, errValidation("invalid sni status")
+		}
+		if in.CDN != "" && !sniCDNs[in.CDN] {
+			return nil, errValidation("invalid sni cdn")
+		}
+		if in.HTTPStatus < 0 || in.HTTPStatus > 599 || in.RTTMS < 0 || in.RTTMS > 300000 {
+			return nil, errValidation("invalid sni probe numbers")
+		}
+		if len(in.Notes) > 256 || len(in.RedirectHost) > 253 {
+			return nil, errValidation("invalid sni result strings")
+		}
+		results = append(results, repo.SNIResult{
+			Host:         strings.ToLower(in.Host),
+			Status:       in.Status,
+			TLSVersion:   in.TLSVersion,
+			ALPN:         in.ALPN,
+			HTTPStatus:   in.HTTPStatus,
+			RedirectHost: in.RedirectHost,
+			CDN:          in.CDN,
+			Notes:        in.Notes,
+			RTTMS:        in.RTTMS,
+		})
+	}
+	return results, nil
+}
+
 func decodeBackRouteResultItems(raw []json.RawMessage) ([]repo.BackRouteResult, error) {
 	results := make([]repo.BackRouteResult, 0, len(raw))
 	for _, item := range raw {
@@ -277,6 +342,15 @@ func (h *Handler) handleAgentDetectionResults(w http.ResponseWriter, r *http.Req
 			}
 		}
 		applied, err = h.repo.CompleteBackRouteDetectionRun(r.Context(), run, results, finishedAt, errMsg, now)
+	case repo.DetectionTypeSNI:
+		var results []repo.SNIResult
+		if errMsg == "" && len(req.Results) > 0 {
+			if results, err = decodeSNIResultItems(req.Results); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		applied, err = h.repo.CompleteSNIDetectionRun(r.Context(), run, results, finishedAt, errMsg, now)
 	}
 	if err != nil {
 		writeErr(w, err)

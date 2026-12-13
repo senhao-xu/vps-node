@@ -238,6 +238,18 @@ type BackRouteResultItem struct {
 	Mobile  string `json:"mobile"`
 }
 
+type SNIResultItem struct {
+	Host         string  `json:"host"`
+	Status       string  `json:"status"`
+	TLSVersion   string  `json:"tls_version"`
+	ALPN         string  `json:"alpn"`
+	HTTPStatus   int     `json:"http_status"`
+	RedirectHost string  `json:"redirect_host"`
+	CDN          string  `json:"cdn"`
+	Notes        string  `json:"notes"`
+	RTTMS        float64 `json:"rtt_ms"`
+}
+
 // DetectionItem is one type-specific snapshot serialized by the agent; the
 // panel decodes items according to the run type.
 type DetectionItem = json.RawMessage

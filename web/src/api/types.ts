@@ -619,7 +619,7 @@ export type UserCustomNodes = {
   group_custom_node_entries: CustomNodeEntrySelection[]
 }
 
-export type DetectionType = 'ip' | 'unlock' | 'back_route'
+export type DetectionType = 'ip' | 'unlock' | 'back_route' | 'sni'
 
 export type DetectionRunState = 'pending' | 'running' | 'completed' | 'failed'
 
@@ -628,7 +628,7 @@ export type DetectionRun = {
   type: DetectionType
   state: DetectionRunState
   error: string
-  params?: { source?: string }
+  params?: { source?: string; hosts?: string[] }
   requested_at: string | null
   started_at: string | null
   finished_at: string | null
@@ -667,6 +667,21 @@ export type BackRouteDetectionResult = {
   detected_at: string
 }
 
+export type SNIDetectionResult = {
+  host: string
+  /** 'ok' (recommended) | 'warn' (usable with caveats, see notes) | 'fail'. */
+  status: 'ok' | 'warn' | 'fail'
+  tls_version: string
+  alpn: string
+  http_status: number
+  redirect_host: string
+  /** One of 'Direct' | 'CF' | 'Akamai' | 'Fastly' | 'CloudFront' | 'EntCDN' | ''. */
+  cdn: string
+  notes: string
+  rtt_ms: number
+  detected_at: string | null
+}
+
 export type DetectionsOverview = {
   epoch: number
   runs: DetectionRun[]
@@ -675,6 +690,8 @@ export type DetectionsOverview = {
   unlock: UnlockDetectionResult[]
   /** Latest snapshot per city (fixed order shanghai/beijing/guangzhou). */
   back_route: BackRouteDetectionResult[]
+  /** Latest snapshot per REALITY target host (ok first, then ascending rtt). */
+  sni: SNIDetectionResult[]
 }
 
 export type RunDetectionInput = {

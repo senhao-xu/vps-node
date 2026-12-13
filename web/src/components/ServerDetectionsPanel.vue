@@ -10,6 +10,7 @@ import type {
   DetectionsOverview,
   IPDetectionResult,
   RunDetectionInput,
+  SNIDetectionResult,
   UnlockDetectionResult,
 } from '@/api/types'
 import DataTable, { type Column } from '@/components/DataTable.vue'
@@ -26,6 +27,8 @@ import {
   detectionTypeLabel,
   ipDetectionTypeLabel,
   ipNativeInfo,
+  sniCDNLabel,
+  sniStatusInfo,
   unlockPlatformLabel,
   unlockStatusInfo,
 } from '@/utils/labels'
@@ -50,7 +53,7 @@ const SOURCE_OPTIONS = [
   { value: 'ip2location.io', label: 'ip2location.io' },
 ]
 
-type PollableType = Extract<DetectionType, 'ip' | 'unlock' | 'back_route'>
+type PollableType = Extract<DetectionType, 'ip' | 'unlock' | 'back_route' | 'sni'>
 
 interface PollState {
   timer: ReturnType<typeof setTimeout> | null
@@ -112,11 +115,13 @@ const pollStates = reactive<Record<PollableType, PollState>>({
   ip: createPollState(),
   unlock: createPollState(),
   back_route: createPollState(),
+  sni: createPollState(),
 })
 
 const ipSnapshots = computed<IPDetectionResult[]>(() => overview.value?.ip ?? [])
 const unlockSnapshots = computed<UnlockDetectionResult[]>(() => overview.value?.unlock ?? [])
 const backRouteSnapshots = computed<BackRouteDetectionResult[]>(() => overview.value?.back_route ?? [])
+const sniSnapshots = computed<SNIDetectionResult[]>(() => overview.value?.sni ?? [])
 const runs = computed<DetectionRun[]>(() => overview.value?.runs ?? [])
 
 function latestTimestamp(items: Array<{ detected_at: string | null }>): string {
@@ -130,6 +135,16 @@ function latestTimestamp(items: Array<{ detected_at: string | null }>): string {
 const ipLastAt = computed(() => latestTimestamp(ipSnapshots.value))
 const unlockLastAt = computed(() => latestTimestamp(unlockSnapshots.value))
 const backRouteLastAt = computed(() => latestTimestamp(backRouteSnapshots.value))
+const sniLastAt = computed(() => latestTimestamp(sniSnapshots.value))
+
+const sniColumns: Column[] = [
+  { key: 'host', label: '目标域名' },
+  { key: 'status', label: '状态', width: '90px' },
+  { key: 'tls', label: 'TLS / ALPN', width: '150px' },
+  { key: 'cdn', label: 'CDN', width: '150px' },
+  { key: 'rtt_ms', label: '握手延迟', width: '100px' },
+  { key: 'notes', label: '备注' },
+]
 
 const unlockTiles = computed(() => {
   const byPlatform = new Map(unlockSnapshots.value.map((s) => [s.platform, s]))
@@ -314,7 +329,8 @@ watch(
     stopPolling('ip')
     stopPolling('unlock')
     stopPolling('back_route')
-    for (const s of [pollStates.ip, pollStates.unlock, pollStates.back_route]) {
+    stopPolling('sni')
+    for (const s of [pollStates.ip, pollStates.unlock, pollStates.back_route, pollStates.sni]) {
       s.error = ''
       s.notice = ''
     }
@@ -332,6 +348,7 @@ onUnmounted(() => {
   stopPolling('ip')
   stopPolling('unlock')
   stopPolling('back_route')
+  stopPolling('sni')
 })
 </script>
 
@@ -607,6 +624,104 @@ onUnmounted(() => {
             </div>
           </template>
         </div>
+      </section>
+
+      <!-- REALITY SNI candidates -->
+      <section
+        class="card detect-card flush-table"
+        :class="{ running: pollStates.sni.detecting }"
+      >
+        <div class="detect-head">
+          <div class="detect-title-inline">
+            <h3 class="card-title">
+              REALITY SNI 优选
+            </h3>
+            <span class="detect-sub">
+              {{ sniLastAt ? `上次检测 ${formatRelative(sniLastAt)}` : '按服务器地区探测可用的 Reality 伪装目标' }}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="btn small"
+            :disabled="pollStates.sni.starting || pollStates.sni.detecting"
+            @click="startDetection('sni')"
+          >
+            <RefreshCw
+              v-if="pollStates.sni.detecting"
+              :size="13"
+              class="spin"
+            />
+            <Play
+              v-else
+              :size="12"
+            />
+            <span>{{ pollStates.sni.detecting ? '检测中…' : '检测' }}</span>
+          </button>
+        </div>
+
+        <p
+          v-if="pollStates.sni.notice"
+          class="detect-notice"
+          role="status"
+        >
+          {{ pollStates.sni.notice }}
+        </p>
+        <ErrorBanner
+          v-if="pollStates.sni.error"
+          :message="pollStates.sni.error"
+          @dismiss="pollStates.sni.error = ''"
+        />
+
+        <DataTable
+          :columns="sniColumns"
+          :rows="sniSnapshots"
+          :row-key="(row) => row.host"
+          :loading="loading"
+          :bordered="false"
+          aria-label="REALITY SNI 候选探测结果"
+        >
+          <template #cell-host="{ row }">
+            <span class="mono">{{ row.host }}</span>
+          </template>
+          <template #cell-status="{ row }">
+            <StatusBadge
+              variant="tag"
+              v-bind="sniStatusInfo(row.status)"
+            />
+          </template>
+          <template #cell-tls="{ row }">
+            <span
+              v-if="row.tls_version"
+              class="mono text-secondary"
+            >{{ row.tls_version }} / {{ row.alpn || '—' }}</span>
+            <span
+              v-else
+              class="text-faint"
+            >—</span>
+          </template>
+          <template #cell-cdn="{ row }">
+            <span class="text-secondary">{{ sniCDNLabel(row.cdn) }}</span>
+          </template>
+          <template #cell-rtt_ms="{ row }">
+            <span
+              v-if="row.rtt_ms > 0"
+              class="mono"
+            >{{ Math.round(row.rtt_ms) }} ms</span>
+            <span
+              v-else
+              class="text-faint"
+            >—</span>
+          </template>
+          <template #cell-notes="{ row }">
+            <span
+              class="text-secondary"
+              :title="row.redirect_host ? `跨域跳转 ${row.redirect_host}` : ''"
+            >{{ row.notes || '—' }}</span>
+          </template>
+          <template #empty>
+            暂无探测结果，点击「检测」从本服务器实测候选域名
+          </template>
+        </DataTable>
       </section>
 
       <!-- Recent runs -->
