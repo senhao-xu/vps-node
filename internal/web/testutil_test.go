@@ -16,7 +16,9 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +27,13 @@ import (
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 	"vps-node/internal/web"
+
+	"golang.org/x/crypto/bcrypt"
 )
+
+func init() {
+	adminauth.PasswordCost = bcrypt.MinCost
+}
 
 func testRealityPrivateKey(t *testing.T) string {
 	t.Helper()
@@ -64,16 +72,61 @@ type testEnv struct {
 	appKey []byte
 }
 
-func newTestEnvWithLogger(t *testing.T) (*testEnv, *bytes.Buffer) {
+var (
+	migratedTemplateOnce  sync.Once
+	migratedTemplateBytes []byte
+	migratedTemplateErr   error
+)
+
+func openMigratedTestDB(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	migratedTemplateOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "vps-node-web-db-template-*")
+		if err != nil {
+			migratedTemplateErr = err
+			return
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		srcPath := filepath.Join(dir, "template.db")
+		d, err := db.Open(srcPath)
+		if err != nil {
+			migratedTemplateErr = err
+			return
+		}
+		if err := d.Migrate(context.Background()); err != nil {
+			_ = d.Close()
+			migratedTemplateErr = err
+			return
+		}
+		if _, err := d.Exec(`PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;`); err != nil {
+			_ = d.Close()
+			migratedTemplateErr = err
+			return
+		}
+		if err := d.Close(); err != nil {
+			migratedTemplateErr = err
+			return
+		}
+		migratedTemplateBytes, migratedTemplateErr = os.ReadFile(srcPath)
+	})
+	if migratedTemplateErr != nil {
+		t.Fatalf("build migrated db template: %v", migratedTemplateErr)
+	}
+	dstPath := filepath.Join(t.TempDir(), "test.db")
+	if err := os.WriteFile(dstPath, migratedTemplateBytes, 0o600); err != nil {
+		t.Fatalf("write test db: %v", err)
+	}
+	d, err := db.Open(dstPath)
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	if err := d.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	return d
+}
+
+func newTestEnvWithLogger(t *testing.T) (*testEnv, *bytes.Buffer) {
+	t.Helper()
+	d := openMigratedTestDB(t)
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		t.Fatalf("app key: %v", err)
@@ -105,14 +158,7 @@ func newTestEnvWith(t *testing.T, secure bool) *testEnv {
 // before the handler is constructed.
 func newTestEnvWithOptions(t *testing.T, mutate func(*web.Options)) *testEnv {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	if err := d.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	d := openMigratedTestDB(t)
 
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {

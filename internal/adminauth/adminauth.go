@@ -59,8 +59,17 @@ func HashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// PasswordCost is the bcrypt cost used by HashPassword. Production leaves it at
+// bcrypt.DefaultCost; HTTP test suites may lower it to bcrypt.MinCost to avoid
+// spending minutes hashing fixture passwords under -race.
+var PasswordCost = bcrypt.DefaultCost
+
 func HashPassword(password string) (string, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	cost := PasswordCost
+	if cost < bcrypt.MinCost {
+		cost = bcrypt.DefaultCost
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), cost)
 	if err != nil {
 		return "", err
 	}

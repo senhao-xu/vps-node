@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,16 +15,55 @@ import (
 	"vps-node/internal/repo"
 )
 
+var (
+	repoTemplateOnce  sync.Once
+	repoTemplateBytes []byte
+	repoTemplateErr   error
+)
+
 func newTestRepo(t *testing.T) *repo.Repo {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	repoTemplateOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "vps-node-repo-db-template-*")
+		if err != nil {
+			repoTemplateErr = err
+			return
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		srcPath := filepath.Join(dir, "template.db")
+		d, err := db.Open(srcPath)
+		if err != nil {
+			repoTemplateErr = err
+			return
+		}
+		if err := d.Migrate(context.Background()); err != nil {
+			_ = d.Close()
+			repoTemplateErr = err
+			return
+		}
+		if _, err := d.Exec(`PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;`); err != nil {
+			_ = d.Close()
+			repoTemplateErr = err
+			return
+		}
+		if err := d.Close(); err != nil {
+			repoTemplateErr = err
+			return
+		}
+		repoTemplateBytes, repoTemplateErr = os.ReadFile(srcPath)
+	})
+	if repoTemplateErr != nil {
+		t.Fatalf("build repo db template: %v", repoTemplateErr)
+	}
+	dstPath := filepath.Join(t.TempDir(), "test.db")
+	if err := os.WriteFile(dstPath, repoTemplateBytes, 0o600); err != nil {
+		t.Fatalf("write test db: %v", err)
+	}
+	d, err := db.Open(dstPath)
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	if err := d.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	return repo.New(d.DB)
 }
 

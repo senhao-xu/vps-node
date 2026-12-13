@@ -29,7 +29,7 @@ jobs:
       # -race includes everything `make test` runs; integration tests are
       # behind the `integration` build tag and are skipped by default.
       - name: Test
-        run: go test -race ./...
+        run: go test -race -timeout 15m ./...
 
   web:
     timeout-minutes: 10
