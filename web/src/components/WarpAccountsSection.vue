@@ -19,8 +19,10 @@ import type { Server, WarpAccount, WarpAccountStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import AppSelect from '@/components/ui/AppSelect.vue'
 import { useToastStore } from '@/stores/toast'
 import { formatDateTime } from '@/utils/format'
+import { serverStatusInfo } from '@/utils/labels'
 
 const PROBE_POLL_INTERVAL_MS = 3000
 const PROBE_POLL_TIMEOUT_MS = 90000
@@ -43,6 +45,19 @@ let listSeq = 0
 let unmounted = false
 
 const onlineServers = computed(() => servers.value.filter((s) => s.status === 'active'))
+
+/** 绑定服务器下拉选项：占位项 + 全部服务器（带在线状态圆点，离线/禁用在文案中标注）。 */
+const serverOptions = computed(() => [
+  { value: 0, label: '请选择服务器', disabled: true },
+  ...servers.value.map((srv) => {
+    const info = serverStatusInfo(srv.status)
+    return {
+      value: srv.id,
+      label: srv.status === 'active' ? srv.name : `${srv.name}（${info.label}）`,
+      dot: info.tone,
+    }
+  }),
+])
 
 const form = ref({
   server_id: 0 as number,
@@ -445,26 +460,13 @@ onUnmounted(() => {
       @submit.prevent="submit"
     >
       <div class="field">
-        <label for="warp-server">绑定服务器（一台服务器至多一个 WARP 隧道）</label>
-        <select
-          id="warp-server"
-          v-model.number="form.server_id"
-          required
-        >
-          <option
-            :value="0"
-            disabled
-          >
-            请选择服务器
-          </option>
-          <option
-            v-for="srv in servers"
-            :key="srv.id"
-            :value="srv.id"
-          >
-            {{ srv.name }}
-          </option>
-        </select>
+        <label>绑定服务器（一台服务器至多一个 WARP 隧道）</label>
+        <AppSelect
+          v-model="form.server_id"
+          :options="serverOptions"
+          label="绑定服务器"
+          :class="{ 'is-placeholder': form.server_id === 0 }"
+        />
       </div>
       <div class="field">
         <label for="warp-name">名称</label>
@@ -565,7 +567,7 @@ onUnmounted(() => {
           v-for="account in accounts"
           :key="account.id"
         >
-          <td>
+          <td class="name-cell">
             <span class="mono">{{ account.name }}</span>
             <span
               v-if="account.has_license"
@@ -628,10 +630,13 @@ onUnmounted(() => {
               class="text-faint"
             >未检测</span>
           </td>
-          <td>
-            <span class="mono text-secondary">{{ account.endpoint }}:{{ account.endpoint_port }}</span>
+          <td class="tunnel-cell">
             <span
-              class="mono text-secondary address"
+              class="mono text-secondary"
+              :title="`${account.endpoint}:${account.endpoint_port}`"
+            >{{ account.endpoint }}:{{ account.endpoint_port }}</span>
+            <span
+              class="mono text-secondary"
               :title="`${account.address_v4} ${account.address_v6}`"
             >{{ account.address_v4 || account.address_v6 || '—' }}</span>
             <span
@@ -640,8 +645,14 @@ onUnmounted(() => {
             >reserved: {{ account.reserved || '未设置' }}</span>
           </td>
           <td>
-            <template v-if="account.server_id">
-              <span class="mono">{{ serverName(account.server_id) }}</span>
+            <div
+              v-if="account.server_id"
+              class="server-bind"
+            >
+              <span
+                class="mono"
+                :title="serverName(account.server_id)"
+              >{{ serverName(account.server_id) }}</span>
               <button
                 type="button"
                 class="btn secondary tiny"
@@ -650,13 +661,13 @@ onUnmounted(() => {
               >
                 释放
               </button>
-            </template>
+            </div>
             <span
               v-else
               class="text-faint"
             >空闲</span>
           </td>
-          <td class="text-secondary">
+          <td class="time-cell text-secondary">
             {{ formatDateTime(account.updated_at) }}
           </td>
           <td class="warp-row-acts">
@@ -809,6 +820,10 @@ onUnmounted(() => {
   gap: var(--spacing-sm);
 }
 
+.warp-form .is-placeholder :deep(.value) {
+  color: var(--color-text-faint);
+}
+
 .warp-empty {
   margin-top: var(--spacing-md);
   padding: var(--spacing-lg);
@@ -827,21 +842,44 @@ onUnmounted(() => {
 }
 
 .warp-table th {
-  padding: 8px 10px;
+  padding: 9px 12px;
   text-align: left;
   color: var(--color-text-secondary);
   font-weight: 600;
   border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
 }
 
 .warp-table td {
-  padding: 8px 10px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--color-border);
   vertical-align: top;
 }
 
-.warp-table .address {
+.warp-table tbody tr:hover {
+  background: var(--color-surface-muted);
+}
+
+.warp-table .name-cell {
+  white-space: nowrap;
+}
+
+.warp-table .time-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.warp-table .tunnel-cell span {
   display: block;
+  width: fit-content;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.warp-table .tunnel-cell span + span {
+  margin-top: 4px;
 }
 
 .warp-table .chip {
@@ -851,6 +889,20 @@ onUnmounted(() => {
   background: var(--color-brand-soft, rgba(120, 120, 220, 0.15));
   font-size: 10.5px;
   font-weight: 600;
+}
+
+.server-bind {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.server-bind .mono {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .warp-row-acts {
