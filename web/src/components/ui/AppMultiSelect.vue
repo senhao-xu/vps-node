@@ -3,6 +3,12 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { Check, ChevronDown, X } from 'lucide-vue-next'
 import { useClickOutside, useFloatingPanel } from './composables'
 
+// 触发按钮 + Teleport 面板是双根节点，Vue 不会把父级 attr 自动继承到任何根节点上，
+// 父级传入的 class / id / title / aria-* 会被静默丢弃。显式关闭自动继承并把 $attrs
+// 绑到触发按钮上；放在最后是为了让父级显式传入的 aria-label 覆盖由 label prop
+// 派生的默认值。注意：父组件的 scope id 同样不会落到这个按钮上，父级 scoped CSS 要用 :deep()。
+defineOptions({ inheritAttrs: false })
+
 const props = withDefaults(
   defineProps<{
     modelValue: T[]
@@ -148,6 +154,7 @@ watch(
     :aria-label="props.label"
     aria-haspopup="listbox"
     :aria-expanded="open"
+    v-bind="$attrs"
     @click="togglePanel"
     @keydown="onTriggerKeydown"
   >

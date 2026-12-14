@@ -862,7 +862,8 @@ onUnmounted(() => {
   gap: 8px;
 }
 
-.source-select {
+/* AppSelect 的触发按钮不带父组件 scope id，普通 scoped 选择器匹配不到，必须用 :deep()。 */
+:deep(.source-select) {
   min-width: 158px;
 }
 

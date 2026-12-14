@@ -1663,4 +1663,16 @@ test('template and guard regression invariants stay intact', () => {
 
   const userCreate = readFileSync(new URL('../src/components/UserCreateDialog.vue', import.meta.url), 'utf8')
   assert.match(userCreate, /v-if="!followGroupTemplate"\s+class="field"\s*>\s*<label>流量重置<\/label>/)
+
+  // AppSelect 的触发按钮 + Teleport 面板是双根节点：必须显式关闭自动继承并把 $attrs
+  // 绑到按钮上，否则父级传入的 class / id / title / aria-* 会被 Vue 静默丢弃
+  // （<label for> 关联、tooltip、尺寸覆盖全部失效）。AppMultiSelect 结构相同，同样守卫。
+  for (const name of ['AppSelect', 'AppMultiSelect']) {
+    const source = readFileSync(new URL(`../src/components/ui/${name}.vue`, import.meta.url), 'utf8')
+    assert.match(source, /inheritAttrs: false/)
+    assert.match(source, /v-bind="\$attrs"/)
+  }
+  // 父组件的 scope id 同样不会落到触发按钮上，覆盖样式只能走 :deep()。
+  assert.match(warp, /\.warp-acts :deep\(\.probe-server-select\)/)
+  assert.match(warp, /\.warp-form :deep\(\.is-placeholder \.value\)/)
 })

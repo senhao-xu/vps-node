@@ -818,7 +818,9 @@ onUnmounted(() => {
   gap: var(--spacing-sm);
 }
 
-.warp-form .is-placeholder :deep(.value) {
+/* AppSelect 的触发按钮位于双根节点片段下，父组件 scope id 不会落到它上面，
+   普通 scoped 选择器匹配不到，必须用 :deep()。 */
+.warp-form :deep(.is-placeholder .value) {
   color: var(--color-text-faint);
 }
 
@@ -917,8 +919,9 @@ onUnmounted(() => {
   color: var(--color-danger, #c0392b);
 }
 
-/* 工具栏里的探测节点下拉：覆盖 AppSelect 默认尺寸，与相邻 small 按钮同高。 */
-.warp-acts .probe-server-select {
+/* 工具栏里的探测节点下拉：覆盖 AppSelect 默认尺寸，与相邻 small 按钮同高。
+   触发按钮不带父组件 scope id，所以用 :deep()（class 由 AppSelect 的 $attrs 转发）。 */
+.warp-acts :deep(.probe-server-select) {
   flex: none;
   width: 176px;
   min-height: 28px;
