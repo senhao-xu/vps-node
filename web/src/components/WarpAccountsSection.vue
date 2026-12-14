@@ -597,174 +597,179 @@ onUnmounted(() => {
     >
       暂无 WARP 账户。点击「新建账户」粘贴 wgcf profile 创建。
     </div>
-    <table
+    <div
       v-else
-      class="warp-table"
+      class="warp-table-scroll"
+      role="region"
+      tabindex="0"
+      aria-label="WARP 账户列表"
     >
-      <thead>
-        <tr>
-          <th>名称</th>
-          <th>状态</th>
-          <th>可用性检测</th>
-          <th>隧道参数</th>
-          <th>绑定服务器</th>
-          <th>更新时间</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        <tr
-          v-for="account in accounts"
-          :key="account.id"
-        >
-          <td class="name-cell">
-            <span class="mono">{{ account.name }}</span>
-            <span
-              v-if="account.has_license"
-              class="chip"
-              title="已绑定 WARP+ License Key"
-            >WARP+</span>
-          </td>
-          <td>
-            <StatusBadge
-              variant="tag"
-              v-bind="statusInfo(account.status)"
-            />
-          </td>
-          <td class="probe-cell">
-            <template v-if="probingIds.has(account.id) || account.probe_run !== null">
+      <table class="warp-table">
+        <thead>
+          <tr>
+            <th>名称</th>
+            <th>状态</th>
+            <th>可用性检测</th>
+            <th>隧道参数</th>
+            <th>绑定服务器</th>
+            <th>更新时间</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="account in accounts"
+            :key="account.id"
+          >
+            <td class="name-cell">
+              <span class="mono">{{ account.name }}</span>
+              <span
+                v-if="account.has_license"
+                class="chip"
+                title="已绑定 WARP+ License Key"
+              >WARP+</span>
+            </td>
+            <td>
               <StatusBadge
                 variant="tag"
-                label="检测中…"
-                tone="warning"
+                v-bind="statusInfo(account.status)"
               />
-            </template>
-            <template v-else-if="account.probe">
-              <div class="probe-head">
+            </td>
+            <td class="probe-cell">
+              <template v-if="probingIds.has(account.id) || account.probe_run !== null">
                 <StatusBadge
                   variant="tag"
-                  :label="account.probe.status === 'ok' ? '可用' : '不可用'"
-                  :tone="account.probe.status === 'ok' ? 'success' : 'danger'"
+                  label="检测中…"
+                  tone="warning"
                 />
-                <span
-                  v-if="probeModeLabel(account.probe.warp_mode)"
-                  class="chip"
-                >{{ probeModeLabel(account.probe.warp_mode) }}</span>
-                <span
-                  v-if="account.probe.status === 'ok' && account.probe.rtt_ms > 0"
-                  class="mono text-secondary"
-                >{{ account.probe.rtt_ms }} ms</span>
-              </div>
-              <div
-                v-if="account.probe.status === 'ok'"
-                class="probe-meta mono text-secondary"
-              >
-                <span>{{ account.probe.exit_ip }}</span>
-                <span v-if="account.probe.loc || account.probe.colo">
-                  · {{ [account.probe.loc, account.probe.colo].filter(Boolean).join('/') }}
-                </span>
-              </div>
-              <div
-                v-else
-                class="probe-err"
-                :title="account.probe.error"
-              >
-                {{ account.probe.error || '连接失败' }}
-              </div>
-              <div class="probe-time text-faint">
-                {{ account.probe.server_name ? `${account.probe.server_name} · ` : '' }}{{ formatDateTime(account.probe.checked_at) }}
-              </div>
-            </template>
-            <span
-              v-else
-              class="text-faint"
-            >未检测</span>
-          </td>
-          <td class="tunnel-cell">
-            <span
-              class="mono text-secondary"
-              :title="`${account.endpoint}:${account.endpoint_port}`"
-            >{{ account.endpoint }}:{{ account.endpoint_port }}</span>
-            <span
-              class="mono text-secondary"
-              :title="`${account.address_v4} ${account.address_v6}`"
-            >{{ account.address_v4 || account.address_v6 || '—' }}</span>
-            <span
-              class="mono text-secondary"
-              :title="`reserved: ${account.reserved || '（未设置）'}`"
-            >reserved: {{ account.reserved || '未设置' }}</span>
-          </td>
-          <td>
-            <div
-              v-if="account.server_id"
-              class="server-bind"
-            >
+              </template>
+              <template v-else-if="account.probe">
+                <div class="probe-head">
+                  <StatusBadge
+                    variant="tag"
+                    :label="account.probe.status === 'ok' ? '可用' : '不可用'"
+                    :tone="account.probe.status === 'ok' ? 'success' : 'danger'"
+                  />
+                  <span
+                    v-if="probeModeLabel(account.probe.warp_mode)"
+                    class="chip"
+                  >{{ probeModeLabel(account.probe.warp_mode) }}</span>
+                  <span
+                    v-if="account.probe.status === 'ok' && account.probe.rtt_ms > 0"
+                    class="mono text-secondary"
+                  >{{ account.probe.rtt_ms }} ms</span>
+                </div>
+                <div
+                  v-if="account.probe.status === 'ok'"
+                  class="probe-meta mono text-secondary"
+                >
+                  <span>{{ account.probe.exit_ip }}</span>
+                  <span v-if="account.probe.loc || account.probe.colo">
+                    · {{ [account.probe.loc, account.probe.colo].filter(Boolean).join('/') }}
+                  </span>
+                </div>
+                <div
+                  v-else
+                  class="probe-err"
+                  :title="account.probe.error"
+                >
+                  {{ account.probe.error || '连接失败' }}
+                </div>
+                <div class="probe-time text-faint">
+                  {{ account.probe.server_name ? `${account.probe.server_name} · ` : '' }}{{ formatDateTime(account.probe.checked_at) }}
+                </div>
+              </template>
               <span
-                class="mono"
-                :title="serverName(account.server_id)"
-              >{{ serverName(account.server_id) }}</span>
-              <button
-                type="button"
-                class="btn secondary tiny"
-                title="释放回账户池（该服务器将不再有 WARP 隧道）"
-                @click="releaseAccount(account)"
+                v-else
+                class="text-faint"
+              >未检测</span>
+            </td>
+            <td class="tunnel-cell">
+              <span
+                class="mono text-secondary"
+                :title="`${account.endpoint}:${account.endpoint_port}`"
+              >{{ account.endpoint }}:{{ account.endpoint_port }}</span>
+              <span
+                class="mono text-secondary"
+                :title="`${account.address_v4} ${account.address_v6}`"
+              >{{ account.address_v4 || account.address_v6 || '—' }}</span>
+              <span
+                class="mono text-secondary"
+                :title="`reserved: ${account.reserved || '（未设置）'}`"
+              >reserved: {{ account.reserved || '未设置' }}</span>
+            </td>
+            <td>
+              <div
+                v-if="account.server_id"
+                class="server-bind"
               >
-                释放
-              </button>
-            </div>
-            <div
-              v-else-if="servers.length > 0"
-              class="bind-select"
-            >
-              <AppSelect
-                :model-value="0"
-                class="is-placeholder"
-                :options="bindServerOptions"
-                :disabled="bindingIds.has(account.id)"
-                :label="`为 ${account.name} 选择要绑定的服务器`"
-                @update:model-value="(value) => bindAccount(account, value)"
-              />
-            </div>
-            <span
-              v-else
-              class="text-faint"
-            >空闲</span>
-          </td>
-          <td class="time-cell text-secondary">
-            {{ formatDateTime(account.updated_at) }}
-          </td>
-          <td class="warp-row-acts">
-            <div class="row-acts">
-              <button
-                type="button"
-                class="btn secondary small"
-                :disabled="probingIds.has(account.id) || account.probe_run !== null || onlineServers.length === 0"
-                :title="onlineServers.length === 0 ? '暂无在线服务器可执行探测' : '通过 Agent 走 WARP 隧道探测 Cloudflare trace'"
-                @click="probeAccount(account)"
+                <span
+                  class="mono"
+                  :title="serverName(account.server_id)"
+                >{{ serverName(account.server_id) }}</span>
+                <button
+                  type="button"
+                  class="btn secondary tiny"
+                  title="释放回账户池（该服务器将不再有 WARP 隧道）"
+                  @click="releaseAccount(account)"
+                >
+                  释放
+                </button>
+              </div>
+              <div
+                v-else-if="servers.length > 0"
+                class="bind-select"
               >
-                <Activity :size="12" />
-                <span>{{ probingIds.has(account.id) || account.probe_run !== null ? '检测中' : '检测' }}</span>
-              </button>
-              <button
-                type="button"
-                class="btn secondary small"
-                :disabled="account.status === 'revoked'"
-                @click="toggleStatus(account)"
-              >
-                {{ account.status === 'active' ? '暂停' : '恢复' }}
-              </button>
-              <button
-                type="button"
-                class="btn secondary small danger"
-                @click="confirmDelete = account"
-              >
-                删除
-              </button>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+                <AppSelect
+                  :model-value="0"
+                  class="is-placeholder"
+                  :options="bindServerOptions"
+                  :disabled="bindingIds.has(account.id)"
+                  :label="`为 ${account.name} 选择要绑定的服务器`"
+                  @update:model-value="(value) => bindAccount(account, value)"
+                />
+              </div>
+              <span
+                v-else
+                class="text-faint"
+              >空闲</span>
+            </td>
+            <td class="time-cell text-secondary">
+              {{ formatDateTime(account.updated_at) }}
+            </td>
+            <td class="warp-row-acts">
+              <div class="row-acts">
+                <button
+                  type="button"
+                  class="btn secondary small"
+                  :disabled="probingIds.has(account.id) || account.probe_run !== null || onlineServers.length === 0"
+                  :title="onlineServers.length === 0 ? '暂无在线服务器可执行探测' : '通过 Agent 走 WARP 隧道探测 Cloudflare trace'"
+                  @click="probeAccount(account)"
+                >
+                  <Activity :size="12" />
+                  <span>{{ probingIds.has(account.id) || account.probe_run !== null ? '检测中' : '检测' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn secondary small"
+                  :disabled="account.status === 'revoked'"
+                  @click="toggleStatus(account)"
+                >
+                  {{ account.status === 'active' ? '暂停' : '恢复' }}
+                </button>
+                <button
+                  type="button"
+                  class="btn secondary small danger"
+                  @click="confirmDelete = account"
+                >
+                  删除
+                </button>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <ConfirmDialog
       :open="confirmDelete !== null"
@@ -899,9 +904,14 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
+/* 无边框的横向溢出保护：正常宽度下表格自适应卡片宽度，不出现滚动条；
+   极窄视口才兜底横向滚动，避免行高亮和最后一列按钮溢出卡片。 */
+.warp-table-scroll {
+  overflow-x: auto;
+}
+
 .warp-table {
   width: 100%;
-  margin-top: var(--spacing-md);
   border-collapse: collapse;
   font-size: 12px;
 }
@@ -941,7 +951,7 @@ onUnmounted(() => {
 .warp-table .tunnel-cell span {
   display: block;
   width: fit-content;
-  max-width: 240px;
+  max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -977,7 +987,7 @@ onUnmounted(() => {
 /* 行内绑定下拉：触发按钮不带父组件 scope id，普通 scoped 选择器匹配不到，
    所以由父级包裹容器用 :deep() 限定尺寸，与同列的「释放」按钮同高。 */
 .bind-select {
-  width: 176px;
+  width: 152px;
 }
 
 .bind-select :deep(.app-select) {
@@ -1017,10 +1027,6 @@ onUnmounted(() => {
   border-color: var(--color-border-strong);
   border-radius: var(--radius-sm);
   font-size: 12px;
-}
-
-.probe-cell {
-  min-width: 180px;
 }
 
 .probe-head {

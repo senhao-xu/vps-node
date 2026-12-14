@@ -1808,9 +1808,11 @@ test('template and guard regression invariants stay intact', () => {
   // 删除是级联的：绑定中的账户也能删，按钮不能再按 server_id 置灰。
   assert.doesNotMatch(warp, /:disabled="account\.server_id !== null"/)
   assert.match(warp, /:message="deleteMessage\(confirmDelete\)"/)
-  // 表格直接在卡片内自然布局：不套圆角滚动容器、不设最小宽度，
-  // 列内容按格换行/省略号收缩，不允许再出现横向滚动。
+  // 表格在卡片内自然布局：滚动容器只保留无边框的溢出保护（正常宽度不可见），
+  // 不设最小宽度，列内容收缩换行，不允许行高亮/操作按钮溢出卡片。
   assert.doesNotMatch(warp, /warp-table-box/)
-  assert.match(warp, /<table\s+v-else\s+class="warp-table"/)
+  assert.match(warp, /class="warp-table-scroll"/)
+  assert.match(warp, /role="region"\s+tabindex="0"\s+aria-label="WARP 账户列表"/)
   assert.doesNotMatch(warp, /min-width: 11\d\dpx/)
+  assert.doesNotMatch(warp, /\.probe-cell \{[^}]*min-width/)
 })
