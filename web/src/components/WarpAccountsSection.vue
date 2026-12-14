@@ -710,6 +710,7 @@ onUnmounted(() => {
             >
               <AppSelect
                 :model-value="0"
+                class="is-placeholder"
                 :options="bindServerOptions"
                 :disabled="bindingIds.has(account.id)"
                 :label="`为 ${account.name} 选择要绑定的服务器`"
@@ -975,6 +976,11 @@ onUnmounted(() => {
   border-color: var(--color-border-strong);
   border-radius: var(--radius-sm);
   font-size: 12px;
+}
+
+/* 下拉只作触发器，modelValue 恒为占位项：文案按占位态（灰）渲染，别让它看着像已选值。 */
+.bind-select :deep(.is-placeholder .value) {
+  color: var(--color-text-faint);
 }
 
 .warp-row-acts {

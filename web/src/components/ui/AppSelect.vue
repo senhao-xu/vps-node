@@ -41,6 +41,14 @@ function optionEnabled(index: number): boolean {
   return props.options[index]?.disabled !== true
 }
 
+/**
+ * 占位项（disabled）即使与 modelValue 相等也不能呈现为「已选中」：它不可点选，
+ * 画成主色 + 对勾会让人以为已经选过某个值。
+ */
+function isSelected(option: { value: T; disabled?: boolean }): boolean {
+  return option.value === props.modelValue && option.disabled !== true
+}
+
 function firstEnabledIndex(): number {
   return props.options.findIndex((_option, index) => optionEnabled(index))
 }
@@ -167,11 +175,11 @@ watch(
         :key="option.value"
         type="button"
         class="option"
-        :class="{ active: index === activeIndex, selected: option.value === props.modelValue }"
+        :class="{ active: index === activeIndex, selected: isSelected(option) }"
         role="option"
         :disabled="option.disabled"
         :aria-disabled="option.disabled ? 'true' : undefined"
-        :aria-selected="option.value === props.modelValue"
+        :aria-selected="isSelected(option)"
         @mouseenter="setActive(index)"
         @click="selectOption(index)"
       >
@@ -182,7 +190,7 @@ watch(
         />
         <span class="option-label">{{ option.label }}</span>
         <Check
-          v-if="option.value === props.modelValue"
+          v-if="isSelected(option)"
           :size="14"
           class="check"
         />
