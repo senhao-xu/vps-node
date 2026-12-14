@@ -141,6 +141,16 @@ function selectAllActive(on: boolean) {
   refreshDirty()
 }
 
+function selectAllCustom(on: boolean) {
+  selectedCustom.value = on
+    ? props.customNodes
+      .filter((c) => c.status === 'active' && !props.groupCustomNodeIds.includes(c.id))
+      .map((c) => c.id)
+    : []
+  if (!on) selectedCustomEntries.value = {}
+  refreshDirty()
+}
+
 function toggleCustom(customNode: CustomNode, checked: boolean) {
   if (checked && customNode.status !== 'active') return
   selectedCustom.value = checked
@@ -323,9 +333,30 @@ async function save() {
       @update:model-value="onSelectionChange"
     />
     <template v-if="customNodes.length > 0">
-      <h3 class="custom-title">
-        自定义节点
-      </h3>
+      <div class="custom-title-row">
+        <div class="custom-title-head">
+          <h3 class="custom-title">
+            自定义节点
+          </h3>
+          <span class="count-badge">{{ selectedCustom.length }} / {{ customNodes.length }}</span>
+        </div>
+        <div class="custom-title-actions">
+          <button
+            type="button"
+            class="btn ghost small"
+            @click="selectAllCustom(true)"
+          >
+            全选
+          </button>
+          <button
+            type="button"
+            class="btn ghost small"
+            @click="selectAllCustom(false)"
+          >
+            清空
+          </button>
+        </div>
+      </div>
       <div class="custom-node-list">
         <div
           v-for="customNode in customNodes"
@@ -406,8 +437,30 @@ async function save() {
   font-size: 12px;
 }
 
-.custom-title {
+.custom-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
   margin: var(--spacing-md) 0 var(--spacing-sm);
+}
+
+.custom-title-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.custom-title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.custom-title {
+  margin: 0;
   font-size: 12px;
   font-weight: 620;
   color: var(--color-text-secondary);
