@@ -62,6 +62,42 @@ function setExitKind(rule: RoutingRule, kind: ExitKind): void {
   else rule.exit = { type: kind }
 }
 
+/** 默认出口与规则出口支持同样的类型；子选项复用同一组候选。 */
+function setDefaultExitKind(kind: ExitKind): void {
+  if (kind === 'managed') policy.value.default_exit = { type: 'managed', node_id: firstNodeID() }
+  else if (kind === 'custom') {
+    policy.value.default_exit = { type: 'custom', custom_node_id: firstSourceID(), entry_key: firstEntryKey() }
+  } else policy.value.default_exit = { type: kind }
+}
+
+function defaultNodeID(): number {
+  return policy.value.default_exit.type === 'managed' ? policy.value.default_exit.node_id : 0
+}
+
+function setDefaultNodeID(id: number): void {
+  if (policy.value.default_exit.type === 'managed') policy.value.default_exit.node_id = id
+}
+
+function defaultSourceID(): number {
+  return policy.value.default_exit.type === 'custom' ? policy.value.default_exit.custom_node_id : 0
+}
+
+function setDefaultSourceID(id: number): void {
+  if (policy.value.default_exit.type === 'custom') {
+    policy.value.default_exit.custom_node_id = id
+    policy.value.default_exit.entry_key = ''
+    if (id > 0) emit('source-selected', id)
+  }
+}
+
+function defaultEntryKey(): string {
+  return policy.value.default_exit.type === 'custom' ? policy.value.default_exit.entry_key : ''
+}
+
+function setDefaultEntryKey(key: string): void {
+  if (policy.value.default_exit.type === 'custom') policy.value.default_exit.entry_key = key
+}
+
 function firstNodeID(): number {
   return props.nodeOptions.length > 0 ? props.nodeOptions[0].value : 0
 }
@@ -218,8 +254,8 @@ function sourceOptionsFor(): Array<{ value: number; label: string }> {
   ]
 }
 
-function entryOptionsFor(rule: RoutingRule): Array<{ value: string; label: string; disabled?: boolean }> {
-  const entries = entriesFor(customSourceID(rule))
+function entryOptionsFor(sourceID: number): Array<{ value: string; label: string; disabled?: boolean }> {
+  const entries = entriesFor(sourceID)
   return entries.map((entry) => ({
     value: entry.key,
     label: `${entry.name} · ${entry.type} :${entry.port}${entry.chain_supported ? '' : '（不支持作为出口）'}`,
@@ -234,12 +270,63 @@ function entryOptionsFor(rule: RoutingRule): Array<{ value: string; label: strin
       <label>未命中规则的出口（默认出口）</label>
       <SegmentedControl
         :model-value="policy.default_exit.type"
-        :items="exitKindItems.filter((i) => i.value === 'direct' || i.value === 'warp')"
+        :items="exitKindItems"
         aria-label="默认出口"
-        @update:model-value="policy.default_exit = { type: $event as 'direct' | 'warp' }"
+        @update:model-value="setDefaultExitKind($event as ExitKind)"
       />
+      <div
+        v-if="policy.default_exit.type === 'managed'"
+        class="field sub-field"
+      >
+        <label for="default-node">出站节点</label>
+        <AppSelect
+          id="default-node"
+          :model-value="defaultNodeID()"
+          :options="nodeOptions"
+          label="默认出口出站节点"
+          @update:model-value="setDefaultNodeID($event)"
+        />
+      </div>
+      <template v-if="policy.default_exit.type === 'custom'">
+        <div class="field sub-field">
+          <label for="default-src">自定义线路来源</label>
+          <AppSelect
+            id="default-src"
+            :model-value="defaultSourceID()"
+            :options="sourceOptionsFor()"
+            label="默认出口自定义线路来源"
+            @update:model-value="setDefaultSourceID($event)"
+          />
+        </div>
+        <div
+          v-if="defaultSourceID() > 0"
+          class="field sub-field"
+        >
+          <label for="default-entry">线路</label>
+          <div
+            v-if="loadingEntriesFor === defaultSourceID()"
+            class="text-secondary small"
+          >
+            正在加载线路…
+          </div>
+          <AppSelect
+            v-else-if="entryOptionsFor(defaultSourceID()).length > 0"
+            id="default-entry"
+            :model-value="defaultEntryKey()"
+            :options="entryOptionsFor(defaultSourceID())"
+            label="默认出口自定义线路"
+            @update:model-value="setDefaultEntryKey($event)"
+          />
+          <div
+            v-else
+            class="text-secondary small"
+          >
+            该来源暂无可选线路（订阅来源请先在自定义节点页更新订阅）。
+          </div>
+        </div>
+      </template>
       <p class="field-hint">
-        默认出口仅支持直连或所在服务器的 WARP 隧道；托管节点/自定义线路请用规则表达。
+        未命中任何规则的流量走此出口；WARP 出口使用流量所在服务器绑定的 WARP 账户。
       </p>
     </div>
 
@@ -343,10 +430,10 @@ function entryOptionsFor(rule: RoutingRule): Array<{ value: string; label: strin
             正在加载线路…
           </div>
           <AppSelect
-            v-else-if="entryOptionsFor(rule).length > 0"
+            v-else-if="entryOptionsFor(customSourceID(rule)).length > 0"
             :id="`rule-entry-${index}`"
             :model-value="customEntryKey(rule)"
-            :options="entryOptionsFor(rule)"
+            :options="entryOptionsFor(customSourceID(rule))"
             label="自定义线路"
             @update:model-value="setCustomEntryKey(rule, $event)"
           />
@@ -490,6 +577,12 @@ function entryOptionsFor(rule: RoutingRule): Array<{ value: string; label: strin
   color: var(--color-text-secondary);
   font-size: 11.5px;
   line-height: 1.5;
+}
+
+.sub-field {
+  margin-top: var(--spacing-sm);
+  padding-left: 12px;
+  border-left: 2px solid var(--color-border);
 }
 
 .preset-grid {

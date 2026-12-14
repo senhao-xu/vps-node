@@ -22,6 +22,7 @@ import type {
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import AppMultiSelect from '@/components/ui/AppMultiSelect.vue'
 import RuleEditor from '@/components/routing/RuleEditor.vue'
 
 const toast = useToastStore()
@@ -130,9 +131,13 @@ async function loadEntries(sourceID: number): Promise<void> {
   }
 }
 
-/** 编辑回显：预取规则里出现的自定义来源线路。 */
+/** 编辑回显：预取默认出口与规则里出现的自定义来源线路。 */
 function prefetchEntries(): void {
   const seen = new Set<number>()
+  if (defaultExit.value.type === 'custom') {
+    seen.add(defaultExit.value.custom_node_id)
+    void loadEntries(defaultExit.value.custom_node_id)
+  }
   for (const rule of rules.value) {
     if (rule.exit.type === 'custom' && !seen.has(rule.exit.custom_node_id)) {
       seen.add(rule.exit.custom_node_id)
@@ -423,26 +428,18 @@ onMounted(() => {
 
         <div class="field">
           <label>入站节点（绑定后该节点的流量按本策略分流）</label>
-          <div class="node-picker">
-            <label
-              v-for="n in nodes"
-              :key="n.id"
-              class="node-pick"
-            >
-              <input
-                v-model="nodeIDs"
-                type="checkbox"
-                :value="n.id"
-              >
-              <span>{{ n.server.name }} / {{ n.name }} · {{ n.protocol }} :{{ n.port }}</span>
-            </label>
-            <p
-              v-if="nodes.length === 0"
-              class="text-secondary"
-            >
-              暂无节点，请先在节点页创建。
-            </p>
-          </div>
+          <AppMultiSelect
+            v-model="nodeIDs"
+            :options="nodeOptions"
+            label="入站节点"
+            placeholder="请选择入站节点"
+          />
+          <p
+            v-if="nodes.length === 0"
+            class="field-hint"
+          >
+            暂无节点，请先在节点页创建。
+          </p>
         </div>
 
         <RuleEditor
@@ -614,23 +611,11 @@ onMounted(() => {
   gap: var(--spacing-md);
 }
 
-.node-picker {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 4px 12px;
-  max-height: 160px;
-  overflow: auto;
-  padding: 8px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-.node-pick {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  cursor: pointer;
+.field-hint {
+  margin: 4px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .form-acts {
