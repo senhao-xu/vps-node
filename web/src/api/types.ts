@@ -297,6 +297,8 @@ export type Dashboard = {
   users_online: number
   servers_total: number
   servers_online: number
+  nodes_total: number
+  groups_total: number
   traffic_today_bytes: number
   devices_current: number
 }

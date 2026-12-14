@@ -870,6 +870,8 @@ Response `200`:
   "users_online": 123,
   "servers_total": 18,
   "servers_online": 17,
+  "nodes_total": 64,
+  "groups_total": 5,
   "traffic_today_bytes": 98765432100,
   "devices_current": 456
 }

@@ -1204,6 +1204,7 @@ function mockEventsStream() {
 
 const zeroDashboard = {
   users_total: 0, users_online: 0, servers_total: 0, servers_online: 0,
+  nodes_total: 0, groups_total: 0,
   traffic_today_bytes: 0, devices_current: 0,
 }
 
@@ -1228,6 +1229,7 @@ test('overview store applies SSE snapshots and keeps polling paused while the st
 
   events.streams[0].handlers.snapshot({
     users_total: 12, users_online: 3, servers_total: 2, servers_online: 2,
+    nodes_total: 5, groups_total: 1,
     traffic_today_bytes: 456, devices_current: 7,
   })
   assert.equal(store.stats.value.users_total, 12)

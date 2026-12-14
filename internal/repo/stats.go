@@ -29,6 +29,18 @@ func (r *Repo) CountServersTotal(ctx context.Context) (int64, error) {
 	return n, mapErr(err)
 }
 
+func (r *Repo) CountNodesTotal(ctx context.Context) (int64, error) {
+	var n int64
+	err := r.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes`).Scan(&n)
+	return n, mapErr(err)
+}
+
+func (r *Repo) CountGroupsTotal(ctx context.Context) (int64, error) {
+	var n int64
+	err := r.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM permission_groups`).Scan(&n)
+	return n, mapErr(err)
+}
+
 func (r *Repo) CountServersHealthy(ctx context.Context, within time.Time) (int64, error) {
 	var n int64
 	err := r.DB.QueryRowContext(ctx,

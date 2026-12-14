@@ -333,6 +333,8 @@ type dashboardDTO struct {
 	UsersOnline       int64 `json:"users_online"`
 	ServersTotal      int64 `json:"servers_total"`
 	ServersOnline     int64 `json:"servers_online"`
+	NodesTotal        int64 `json:"nodes_total"`
+	GroupsTotal       int64 `json:"groups_total"`
 	TrafficTodayBytes int64 `json:"traffic_today_bytes"`
 	DevicesCurrent    int64 `json:"devices_current"`
 }

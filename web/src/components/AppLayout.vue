@@ -112,6 +112,12 @@ function navBadge(item: NavigationItem): { text: string; alert: boolean } | null
   if (item.to === '/users') {
     return { text: String(stats.users_total), alert: false }
   }
+  if (item.to === '/nodes') {
+    return { text: String(stats.nodes_total), alert: false }
+  }
+  if (item.to === '/groups') {
+    return { text: String(stats.groups_total), alert: false }
+  }
   return null
 }
 

@@ -42,6 +42,14 @@ func (h *Handler) dashboardSnapshot(ctx context.Context) (dashboardDTO, error) {
 	if err != nil {
 		return dashboardDTO{}, err
 	}
+	nodesTotal, err := h.repo.CountNodesTotal(ctx)
+	if err != nil {
+		return dashboardDTO{}, err
+	}
+	groupsTotal, err := h.repo.CountGroupsTotal(ctx)
+	if err != nil {
+		return dashboardDTO{}, err
+	}
 	todayStart := now.UTC().Truncate(24 * time.Hour)
 	up, down, err := h.repo.SumTrafficSince(ctx, todayStart)
 	if err != nil {
@@ -53,6 +61,8 @@ func (h *Handler) dashboardSnapshot(ctx context.Context) (dashboardDTO, error) {
 		UsersOnline:       usersOnline,
 		ServersTotal:      serversTotal,
 		ServersOnline:     serversOnline,
+		NodesTotal:        nodesTotal,
+		GroupsTotal:       groupsTotal,
 		TrafficTodayBytes: up + down,
 		DevicesCurrent:    devicesCurrent,
 	}, nil

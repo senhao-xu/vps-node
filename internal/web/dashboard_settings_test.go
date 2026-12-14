@@ -102,6 +102,10 @@ func TestDashboardCounts(t *testing.T) {
 	user1 := e.seedUser(t, "u1")
 	e.seedUser(t, "u2")
 
+	if _, err := e.repo.CreateGroup(ctx, repo.GroupParams{Name: "g1"}); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+
 	now := time.Now().UTC().Truncate(time.Second)
 	agentID, err := e.repo.CreateAgent(ctx, server1, "agent-hash", "")
 	if err != nil {
@@ -134,6 +138,12 @@ func TestDashboardCounts(t *testing.T) {
 	}
 	if d["servers_online"].(float64) != 1 {
 		t.Fatalf("servers_online must count only enabled servers with fresh heartbeat: %s", body)
+	}
+	if d["nodes_total"].(float64) != 1 {
+		t.Fatalf("nodes_total: %s", body)
+	}
+	if d["groups_total"].(float64) != 1 {
+		t.Fatalf("groups_total: %s", body)
 	}
 	if d["traffic_today_bytes"].(float64) != 300 {
 		t.Fatalf("traffic_today_bytes: %s", body)

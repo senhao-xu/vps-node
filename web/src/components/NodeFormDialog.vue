@@ -498,9 +498,7 @@ async function submit() {
           :server-id="props.serverId"
           :servers="servers"
           @protocol-change="changeProtocol"
-        >
-          />
-        </NodeBasicFields>
+        />
       </section>
 
       <section class="form-section">
