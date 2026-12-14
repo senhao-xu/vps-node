@@ -46,6 +46,12 @@ let unmounted = false
 
 const onlineServers = computed(() => servers.value.filter((s) => s.status === 'active'))
 
+/** 探测节点下拉选项：自动选择 + 全部在线服务器。 */
+const probeServerOptions = computed(() => [
+  { value: 0, label: '自动选择' },
+  ...onlineServers.value.map((srv) => ({ value: srv.id, label: srv.name })),
+])
+
 /** 绑定服务器下拉选项：占位项 + 全部服务器（带在线状态圆点，离线/禁用在文案中标注）。 */
 const serverOptions = computed(() => [
   { value: 0, label: '请选择服务器', disabled: true },
@@ -407,24 +413,14 @@ onUnmounted(() => {
         </p>
       </div>
       <div class="warp-acts">
-        <select
+        <AppSelect
           v-if="onlineServers.length > 0"
-          v-model.number="probeServerId"
+          v-model="probeServerId"
           class="probe-server-select"
+          :options="probeServerOptions"
           aria-label="探测服务器"
           title="选择执行 WARP 连通性检测的服务器（默认自动选择绑定服务器或在线服务器）"
-        >
-          <option :value="0">
-            探测节点：自动选择
-          </option>
-          <option
-            v-for="srv in onlineServers"
-            :key="srv.id"
-            :value="srv.id"
-          >
-            探测节点：{{ srv.name }}
-          </option>
-        </select>
+        />
         <button
           type="button"
           class="btn secondary small"
@@ -671,33 +667,35 @@ onUnmounted(() => {
             {{ formatDateTime(account.updated_at) }}
           </td>
           <td class="warp-row-acts">
-            <button
-              type="button"
-              class="btn secondary small"
-              :disabled="probingIds.has(account.id) || account.probe_run !== null || onlineServers.length === 0"
-              :title="onlineServers.length === 0 ? '暂无在线服务器可执行探测' : '通过 Agent 走 WARP 隧道探测 Cloudflare trace'"
-              @click="probeAccount(account)"
-            >
-              <Activity :size="12" />
-              <span>{{ probingIds.has(account.id) || account.probe_run !== null ? '检测中' : '检测' }}</span>
-            </button>
-            <button
-              type="button"
-              class="btn secondary small"
-              :disabled="account.status === 'revoked'"
-              @click="toggleStatus(account)"
-            >
-              {{ account.status === 'active' ? '暂停' : '恢复' }}
-            </button>
-            <button
-              type="button"
-              class="btn secondary small danger"
-              :disabled="account.server_id !== null"
-              :title="account.server_id !== null ? '请先释放服务器绑定后再删除' : ''"
-              @click="confirmDelete = account"
-            >
-              删除
-            </button>
+            <div class="row-acts">
+              <button
+                type="button"
+                class="btn secondary small"
+                :disabled="probingIds.has(account.id) || account.probe_run !== null || onlineServers.length === 0"
+                :title="onlineServers.length === 0 ? '暂无在线服务器可执行探测' : '通过 Agent 走 WARP 隧道探测 Cloudflare trace'"
+                @click="probeAccount(account)"
+              >
+                <Activity :size="12" />
+                <span>{{ probingIds.has(account.id) || account.probe_run !== null ? '检测中' : '检测' }}</span>
+              </button>
+              <button
+                type="button"
+                class="btn secondary small"
+                :disabled="account.status === 'revoked'"
+                @click="toggleStatus(account)"
+              >
+                {{ account.status === 'active' ? '暂停' : '恢复' }}
+              </button>
+              <button
+                type="button"
+                class="btn secondary small danger"
+                :disabled="account.server_id !== null"
+                :title="account.server_id !== null ? '请先释放服务器绑定后再删除' : ''"
+                @click="confirmDelete = account"
+              >
+                删除
+              </button>
+            </div>
           </td>
         </tr>
       </tbody>
@@ -906,7 +904,13 @@ onUnmounted(() => {
 }
 
 .warp-row-acts {
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.row-acts {
   display: flex;
+  align-items: center;
   gap: 6px;
 }
 
@@ -914,13 +918,14 @@ onUnmounted(() => {
   color: var(--color-danger, #c0392b);
 }
 
-.probe-server-select {
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--color-border);
+/* 工具栏里的探测节点下拉：覆盖 AppSelect 默认尺寸，与相邻 small 按钮同高。 */
+.warp-acts .probe-server-select {
+  flex: none;
+  width: 176px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-color: var(--color-border-strong);
   border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-text);
   font-size: 12px;
 }
 
