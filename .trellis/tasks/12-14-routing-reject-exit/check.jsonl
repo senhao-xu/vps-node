@@ -1,0 +1,12 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端质量检查入口"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "校验错误信封与测试要求"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "全量校验命令与评审门槛"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "投影表写入与事务约定"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端质量检查入口"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "类型联合扩展与禁止项"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端校验命令与评审门槛"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "组件改动评审要点"}
+{"file": ".trellis/spec/guides/index.md", "reason": "改动前先搜索的全局规则"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "跨层一致性检查"}
+{"file": ".trellis/tasks/12-14-routing-reject-exit/research/ruleset-map.md", "reason": "核对改动面是否完整"}
+{"file": ".trellis/tasks/12-14-routing-reject-exit/research/singbox-reject.md", "reason": "核对渲染出的 reject 规则形状"}
