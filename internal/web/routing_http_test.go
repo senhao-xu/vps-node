@@ -367,3 +367,150 @@ func TestRuleSetReorderValidation(t *testing.T) {
 		t.Fatalf("unknown ruleset reorder must be 404, got %d %s", resp.StatusCode, body)
 	}
 }
+
+func rejectExitBody() map[string]any {
+	return map[string]any{"type": "reject"}
+}
+
+func TestRuleSetRejectExitLifecycleHTTP(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	serverA := e.seedServer(t, "entry-server")
+	serverB := e.seedServer(t, "exit-server")
+
+	exitID := seedSSNode(t, e, cookie, serverB, "exit", 20001)
+	entryID := seedSSNode(t, e, cookie, serverA, "entry", 10001)
+
+	revEntry0 := e.revision(t, serverA)
+	revExit0 := e.revision(t, serverB)
+
+	rules := []any{
+		map[string]any{"exit": rejectExitBody(), "domains_suffix": []any{"ads.example.com"}},
+		map[string]any{"exit": directExitBody(), "rule_sets": []any{"cn"}},
+	}
+	rulesetID := seedRuleSet(t, e, cookie, "reject", []int64{entryID}, directExitBody(), rules)
+
+	// Reject references no node, so only the bound server resyncs.
+	if e.revision(t, serverA) == revEntry0 {
+		t.Fatal("creating a reject ruleset must bump the bound server")
+	}
+	if e.revision(t, serverB) != revExit0 {
+		t.Fatal("a reject rule must not bump an exit target server")
+	}
+
+	// Detail and list echo {"type":"reject"} verbatim.
+	resp, body := e.do(t, "GET", fmt.Sprintf("/api/routing-rulesets/%d", rulesetID), nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get ruleset: %d %s", resp.StatusCode, body)
+	}
+	detail := jsonMap(t, body)
+	stored := detail["rules"].([]any)[0].(map[string]any)["exit"].(map[string]any)
+	if len(stored) != 1 || stored["type"] != "reject" {
+		t.Fatalf("detail must echo the reject exit without target fields: %s", body)
+	}
+	resp, body = e.do(t, "GET", "/api/routing-rulesets", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list rulesets: %d %s", resp.StatusCode, body)
+	}
+	items := jsonMap(t, body)["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("expected one ruleset, got %s", body)
+	}
+	listed := items[0].(map[string]any)["rules"].([]any)[0].(map[string]any)["exit"].(map[string]any)
+	if len(listed) != 1 || listed["type"] != "reject" {
+		t.Fatalf("list must echo the reject exit: %s", body)
+	}
+
+	// Rendered config: an action-only rule, in the configured order, with no
+	// extra outbound.
+	keyA := e.agentKey(t, cookie, serverA)
+	resp, body = e.doAgent(t, "GET", "/api/agent/config?version=0", nil, keyA)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("entry config: %d %s", resp.StatusCode, body)
+	}
+	config := jsonMap(t, body)["config"].(map[string]any)["singbox"].(map[string]any)
+	if outbounds := config["outbounds"].([]any); len(outbounds) != 1 {
+		t.Fatalf("reject must not add an outbound, got %s", body)
+	}
+	rendered := config["route"].(map[string]any)["rules"].([]any)
+	if len(rendered) != 2 {
+		t.Fatalf("expected the reject rule and the direct rule, got %+v", rendered)
+	}
+	first := rendered[0].(map[string]any)
+	if first["action"] != "reject" {
+		t.Fatalf("reject rule must render action reject, got %v", first)
+	}
+	if _, has := first["outbound"]; has {
+		t.Fatalf("reject rule must never render an outbound, got %v", first)
+	}
+	if suffixes := first["domain_suffix"].([]any); len(suffixes) != 1 || suffixes[0] != "ads.example.com" {
+		t.Fatalf("reject rule must keep its matchers, got %v", first)
+	}
+	if inbounds := first["inbound"].([]any); len(inbounds) != 1 || inbounds[0] != fmt.Sprintf("shadowsocks-%d", entryID) {
+		t.Fatalf("reject rule must be inbound-scoped, got %v", first)
+	}
+	if second := rendered[1].(map[string]any); second["outbound"] != "direct" {
+		t.Fatalf("rules after a reject rule must stay active, got %v", second)
+	}
+
+	// The reject rule never blocks deleting the unrelated exit node.
+	resp, body = e.do(t, "DELETE", fmt.Sprintf("/api/nodes/%d", exitID), nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reject rules must not protect nodes: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestRuleSetRejectExitValidationHTTP(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	serverA := e.seedServer(t, "entry-server")
+	entryID := seedSSNode(t, e, cookie, serverA, "entry", 10001)
+
+	// The default exit may not reject.
+	resp, body := e.do(t, "POST", "/api/routing-rulesets", map[string]any{
+		"name": "reject-default", "enabled": true, "node_ids": []int64{entryID},
+		"default_exit": rejectExitBody(), "rules": []any{},
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("reject default_exit must be 422 validation, got %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "reject") {
+		t.Fatalf("reject default_exit error must be readable, got %s", body)
+	}
+
+	// Reject carries no target fields.
+	for _, exit := range []map[string]any{
+		{"type": "reject", "node_id": entryID},
+		{"type": "reject", "custom_node_id": 1},
+		{"type": "reject", "entry_key": strings.Repeat("a", 64)},
+	} {
+		resp, body = e.do(t, "POST", "/api/routing-rulesets", map[string]any{
+			"name": "reject-target", "enabled": true, "node_ids": []int64{entryID},
+			"default_exit": directExitBody(),
+			"rules":        []any{map[string]any{"exit": exit, "domains_suffix": []any{"ads.example.com"}}},
+		}, cookie)
+		if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+			t.Fatalf("reject exit %v must be 422 validation, got %d %s", exit, resp.StatusCode, body)
+		}
+	}
+
+	// Matcher constraints apply to reject rules exactly like the others.
+	resp, body = e.do(t, "POST", "/api/routing-rulesets", map[string]any{
+		"name": "reject-no-matcher", "enabled": true, "node_ids": []int64{entryID},
+		"default_exit": directExitBody(),
+		"rules":        []any{map[string]any{"exit": rejectExitBody()}},
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(body, "matcher") {
+		t.Fatalf("matcher-less reject rule must be 422, got %d %s", resp.StatusCode, body)
+	}
+
+	// An update that switches an existing ruleset to a reject default is 422 too.
+	rulesetID := seedRuleSet(t, e, cookie, "split", []int64{entryID}, directExitBody(), nil)
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/routing-rulesets/%d", rulesetID), map[string]any{
+		"name": "split", "enabled": true, "node_ids": []int64{entryID},
+		"default_exit": rejectExitBody(), "rules": []any{},
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("reject default_exit on update must be 422 validation, got %d %s", resp.StatusCode, body)
+	}
+}

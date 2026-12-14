@@ -50,7 +50,9 @@ const GEOIP_PRESETS: Array<{ key: string; label: string }> = [
   { key: 'sg', label: '新加坡' },
 ]
 
-type ExitKind = 'direct' | 'warp' | 'managed' | 'custom'
+type ExitKind = 'direct' | 'warp' | 'managed' | 'custom' | 'reject'
+/** 默认出口不接受「拦截」（后端保存时返回 422 validation）。 */
+type DefaultExitKind = Exclude<ExitKind, 'reject'>
 
 function exitKind(exit: RoutingExit): ExitKind {
   return exit.type
@@ -59,11 +61,12 @@ function exitKind(exit: RoutingExit): ExitKind {
 function setExitKind(rule: RoutingRule, kind: ExitKind): void {
   if (kind === 'managed') rule.exit = { type: 'managed', node_id: firstNodeID() }
   else if (kind === 'custom') rule.exit = { type: 'custom', custom_node_id: firstSourceID(), entry_key: firstEntryKey() }
+  else if (kind === 'reject') rule.exit = { type: 'reject' }
   else rule.exit = { type: kind }
 }
 
-/** 默认出口与规则出口支持同样的类型；子选项复用同一组候选。 */
-function setDefaultExitKind(kind: ExitKind): void {
+/** 默认出口与规则出口共用除「拦截」外的类型；子选项复用同一组候选。 */
+function setDefaultExitKind(kind: DefaultExitKind): void {
   if (kind === 'managed') policy.value.default_exit = { type: 'managed', node_id: firstNodeID() }
   else if (kind === 'custom') {
     policy.value.default_exit = { type: 'custom', custom_node_id: firstSourceID(), entry_key: firstEntryKey() }
@@ -119,6 +122,15 @@ function entriesFor(sourceID: number) {
 }
 
 const exitKindItems: Array<{ value: ExitKind; label: string }> = [
+  { value: 'direct', label: '直连' },
+  { value: 'warp', label: 'WARP' },
+  { value: 'managed', label: '托管节点' },
+  { value: 'custom', label: '自定义线路' },
+  { value: 'reject', label: '拦截' },
+]
+
+/** 默认出口不含「拦截」：未命中规则的流量不允许整体拒绝。 */
+const defaultExitKindItems: Array<{ value: DefaultExitKind; label: string }> = [
   { value: 'direct', label: '直连' },
   { value: 'warp', label: 'WARP' },
   { value: 'managed', label: '托管节点' },
@@ -244,6 +256,7 @@ function exitLabel(rule: RoutingRule): string {
     const found = props.nodeOptions.find((option) => option.value === (rule.exit as { node_id: number }).node_id)
     return found ? found.label : '托管节点（未选）'
   }
+  if (kind === 'reject') return '拦截'
   return kind === 'warp' ? 'WARP' : kind === 'custom' ? '自定义线路' : '直连'
 }
 
@@ -270,9 +283,9 @@ function entryOptionsFor(sourceID: number): Array<{ value: string; label: string
       <label>未命中规则的出口（默认出口）</label>
       <SegmentedControl
         :model-value="policy.default_exit.type"
-        :items="exitKindItems"
+        :items="defaultExitKindItems"
         aria-label="默认出口"
-        @update:model-value="setDefaultExitKind($event as ExitKind)"
+        @update:model-value="setDefaultExitKind($event as DefaultExitKind)"
       />
       <div
         v-if="policy.default_exit.type === 'managed'"
@@ -391,6 +404,12 @@ function entryOptionsFor(sourceID: number): Array<{ value: string; label: string
           :items="exitKindItems"
           @update:model-value="setExitKind(rule, $event as ExitKind)"
         />
+        <p
+          v-if="exitKind(rule.exit) === 'reject'"
+          class="field-hint"
+        >
+          命中后直接拒绝连接；需排在会命中同一流量的规则之前才会生效。
+        </p>
       </div>
 
       <div

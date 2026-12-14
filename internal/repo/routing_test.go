@@ -452,3 +452,137 @@ func TestCustomExitDeleteProtectionAndBump(t *testing.T) {
 		t.Fatalf("unexpected bump surface: %v %v", servers, err)
 	}
 }
+
+func rejectRuleJSON() string {
+	return `[{"exit":{"type":"reject"},"domains_suffix":["ads.example.com"]}]`
+}
+
+// ruleSetExitProjection reads the routing_ruleset_exits rows of one ruleset as
+// rule_index -> exit_type.
+func ruleSetExitProjection(t *testing.T, r *repo.Repo, rulesetID int64) map[int64]string {
+	t.Helper()
+	rows, err := r.DB.QueryContext(context.Background(),
+		`SELECT rule_index, exit_type FROM routing_ruleset_exits WHERE ruleset_id = ? ORDER BY rule_index`, rulesetID)
+	if err != nil {
+		t.Fatalf("read exit projection: %v", err)
+	}
+	defer rows.Close()
+	projection := map[int64]string{}
+	for rows.Next() {
+		var index int64
+		var exitType string
+		if err := rows.Scan(&index, &exitType); err != nil {
+			t.Fatalf("scan exit projection: %v", err)
+		}
+		if exitType == "reject" {
+			t.Fatalf("reject must never write a projection row (rule_index %d)", index)
+		}
+		projection[index] = exitType
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read exit projection: %v", err)
+	}
+	return projection
+}
+
+func TestRuleSetRejectExitWritesNoProjectionRow(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	serverA := mustCreateServer(t, r, "entry")
+	serverB := mustCreateServer(t, r, "exit")
+	exit := mustCreateNode(t, r, serverB, "exit", 2001)
+	entry := mustCreateNode(t, r, serverA, "entry", 1001)
+
+	revA0, _ := r.GetServerRevision(ctx, serverA)
+	revB0, _ := r.GetServerRevision(ctx, serverB)
+
+	// Reject-only ruleset: no projection row for the rule slot, and only the
+	// bound server bumps (reject contributes no exit node).
+	id := mustCreateRuleSet(t, r, "reject-only", []int64{entry}, directExit(), rejectRuleJSON())
+	projection := ruleSetExitProjection(t, r, id)
+	if len(projection) != 1 || projection[-1] != "direct" {
+		t.Fatalf("reject rule slot must write no row, got %+v", projection)
+	}
+	revA1, _ := r.GetServerRevision(ctx, serverA)
+	revB1, _ := r.GetServerRevision(ctx, serverB)
+	if revA1 == revA0 {
+		t.Fatal("creating a bound ruleset must bump the bound node's server")
+	}
+	if revB1 != revB0 {
+		t.Fatal("a reject rule must not bump an exit target server")
+	}
+
+	// A reject slot leaves a hole; the managed slot keeps its own index.
+	rules := `[{"exit":{"type":"reject"},"domains_suffix":["ads.example.com"]},` +
+		`{"exit":{"type":"managed","node_id":` + itoa64(exit) + `},"rule_sets":["cn"]}]`
+	if err := r.UpdateRuleSetAndBump(ctx, id, repo.NewRuleSet{
+		Name: "reject-only", Enabled: true, DefaultExit: directExit(), Rules: rules, NodeIDs: []int64{entry},
+	}); err != nil {
+		t.Fatalf("update ruleset with reject rule: %v", err)
+	}
+	projection = ruleSetExitProjection(t, r, id)
+	if len(projection) != 2 || projection[-1] != "direct" || projection[1] != "managed" {
+		t.Fatalf("expected default + managed rows only, got %+v", projection)
+	}
+	if _, has := projection[0]; has {
+		t.Fatalf("the reject slot must stay empty, got %+v", projection)
+	}
+	targets, err := r.ListRuleSetIDsTargetingNode(ctx, exit)
+	if err != nil || len(targets) != 1 || targets[0] != id {
+		t.Fatalf("managed exit must stay projected: %v %v", targets, err)
+	}
+
+	// Rewriting drops the stale rows: no dangling projection for the removed
+	// managed slot.
+	if err := r.UpdateRuleSetAndBump(ctx, id, repo.NewRuleSet{
+		Name: "reject-only", Enabled: true, DefaultExit: directExit(), Rules: rejectRuleJSON(), NodeIDs: []int64{entry},
+	}); err != nil {
+		t.Fatalf("rewrite ruleset: %v", err)
+	}
+	projection = ruleSetExitProjection(t, r, id)
+	if len(projection) != 1 || projection[-1] != "direct" {
+		t.Fatalf("update must leave no dangling projection rows, got %+v", projection)
+	}
+	if targets, err := r.ListRuleSetIDsTargetingNode(ctx, exit); err != nil || len(targets) != 0 {
+		t.Fatalf("removed managed exit must free the node reference: %v %v", targets, err)
+	}
+}
+
+func TestRuleSetRejectExitIsNotAGraphEdge(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	server := mustCreateServer(t, r, "s1")
+	a := mustCreateNode(t, r, server, "a", 1001)
+	b := mustCreateNode(t, r, server, "b", 1002)
+
+	// RA binds a and rejects; RB binds b and routes into a.
+	ra := mustCreateRuleSet(t, r, "ra", []int64{a}, directExit(), rejectRuleJSON())
+	mustCreateRuleSet(t, r, "rb", []int64{b}, managedExitJSON(a), `[]`)
+
+	// Reject carries no managed edge, so RA must not close the loop back to a.
+	if err := r.UpdateRuleSetAndBump(ctx, ra, repo.NewRuleSet{
+		Name: "ra", Enabled: true, DefaultExit: directExit(),
+		Rules: `[{"exit":{"type":"reject"},"domains_suffix":["ads.example.com"]},` +
+			`{"exit":{"type":"direct"},"rule_sets":["cn"]}]`,
+		NodeIDs: []int64{a},
+	}); err != nil {
+		t.Fatalf("reject rules must not participate in cycle detection: %v", err)
+	}
+	// The same ruleset with a managed edge a → b is still a cycle.
+	if err := r.UpdateRuleSetAndBump(ctx, ra, repo.NewRuleSet{
+		Name: "ra", Enabled: true, DefaultExit: managedExitJSON(b),
+		Rules:   `[{"exit":{"type":"reject"},"domains_suffix":["ads.example.com"]}]`,
+		NodeIDs: []int64{a},
+	}); !errors.Is(err, repo.ErrChainCycle) {
+		t.Fatalf("managed exit must still be cycle-checked, got %v", err)
+	}
+
+	// A reject rule never protects a node from deletion (it references none):
+	// the bound-only node deletes, the managed exit target stays protected.
+	if err := r.DeleteNodeAndBump(ctx, b, server); err != nil {
+		t.Fatalf("a bound node must delete, bindings cascade: %v", err)
+	}
+	if err := r.DeleteNodeAndBump(ctx, a, server); !errors.Is(err, repo.ErrChainTargetReferenced) {
+		t.Fatalf("managed exit protection must stay intact, got %v", err)
+	}
+}

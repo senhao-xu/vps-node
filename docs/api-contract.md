@@ -584,7 +584,7 @@ Response `200`: `{}`. Removes `user_nodes` for this node (routing ruleset bindin
 
 ## Routing Rulesets
 
-Standalone ordered traffic-split policies (分流规则). Each ruleset binds inbound nodes and routes their traffic through ordered rules; a node's **effective policy** is the first enabled ruleset in position order containing it, and unbound nodes route directly (`route.final = direct`). Exits resolve to four target kinds: `direct`, a `managed` node (relay-credentialed protocol-client outbound), a `custom` line (pre-built outbound from a custom node source's stored content — no network IO), or the server's own `warp` tunnel (the account bound to the traffic's server via `/api/warp-accounts`; no per-exit account parameter). WARP unavailability (no bound account, paused, revoked, corrupt) fail-closes WARP-targeted rules with `action: reject` — never a direct fallback — while direct rules stay active. Unresolvable managed/custom targets skip their rules so the next rule, the default exit, or `direct` takes over. Rendered configs keep the standard sing-box shape; the renderer contract version is `singbox-render-v4`.
+Standalone ordered traffic-split policies (分流规则). Each ruleset binds inbound nodes and routes their traffic through ordered rules; a node's **effective policy** is the first enabled ruleset in position order containing it, and unbound nodes route directly (`route.final = direct`). Rule exits resolve to five target kinds: `direct`, a `managed` node (relay-credentialed protocol-client outbound), a `custom` line (pre-built outbound from a custom node source's stored content — no network IO), the server's own `warp` tunnel (the account bound to the traffic's server via `/api/warp-accounts`; no per-exit account parameter), or `reject` (rule-level only: the node refuses matching connections; the rule renders `action: reject` and no outbound or endpoint, so a reject rule is never an exit target — it does not enter the exit projection, cycle detection, reference protection, or the exit-node revision bump surface). `default_exit` accepts the four egress kinds only, never `reject`. WARP unavailability (no bound account, paused, revoked, corrupt) fail-closes WARP-targeted rules with `action: reject` — never a direct fallback — while direct rules stay active. Unresolvable managed/custom targets skip their rules so the next rule, the default exit, or `direct` takes over. Ordering is unchanged: rules are evaluated top-down and the first matching rule wins, so a reject rule placed after a broader rule that already matches the same traffic never takes effect. Rendered configs keep the standard sing-box shape; the renderer contract version is `singbox-render-v4`.
 
 ### GET /api/routing-rulesets
 
@@ -596,6 +596,7 @@ Response `200`: `{ "items": [ruleset] }`, ordered by `position`, then `id`:
   "node_ids": [3, 7],
   "default_exit": { "type": "warp" },
   "rules": [
+    { "exit": { "type": "reject" }, "rule_sets": [], "domains_suffix": ["ads.example.com"], "geoip": [], "ip_cidr": [], "ip_is_private": false },
     { "exit": { "type": "managed", "node_id": 5 }, "rule_sets": ["openai"], "domains_suffix": [], "geoip": [], "ip_cidr": [], "ip_is_private": false },
     { "exit": { "type": "custom", "custom_node_id": 2, "entry_key": "<64-hex>" }, "rule_sets": ["netflix"], "domains_suffix": ["example.com"], "geoip": [], "ip_cidr": ["10.0.0.0/8"], "ip_is_private": true }
   ],
@@ -603,7 +604,7 @@ Response `200`: `{ "items": [ruleset] }`, ordered by `position`, then `id`:
 }
 ```
 
-Matchers (`rule_sets` geosite presets, `geoip` country codes, `domains_suffix`, `ip_cidr`, `ip_is_private`) are OR-ed within a rule and validated against the same allowlists the former per-node egress policy used (12 geosite + 6 geoip presets; at most 32 rules; at least one matcher per rule; lower-cased presets; masked CIDRs). `default_exit` supports `direct` and `warp` only. Unknown presets/fields, malformed domains or CIDRs and matcher-less rules return `422 validation`.
+Matchers (`rule_sets` geosite presets, `geoip` country codes, `domains_suffix`, `ip_cidr`, `ip_is_private`) are OR-ed within a rule and validated against the same allowlists the former per-node egress policy used (12 geosite + 6 geoip presets; at most 32 rules; at least one matcher per rule; lower-cased presets; masked CIDRs). `default_exit` supports the four egress kinds `direct`, `managed`, `custom` and `warp`; a `default_exit` of `{"type":"reject"}` returns `422 validation`. Rule exits additionally accept `reject`, which carries no target fields — `{"type":"reject","node_id":…}`, `custom_node_id` or `entry_key` return `422 validation` — and follows the same matcher constraints as every other rule. Unknown presets/fields, malformed domains or CIDRs and matcher-less rules return `422 validation`.
 
 ### POST /api/routing-rulesets
 

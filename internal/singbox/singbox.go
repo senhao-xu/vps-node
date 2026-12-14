@@ -267,6 +267,10 @@ func Render(appKey []byte, nodes []Node, exits []ExitOutbound, warp *WarpExit, r
 		switch t.Type {
 		case ExitDirect:
 			rule["outbound"] = "direct"
+		case ExitReject:
+			// Reject is an action, not an egress: the node refuses matching
+			// connections, so no outbound key may be rendered.
+			rule["action"] = "reject"
 		case ExitWarp:
 			if warpAvailable {
 				rule["outbound"] = warpTag
@@ -332,7 +336,10 @@ func Render(appKey []byte, nodes []Node, exits []ExitOutbound, warp *WarpExit, r
 		}
 		// Default exit catch-all: direct needs no rule (route.final=direct);
 		// an unresolved managed/custom default degrades to direct as well.
-		if rs.DefaultExit.Type == ExitDirect {
+		// A stored reject default (rejected at save time; only reachable via a
+		// hand-edited row) degrades to direct too instead of blackholing the
+		// whole node.
+		if rs.DefaultExit.Type == ExitDirect || rs.DefaultExit.Type == ExitReject {
 			continue
 		}
 		if r, ok := resolve(rs.DefaultExit, rs.InboundTags); ok {

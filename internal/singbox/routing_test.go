@@ -31,6 +31,7 @@ func TestParseExitTargetMatrix(t *testing.T) {
 	valid := []any{
 		map[string]any{"type": "direct"},
 		map[string]any{"type": "warp"},
+		map[string]any{"type": "reject"},
 		map[string]any{"type": "managed", "node_id": 3},
 		map[string]any{"type": "custom", "custom_node_id": 1, "entry_key": strings.Repeat("a", 64)},
 	}
@@ -42,10 +43,14 @@ func TestParseExitTargetMatrix(t *testing.T) {
 	invalid := []any{
 		map[string]any{},
 		map[string]any{"type": "proxy"},
+		map[string]any{"type": "block"},
 		map[string]any{"type": "managed"},
 		map[string]any{"type": "managed", "node_id": 0},
 		map[string]any{"type": "direct", "node_id": 3},
 		map[string]any{"type": "warp", "node_id": 1},
+		map[string]any{"type": "reject", "node_id": 1},
+		map[string]any{"type": "reject", "custom_node_id": 1},
+		map[string]any{"type": "reject", "entry_key": strings.Repeat("a", 64)},
 		map[string]any{"type": "custom", "custom_node_id": 1},
 		map[string]any{"type": "custom", "custom_node_id": 1, "entry_key": "nothex"},
 		map[string]any{"type": "direct", "unknown": 1},
@@ -54,6 +59,11 @@ func TestParseExitTargetMatrix(t *testing.T) {
 		if _, err := singbox.ParseExitTarget(raw); err == nil {
 			t.Fatalf("exit %v must be rejected", raw)
 		}
+	}
+	// The unknown-type message enumerates every accepted kind.
+	_, err := singbox.ParseExitTarget(map[string]any{"type": "proxy"})
+	if err == nil || !strings.Contains(err.Error(), `"direct", "managed", "custom", "warp" or "reject"`) {
+		t.Fatalf("unknown exit type must name all accepted kinds, got %v", err)
 	}
 }
 
@@ -69,10 +79,14 @@ func TestParseRuleSetRulesMatrix(t *testing.T) {
 		},
 		map[string]any{"exit": map[string]any{"type": "managed", "node_id": 2}, "domains_suffix": []any{"example.com"}},
 		map[string]any{"exit": map[string]any{"type": "custom", "custom_node_id": 1, "entry_key": strings.Repeat("b", 64)}, "rule_sets": []any{"NETFLIX"}},
+		map[string]any{"exit": map[string]any{"type": "reject"}, "domains_suffix": []any{"ads.example.com"}},
 	}
 	rules := mustRules(t, valid)
-	if len(rules) != 3 {
-		t.Fatalf("expected 3 rules, got %d", len(rules))
+	if len(rules) != 4 {
+		t.Fatalf("expected 4 rules, got %d", len(rules))
+	}
+	if rules[3].Exit.Type != singbox.ExitReject || rules[3].Exit.NodeID != 0 || rules[3].Exit.CustomNodeID != 0 || rules[3].Exit.EntryKey != "" {
+		t.Fatalf("reject exit must carry no target fields: %+v", rules[3].Exit)
 	}
 	// Presets and CIDRs are canonicalized to the storage form.
 	if rules[0].IPCIDR[0] != "10.0.0.0/8" {
@@ -83,14 +97,16 @@ func TestParseRuleSetRulesMatrix(t *testing.T) {
 	}
 
 	invalid := []any{
-		[]any{map[string]any{"exit": map[string]any{"type": "direct"}}},                                         // no matcher
-		[]any{map[string]any{"domains_suffix": []any{"a.com"}}},                                                 // no exit
-		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "domains_suffix": []any{"bad_domain!"}}}, // invalid domain
-		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "ip_cidr": []any{"10.0.0.0"}}},           // bare IP
-		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "rule_sets": []any{"unknown-preset"}}},   // unknown preset
-		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "geoip": []any{"zz"}}},                   // unknown geoip
-		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "unknown_matcher": []any{"x"}}},          // unknown field
-		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "ip_is_private": "yes"}},                 // non-bool
+		[]any{map[string]any{"exit": map[string]any{"type": "direct"}}},                                                 // no matcher
+		[]any{map[string]any{"domains_suffix": []any{"a.com"}}},                                                         // no exit
+		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "domains_suffix": []any{"bad_domain!"}}},         // invalid domain
+		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "ip_cidr": []any{"10.0.0.0"}}},                   // bare IP
+		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "rule_sets": []any{"unknown-preset"}}},           // unknown preset
+		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "geoip": []any{"zz"}}},                           // unknown geoip
+		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "unknown_matcher": []any{"x"}}},                  // unknown field
+		[]any{map[string]any{"exit": map[string]any{"type": "direct"}, "ip_is_private": "yes"}},                         // non-bool
+		[]any{map[string]any{"exit": map[string]any{"type": "reject"}}},                                                 // reject without matcher
+		[]any{map[string]any{"exit": map[string]any{"type": "reject", "node_id": 1}, "domains_suffix": []any{"a.com"}}}, // reject with target
 	}
 	for _, raw := range invalid {
 		if _, err := singbox.ParseRuleSetRules(raw); err == nil {
@@ -277,4 +293,86 @@ func TestRenderDefaultExitWarpFullTunnelWhenNoRules(t *testing.T) {
 	var raw map[string]any
 	body, _ := json.Marshal(config["route"])
 	_ = json.Unmarshal(body, &raw)
+}
+
+func TestRenderRejectRuleEmitsActionWithoutOutbound(t *testing.T) {
+	entry := singbox.Node{
+		ID: 1, Protocol: singbox.ProtocolShadowsocks, Port: 10001,
+		Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm},
+	}
+	exit := singbox.Node{
+		ID: 2, Protocol: singbox.ProtocolShadowsocks, Port: 20002,
+		Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm},
+	}
+	rules := mustRules(t, []any{
+		map[string]any{"exit": map[string]any{"type": "managed", "node_id": 2}, "rule_sets": []any{"openai"}},
+		map[string]any{"exit": map[string]any{"type": "reject"}, "domains_suffix": []any{"ads.example.com"}},
+		map[string]any{"exit": map[string]any{"type": "direct"}, "rule_sets": []any{"cn"}},
+	})
+	config, err := singbox.Render([]byte("00000000000000000000000000000000"), []singbox.Node{entry},
+		[]singbox.ExitOutbound{managedExit(3, exit, "exit.example.com")}, nil,
+		[]singbox.RuleSetRender{{RulesetID: 1, InboundTags: []string{"shadowsocks-1"}, DefaultExit: mustExit(t, map[string]any{"type": "direct"}), Rules: rules}})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	rendered := config["route"].(map[string]any)["rules"].([]map[string]any)
+	if len(rendered) != 3 {
+		t.Fatalf("reject rules must keep their position, got %+v", rendered)
+	}
+	// Order is preserved: managed rule, reject rule, direct rule.
+	if rendered[0]["outbound"] != "exit-managed-2" {
+		t.Fatalf("first rule must stay managed, got %+v", rendered[0])
+	}
+	reject := rendered[1]
+	if reject["action"] != "reject" {
+		t.Fatalf("reject rule must render action reject, got %+v", reject)
+	}
+	if _, has := reject["outbound"]; has {
+		t.Fatalf("reject rule must never render an outbound, got %+v", reject)
+	}
+	if suffixes, ok := reject["domain_suffix"].([]string); !ok || len(suffixes) != 1 || suffixes[0] != "ads.example.com" {
+		t.Fatalf("reject rule must keep its matchers, got %+v", reject)
+	}
+	if inbounds := reject["inbound"].([]string); len(inbounds) != 1 || inbounds[0] != "shadowsocks-1" {
+		t.Fatalf("reject rule must be inbound-scoped, got %+v", reject)
+	}
+	if rendered[2]["outbound"] != "direct" {
+		t.Fatalf("rules after a reject rule must stay active, got %+v", rendered[2])
+	}
+	// Reject contributes no outbound: only direct + the managed exit remain.
+	outbounds := config["outbounds"].([]map[string]any)
+	if len(outbounds) != 2 || outbounds[0]["tag"] != "direct" || outbounds[1]["tag"] != "exit-managed-2" {
+		t.Fatalf("reject must not add an outbound, got %+v", outbounds)
+	}
+	if _, has := config["endpoints"]; has {
+		t.Fatal("reject must not render an endpoint")
+	}
+}
+
+func TestRenderRejectDefaultExitRendersNoCatchAll(t *testing.T) {
+	entry := singbox.Node{
+		ID: 1, Protocol: singbox.ProtocolShadowsocks, Port: 10001,
+		Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm},
+	}
+	rules := mustRules(t, []any{
+		map[string]any{"exit": map[string]any{"type": "reject"}, "domains_suffix": []any{"ads.example.com"}},
+	})
+	// A stored reject default is rejected at save time; if one ever reaches
+	// the renderer it degrades to direct instead of blackholing the node.
+	config, err := singbox.Render([]byte("00000000000000000000000000000000"), []singbox.Node{entry}, nil, nil,
+		[]singbox.RuleSetRender{{RulesetID: 1, InboundTags: []string{"shadowsocks-1"}, DefaultExit: mustExit(t, map[string]any{"type": "reject"}), Rules: rules}})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	route := config["route"].(map[string]any)
+	rendered := route["rules"].([]map[string]any)
+	if len(rendered) != 1 {
+		t.Fatalf("reject default must not render a catch-all, got %+v", rendered)
+	}
+	if rendered[0]["action"] != "reject" || rendered[0]["domain_suffix"] == nil {
+		t.Fatalf("only the reject rule must render, got %+v", rendered[0])
+	}
+	if route["final"] != "direct" {
+		t.Fatalf("unmatched traffic must stay direct, got %+v", route)
+	}
 }

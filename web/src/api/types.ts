@@ -416,6 +416,8 @@ export type RoutingExit =
   | { type: 'warp' }
   | { type: 'managed'; node_id: number }
   | { type: 'custom'; custom_node_id: number; entry_key: string }
+  /** 规则级出口：命中后节点直接拒绝连接，不渲染任何 outbound。默认出口不接受。 */
+  | { type: 'reject' }
 
 /** One ordered routing rule: matchers are OR-ed, first matching rule wins. */
 export type RoutingRule = {

@@ -1333,6 +1333,51 @@ test('RuleEditor preserves trailing commas/newlines while committing parsed entr
   assert.equal(ui.csv(rule, 'domains_suffix'), 'openai.com, claude.ai')
 })
 
+test('RuleEditor offers 拦截 for rule exits only and switches a rule to it', t => {
+  const policyModel = ref({
+    default_exit: { type: 'direct' },
+    rules: [{ exit: { type: 'direct' }, domains_suffix: ['ads.example.com'], rule_sets: [], geoip: [], ip_cidr: [], ip_is_private: false }],
+  })
+  const ui = component(
+    t,
+    'routing/RuleEditor',
+    { nodeOptions: [], customSources: [], entriesBySource: {}, loadingEntriesFor: null },
+    {
+      toRaw,
+      defineModel: () => policyModel,
+    },
+    ['exitKind', 'setExitKind', 'setDefaultExitKind', 'exitKindItems', 'defaultExitKindItems', 'exitLabel'],
+  )
+
+  // 规则出口可选「拦截」；默认出口不接受（后端保存返回 422）。
+  assert.ok(ui.exitKindItems.some((item) => item.value === 'reject' && item.label === '拦截'))
+  assert.ok(!ui.defaultExitKindItems.some((item) => item.value === 'reject'))
+  assert.deepEqual(ui.defaultExitKindItems.map((item) => item.value), ['direct', 'warp', 'managed', 'custom'])
+
+  const rule = policyModel.value.rules[0]
+  ui.setExitKind(rule, 'reject')
+  assert.deepEqual(rule.exit, { type: 'reject' })
+  assert.equal(ui.exitKind(rule.exit), 'reject')
+  assert.equal(ui.exitLabel(rule), '拦截')
+
+  // 切换回其他类型不会残留任何目标字段。
+  ui.setExitKind(rule, 'direct')
+  assert.deepEqual(rule.exit, { type: 'direct' })
+  ui.setExitKind(rule, 'managed')
+  assert.deepEqual(rule.exit, { type: 'managed', node_id: 0 })
+
+  // 默认出口保持四种类型。
+  ui.setDefaultExitKind('warp')
+  assert.deepEqual(policyModel.value.default_exit, { type: 'warp' })
+
+  // 模板必须真的把两份候选接到对应的选择器上（否则默认出口会漏出「拦截」）。
+  const template = readFileSync(new URL('../src/components/routing/RuleEditor.vue', import.meta.url), 'utf8')
+  assert.match(template, /:items="defaultExitKindItems"/)
+  assert.match(template, /:items="exitKindItems"/)
+  assert.match(template, /v-if="exitKind\(rule\.exit\) === 'reject'"/)
+  assert.match(template, /需排在会命中同一流量的规则之前才会生效/)
+})
+
 test('WarpAccountsSection ignores stale poll snapshot while POST /probe is in flight and guards duplicate delete', async t => {
   toasts = []
   const clock = fakeClock()

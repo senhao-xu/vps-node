@@ -326,6 +326,12 @@ func insertRuleSetExitExec(ctx context.Context, q execer, rulesetID, ruleIndex i
 	case "custom":
 		customNodeID = exit.CustomNodeID
 	case "direct", "warp":
+	case "reject":
+		// Reject references no node and no custom source, so it needs no
+		// projection row: every reader of this table filters by node_id /
+		// custom_node_id. rule_index therefore has gaps for reject slots; the
+		// update path rewrites the whole ruleset's rows, so nothing dangles.
+		return nil
 	default:
 		return ErrInvalidRuleSetPayload
 	}

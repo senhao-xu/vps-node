@@ -77,6 +77,8 @@ function exitSummary(exit: RoutingExit): string {
       return '直连'
     case 'warp':
       return 'WARP'
+    case 'reject':
+      return '拦截'
     case 'managed': {
       const n = nodeNameByID.value.get(exit.node_id)
       return n ? `节点 · ${n.name}` : `节点 #${exit.node_id}`
@@ -289,7 +291,7 @@ onMounted(() => {
           分流规则
         </h1>
         <p class="page-desc">
-          把入口节点的流量按有序规则分流到直连、托管节点、自定义线路或 WARP。节点按列表顺序取首个命中的启用策略；未绑定的节点保持直连。保存后绑定节点所在服务器自动重载配置。
+          把入口节点的流量按有序规则分流到直连、托管节点、自定义线路、WARP 或拦截。节点按列表顺序取首个命中的启用策略；未绑定的节点保持直连。保存后绑定节点所在服务器自动重载配置。
         </p>
       </div>
       <button

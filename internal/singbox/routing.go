@@ -11,7 +11,8 @@ import (
 
 // ExitType enumerates the ruleset exit target kinds: direct, a managed exit
 // node (protocol-client outbound with relay credentials), a custom-node line
-// (pre-built external outbound), or the server's own WARP tunnel.
+// (pre-built external outbound), the server's own WARP tunnel, or reject (the
+// node refuses matching connections; no outbound is rendered).
 type ExitType string
 
 const (
@@ -19,6 +20,7 @@ const (
 	ExitManaged ExitType = "managed"
 	ExitCustom  ExitType = "custom"
 	ExitWarp    ExitType = "warp"
+	ExitReject  ExitType = "reject"
 )
 
 // ExitTarget identifies one exit target inside a ruleset. The zero fields of
@@ -104,7 +106,7 @@ func ParseExitTarget(raw any) (ExitTarget, error) {
 		return ExitTarget{}, fmt.Errorf("exit: %w", err)
 	}
 	switch target.Type {
-	case ExitDirect, ExitWarp:
+	case ExitDirect, ExitWarp, ExitReject:
 		if target.NodeID != 0 || target.CustomNodeID != 0 || target.EntryKey != "" {
 			return ExitTarget{}, fmt.Errorf("exit %q carries no target fields", target.Type)
 		}
@@ -120,7 +122,7 @@ func ParseExitTarget(raw any) (ExitTarget, error) {
 			return ExitTarget{}, fmt.Errorf(`exit "custom" entry_key must be a 64-character lowercase hexadecimal string`)
 		}
 	default:
-		return ExitTarget{}, fmt.Errorf(`exit type must be "direct", "managed", "custom" or "warp"`)
+		return ExitTarget{}, fmt.Errorf(`exit type must be "direct", "managed", "custom", "warp" or "reject"`)
 	}
 	return target, nil
 }

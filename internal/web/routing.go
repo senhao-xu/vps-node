@@ -197,6 +197,9 @@ func (h *Handler) buildRuleSetPayload(ctx context.Context, req saveRuleSetReques
 	if err != nil {
 		return nil, errValidation(err.Error())
 	}
+	if defaultExit.Type == singbox.ExitReject {
+		return nil, errValidation(`default_exit must not be "reject"`)
+	}
 	if err := h.validateRuleSetExitTarget(ctx, defaultExit); err != nil {
 		return nil, err
 	}
