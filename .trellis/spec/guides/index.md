@@ -80,6 +80,12 @@ This single habit prevents most "forgot to update X" bugs.
 
 ---
 
+## Tooling Gotchas
+
+- `task.py create` / `task.py start` may run without a session identity in this OpenCode setup: `create` silently skips activation and `start` prints "degraded mode", so `task.py current --source` keeps showing the previous task. When that happens, re-run with the key it reports: `TRELLIS_CONTEXT_ID=opencode_ses_<id> python3 ./.trellis/scripts/task.py start <task>`. Note that `start` also flips the task status to `in_progress` — do not run it until the planning artifacts are reviewed.
+
+---
+
 ## How to Use This Directory
 
 1. **Before coding**: Skim the relevant thinking guide
