@@ -851,7 +851,7 @@ onUnmounted(() => {
 .warp-table td {
   padding: 10px 12px;
   border-bottom: 1px solid var(--color-border);
-  vertical-align: top;
+  vertical-align: middle;
 }
 
 .warp-table tbody tr:hover {
@@ -904,7 +904,6 @@ onUnmounted(() => {
 }
 
 .warp-row-acts {
-  vertical-align: middle;
   white-space: nowrap;
 }
 
