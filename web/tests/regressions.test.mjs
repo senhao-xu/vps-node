@@ -1760,4 +1760,7 @@ test('template and guard regression invariants stay intact', () => {
   // 父组件的 scope id 同样不会落到触发按钮上，覆盖样式只能走 :deep()。
   assert.match(warp, /\.warp-acts :deep\(\.probe-server-select\)/)
   assert.match(warp, /\.warp-form :deep\(\.is-placeholder \.value\)/)
+  // 删除是级联的：绑定中的账户也能删，按钮不能再按 server_id 置灰。
+  assert.doesNotMatch(warp, /:disabled="account\.server_id !== null"/)
+  assert.match(warp, /:message="deleteMessage\(confirmDelete\)"/)
 })

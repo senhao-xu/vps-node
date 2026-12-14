@@ -78,3 +78,41 @@ func TestWarpAccountCRUD(t *testing.T) {
 		t.Fatalf("deleted account must be gone, got %v", err)
 	}
 }
+
+// Deleting a bound account cascades: the row goes away and the machine it was
+// bound to is bumped, so the agent drops the tunnel from the rendered config.
+func TestWarpAccountDeleteCascadesBoundServer(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	server := mustCreateServer(t, r, "cascade-srv")
+
+	rev0, err := r.GetServerRevision(ctx, server)
+	if err != nil {
+		t.Fatalf("revision: %v", err)
+	}
+
+	fixture := warpAccountFixture("acc-cascade")
+	fixture.ServerID = &server
+	id, err := r.CreateWarpAccount(ctx, fixture)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	rev1, _ := r.GetServerRevision(ctx, server)
+	if rev1 == rev0 {
+		t.Fatal("binding an account must bump its server")
+	}
+
+	if err := r.DeleteWarpAccount(ctx, id); err != nil {
+		t.Fatalf("deleting a bound account must cascade, got %v", err)
+	}
+	if _, err := r.GetWarpAccount(ctx, id); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("deleted account must be gone, got %v", err)
+	}
+	if _, err := r.GetWarpAccountByServer(ctx, server); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("server must have no account after a cascade delete, got %v", err)
+	}
+	rev2, _ := r.GetServerRevision(ctx, server)
+	if rev2 == rev1 {
+		t.Fatal("cascade delete must bump the previously bound server")
+	}
+}

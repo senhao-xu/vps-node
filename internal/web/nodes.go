@@ -483,10 +483,6 @@ func (h *Handler) handleNodeCopy(w http.ResponseWriter, r *http.Request) {
 		Status:           repo.NodeStatusDisabled,
 	})
 	if err != nil {
-		if errors.Is(err, repo.ErrWarpAccountBound) {
-			writeErr(w, errConflict("this warp account is already bound to another node"))
-			return
-		}
 		if err == repo.ErrConflict {
 			writeErr(w, errConflict("a node with this port is already enabled on this server"))
 			return

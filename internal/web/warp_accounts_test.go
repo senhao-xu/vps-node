@@ -79,18 +79,18 @@ func TestWarpAccountAdminMatrix(t *testing.T) {
 		t.Fatalf("update must apply status and license: %s", body)
 	}
 
-	// Deleting a server-bound account is protected; rebinding to null frees it.
-	resp, body = e.do(t, "DELETE", fmt.Sprintf("/api/warp-accounts/%d", accountID), nil, cookie)
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("delete bound account must be 409, got %d %s", resp.StatusCode, body)
-	}
-	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/warp-accounts/%d", accountID), map[string]any{"server_id": nil}, cookie)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("unbind: %d %s", resp.StatusCode, body)
-	}
+	// Deleting a bound account cascades: no release step, and the machine's
+	// rendered config loses the tunnel (its server revision is bumped).
 	resp, body = e.do(t, "DELETE", fmt.Sprintf("/api/warp-accounts/%d", accountID), nil, cookie)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("delete unbound: %d %s", resp.StatusCode, body)
+		t.Fatalf("delete bound account must cascade with 200, got %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "GET", "/api/warp-accounts", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list after delete: %d %s", resp.StatusCode, body)
+	}
+	if items := jsonMap(t, body)["items"].([]any); len(items) != 0 {
+		t.Fatalf("deleted account must be gone: %s", body)
 	}
 }
 
@@ -143,7 +143,7 @@ Endpoint = engage.cloudflareclient.com:2408`
 
 // TestWarpEgressServerRendering covers the whole path: server-bound account →
 // ruleset routing to warp → agent config → rendered endpoint + route rule,
-// plus delete protection and the release-by-rebind flow.
+// plus the cascade delete that drops the tunnel and fails the rule closed.
 func TestWarpEgressServerRendering(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
@@ -211,21 +211,30 @@ func TestWarpEgressServerRendering(t *testing.T) {
 		t.Fatalf("rule must scope the entry inbound: rule=%v entry=%v", rule["inbound"], entryTag)
 	}
 
-	// Deleting the bound account is refused while a server holds it.
-	resp, body = e.do(t, "DELETE", fmt.Sprintf("/api/warp-accounts/%d", accountID), nil, cookie)
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("delete bound account must be 409, got %d %s", resp.StatusCode, body)
-	}
-	// Rebinding to null (back to the pool) frees it.
-	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/warp-accounts/%d", accountID), map[string]any{
-		"server_id": nil,
-	}, cookie)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("unbind: %d %s", resp.StatusCode, body)
-	}
+	// Deleting the bound account cascades: no release step, the machine is
+	// bumped, its tunnel disappears and WARP-targeted traffic fails closed.
+	revBeforeDelete := e.revision(t, serverID)
 	resp, body = e.do(t, "DELETE", fmt.Sprintf("/api/warp-accounts/%d", accountID), nil, cookie)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("delete unbound account: %d %s", resp.StatusCode, body)
+		t.Fatalf("delete bound account must cascade with 200, got %d %s", resp.StatusCode, body)
+	}
+	if rev := e.revision(t, serverID); rev <= revBeforeDelete {
+		t.Fatal("cascade delete must bump the previously bound server")
+	}
+	cfgResp, err = client.Config(ctx, 0)
+	if err != nil {
+		t.Fatalf("config poll after delete: %v", err)
+	}
+	var afterDelete map[string]any
+	if err := json.Unmarshal(cfgResp.Config.Singbox, &afterDelete); err != nil {
+		t.Fatalf("decode singbox after delete: %v", err)
+	}
+	if eps, ok := afterDelete["endpoints"].([]any); ok && len(eps) != 0 {
+		t.Fatalf("tunnel endpoint must be gone after a cascade delete: %v", eps)
+	}
+	afterRules := afterDelete["route"].(map[string]any)["rules"].([]any)
+	if rule := afterRules[0].(map[string]any); rule["action"] != "reject" {
+		t.Fatalf("warp rule must fail-close after a cascade delete: %+v", rule)
 	}
 }
 

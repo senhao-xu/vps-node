@@ -390,11 +390,6 @@ func TestWarpAccountServerBinding(t *testing.T) {
 		t.Fatalf("unbound server must be ErrNotFound, got %v", err)
 	}
 
-	// Deleting a bound account is protected.
-	if err := r.DeleteWarpAccount(ctx, accA); !errors.Is(err, repo.ErrWarpAccountBound) {
-		t.Fatalf("bound account delete must be 409, got %v", err)
-	}
-
 	// Rebinding bumps both servers.
 	revA2, _ := r.GetServerRevision(ctx, serverA)
 	revB0, _ := r.GetServerRevision(ctx, serverB)

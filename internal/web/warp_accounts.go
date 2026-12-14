@@ -613,11 +613,9 @@ func (h *Handler) handleWarpAccountDelete(w http.ResponseWriter, r *http.Request
 		writeErr(w, err)
 		return
 	}
+	// Deleting a bound account cascades: the repo bumps the machine it was
+	// bound to, so the agent drops the tunnel from the rendered config.
 	if err := h.repo.DeleteWarpAccount(r.Context(), id); err != nil {
-		if errors.Is(err, repo.ErrWarpAccountBound) {
-			writeErr(w, errConflict("unbind the server using this warp account first"))
-			return
-		}
 		writeErr(w, err)
 		return
 	}

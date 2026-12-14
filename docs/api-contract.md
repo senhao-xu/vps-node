@@ -665,7 +665,7 @@ Partial update of `name`, `device_id`, `private_key`, `access_token`, `license_k
 
 ### DELETE /api/warp-accounts/:id
 
-Response `200`: `{}`. Deleting an account that is still bound to a server returns `409 conflict`; release it first (PUT with `server_id: null`).
+Response `200`: `{}`. Deletion **cascades**: a bound account needs no release step — the row is removed and the server it was bound to is bumped in the same transaction, so that agent's next config drops the tunnel and WARP-targeted rules on that machine fail-close (`action: reject`, never a direct fallback). Unknown id → `404 not_found`.
 
 ### GET /api/warp-settings
 

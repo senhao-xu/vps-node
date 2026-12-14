@@ -417,6 +417,14 @@ async function remove(): Promise<void> {
   }
 }
 
+/** 删除是级联的：绑定中的账户一并删掉，那台机器的隧道随之消失。 */
+function deleteMessage(account: WarpAccount | null): string {
+  if (account?.server_id) {
+    return `确认删除该 WARP 账户？它当前绑定在 ${serverName(account.server_id)} 上，删除后该机器的 WARP 隧道会被移除，走 WARP 出口的分流规则将直接拒绝（不会回落直连）。`
+  }
+  return '确认删除该 WARP 账户？'
+}
+
 function statusInfo(status: WarpAccountStatus): { label: string; tone: 'success' | 'warning' | 'muted' } {
   switch (status) {
     case 'active':
@@ -748,8 +756,6 @@ onUnmounted(() => {
               <button
                 type="button"
                 class="btn secondary small danger"
-                :disabled="account.server_id !== null"
-                :title="account.server_id !== null ? '请先释放服务器绑定后再删除' : ''"
                 @click="confirmDelete = account"
               >
                 删除
@@ -763,7 +769,7 @@ onUnmounted(() => {
     <ConfirmDialog
       :open="confirmDelete !== null"
       :title="`删除 WARP 账户 ${confirmDelete?.name ?? ''}`"
-      :message="'确认删除该 WARP 账户？已绑定服务器的账户需先释放。'"
+      :message="deleteMessage(confirmDelete)"
       confirm-text="删除"
       :loading="deleting"
       danger

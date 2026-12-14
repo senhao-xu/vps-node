@@ -13,10 +13,6 @@ const (
 	WarpAccountStatusRevoked = "revoked"
 )
 
-// ErrWarpAccountBound is returned when deleting an account that is still
-// bound to a server. Callers map it to 409.
-var ErrWarpAccountBound = errors.New("warp account is still bound to a server")
-
 // WarpAccount is one panel-managed Cloudflare WARP (WireGuard) tunnel
 // credential set. Accounts bind at the SERVER level: each machine holds at
 // most one tunnel, so the same account is never used concurrently from
@@ -230,8 +226,10 @@ func (r *Repo) SetWarpAccountStatus(ctx context.Context, id int64, status string
 	return nil
 }
 
-// DeleteWarpAccount removes the account unless a server is still bound to it
-// (ErrWarpAccountBound → 409). Unbinding the server first is the admin's move.
+// DeleteWarpAccount removes the account. Deleting a bound account cascades:
+// the row goes away and the machine it was bound to is bumped, so its agent
+// drops the tunnel from the rendered config (WARP-targeted rules on that
+// machine then fail-close). No separate release step is required.
 func (r *Repo) DeleteWarpAccount(ctx context.Context, id int64) error {
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		var bound sql.NullInt64
@@ -241,15 +239,15 @@ func (r *Repo) DeleteWarpAccount(ctx context.Context, id int64) error {
 			}
 			return mapErr(err)
 		}
-		if bound.Valid {
-			return ErrWarpAccountBound
-		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM warp_accounts WHERE id = ?`, id)
 		if err != nil {
 			return mapErr(err)
 		}
 		if rowsAffected(res) == 0 {
 			return ErrNotFound
+		}
+		if bound.Valid {
+			return bumpRevisionExec(ctx, tx, bound.Int64)
 		}
 		return nil
 	})
