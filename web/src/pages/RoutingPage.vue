@@ -41,20 +41,19 @@ const formError = ref('')
 const name = ref('')
 const enabled = ref(true)
 const nodeIDs = ref<number[]>([])
-const defaultExit = ref<RoutingExit>({ type: 'direct' })
-const rules = ref<RoutingRuleSet['rules']>([])
+/**
+ * 整个策略对象用单一响应式 ref 持有：RuleEditor 通过 defineModel 就地修改
+ * default_exit / rules 时，改动必须落在同一个响应式对象上才能触发更新
+ * （computed get/set 包装会在每次读取时生成新对象，子组件的属性赋值会丢失）。
+ */
+const policyModel = ref<{ default_exit: RoutingExit; rules: RoutingRuleSet['rules'] }>({
+  default_exit: { type: 'direct' },
+  rules: [],
+})
 
 // 自定义线路缓存（无网络 IO 的本地读取），按来源懒加载。
 const entriesBySource = ref<Record<number, CustomNodeEntries | undefined>>({})
 const loadingEntriesFor = ref<number | null>(null)
-
-const policyModel = computed({
-  get: () => ({ default_exit: defaultExit.value, rules: rules.value }),
-  set: (value: { default_exit: RoutingExit; rules: RoutingRuleSet['rules'] }) => {
-    defaultExit.value = value.default_exit
-    rules.value = value.rules
-  },
-})
 
 const confirmDelete = ref<RoutingRuleSet | null>(null)
 const deleting = ref(false)
@@ -134,11 +133,11 @@ async function loadEntries(sourceID: number): Promise<void> {
 /** 编辑回显：预取默认出口与规则里出现的自定义来源线路。 */
 function prefetchEntries(): void {
   const seen = new Set<number>()
-  if (defaultExit.value.type === 'custom') {
-    seen.add(defaultExit.value.custom_node_id)
-    void loadEntries(defaultExit.value.custom_node_id)
+  if (policyModel.value.default_exit.type === 'custom') {
+    seen.add(policyModel.value.default_exit.custom_node_id)
+    void loadEntries(policyModel.value.default_exit.custom_node_id)
   }
-  for (const rule of rules.value) {
+  for (const rule of policyModel.value.rules) {
     if (rule.exit.type === 'custom' && !seen.has(rule.exit.custom_node_id)) {
       seen.add(rule.exit.custom_node_id)
       void loadEntries(rule.exit.custom_node_id)
@@ -151,8 +150,7 @@ function openCreate(): void {
   name.value = ''
   enabled.value = true
   nodeIDs.value = []
-  defaultExit.value = { type: 'direct' }
-  rules.value = []
+  policyModel.value = { default_exit: { type: 'direct' }, rules: [] }
   formError.value = ''
   showForm.value = true
 }
@@ -162,8 +160,10 @@ function openEdit(rs: RoutingRuleSet): void {
   name.value = rs.name
   enabled.value = rs.enabled
   nodeIDs.value = [...rs.node_ids]
-  defaultExit.value = toRawExit(rs.default_exit)
-  rules.value = JSON.parse(JSON.stringify(rs.rules)) as RoutingRuleSet['rules']
+  policyModel.value = {
+    default_exit: toRawExit(rs.default_exit),
+    rules: JSON.parse(JSON.stringify(rs.rules)) as RoutingRuleSet['rules'],
+  }
   formError.value = ''
   showForm.value = true
   prefetchEntries()
@@ -176,15 +176,16 @@ function toRawExit(exit: RoutingExit): RoutingExit {
 function validate(): string {
   if (name.value.trim() === '') return '请输入策略名称'
   if (nodeIDs.value.length === 0) return '请至少绑定一个入站节点'
-  if (defaultExit.value.type === 'managed' && (defaultExit.value as { node_id: number }).node_id < 1) {
+  const { default_exit: defaultExit, rules } = policyModel.value
+  if (defaultExit.type === 'managed' && (defaultExit as { node_id: number }).node_id < 1) {
     return '默认出口为托管节点时必须选择节点'
   }
-  if (defaultExit.value.type === 'custom') {
-    const exit = defaultExit.value as { custom_node_id: number; entry_key: string }
+  if (defaultExit.type === 'custom') {
+    const exit = defaultExit as { custom_node_id: number; entry_key: string }
     if (exit.custom_node_id < 1 || exit.entry_key === '') return '默认出口为自定义线路时必须选择来源与线路'
   }
-  for (let i = 0; i < rules.value.length; i++) {
-    const rule = rules.value[i]
+  for (let i = 0; i < rules.length; i++) {
+    const rule = rules[i]
     const hasMatcher =
       rule.domains_suffix.length > 0 ||
       rule.rule_sets.length > 0 ||
@@ -212,8 +213,8 @@ async function submit(): Promise<void> {
     name: name.value.trim(),
     enabled: enabled.value,
     node_ids: [...nodeIDs.value],
-    default_exit: defaultExit.value,
-    rules: rules.value,
+    default_exit: policyModel.value.default_exit,
+    rules: policyModel.value.rules,
   }
   try {
     if (editing.value) {
