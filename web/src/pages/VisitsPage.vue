@@ -129,12 +129,6 @@ const topScopeHint = computed(() => {
   return `${parts.join(' · ')} · 点击站点筛选下方明细`
 })
 
-const recordsMeta = computed(() =>
-  hostFilter.value.trim()
-    ? `${periodLabel.value} · 匹配 ${total.value.toLocaleString()} 条`
-    : `${periodLabel.value} · 共 ${total.value.toLocaleString()} 条`,
-)
-
 const hasFilters = computed(() =>
   Boolean(
     userFilter.value ||
@@ -577,9 +571,11 @@ onUnmounted(() => {
           />
         </div>
 
-        <div class="records-toolbar">
+        <div
+          v-if="hostFilter"
+          class="records-toolbar"
+        >
           <button
-            v-if="hostFilter"
             type="button"
             class="active-host-chip"
             title="清除域名筛选"
@@ -589,7 +585,6 @@ onUnmounted(() => {
             <span class="mono chip-val">{{ hostFilter }}</span>
             <X :size="12" />
           </button>
-          <span class="records-meta text-secondary">{{ recordsMeta }}</span>
         </div>
 
         <DataTable
@@ -790,12 +785,6 @@ onUnmounted(() => {
   flex-wrap: wrap;
   padding: 14px 18px;
   border-bottom: 1px solid var(--color-border);
-}
-
-.records-meta {
-  margin-left: auto;
-  font-size: 12px;
-  white-space: nowrap;
 }
 
 .active-host-chip {
