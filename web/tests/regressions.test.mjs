@@ -1426,6 +1426,91 @@ test('WarpAccountsSection ignores stale poll snapshot while POST /probe is in fl
   unmount()
 })
 
+test('WarpAccountsSection binds a released account to a machine and guards duplicate binds', async t => {
+  toasts = []
+  const clock = fakeClock()
+  const updates = []
+  const listCalls = []
+
+  const free = { id: 7, name: 'warp-free', status: 'active', server_id: null, probe: null, probe_run: null }
+  const bound = { id: 8, name: 'warp-bound', status: 'active', server_id: 2, probe: null, probe_run: null }
+
+  const ui = component(
+    t,
+    'WarpAccountsSection',
+    {},
+    {
+      ...clock.globals,
+      onMounted: () => {},
+      onUnmounted: () => {},
+      useToastStore: () => ({ show: (msg, tone) => toasts.push({ msg, tone }) }),
+      fetchAllPages: async () => ({ items: [] }),
+      listServers: async () => ({ items: [] }),
+      getWarpSettings: async () => ({ customised: false, params: { api_version: '', user_agent: '', cf_client_version: '' } }),
+      putWarpSettings: async () => ({}),
+      createWarpAccount: async () => ({}),
+      registerWarpAccount: async () => ({}),
+      updateWarpAccount: (id, input) => {
+        const pending = deferred()
+        updates.push({ id, input, ...pending })
+        return pending.promise
+      },
+      deleteWarpAccount: async () => {},
+      probeWarpAccount: async () => ({}),
+      listWarpAccounts: () => {
+        const pending = deferred()
+        listCalls.push(pending)
+        return pending.promise
+      },
+      formatDateTime: () => '',
+      serverStatusInfo: status => ({ label: status === 'active' ? '在线' : '离线', tone: 'success' }),
+    },
+    ['accounts', 'servers', 'bindingIds', 'bindServerOptions', 'bindAccount', 'error'],
+  )
+
+  ui.accounts.value = [free, bound]
+  ui.servers.value = [
+    { id: 1, name: 'US-1', status: 'active' },
+    { id: 2, name: 'JP-1', status: 'active' },
+  ]
+
+  // 已被其他账户占用的机器置灰，避免撞上后端 409。
+  const options = ui.bindServerOptions.value
+  assert.equal(options[0].value, 0)
+  assert.equal(options[0].disabled, true)
+  assert.equal(options.find(option => option.value === 1).disabled, false)
+  assert.equal(options.find(option => option.value === 2).disabled, true)
+
+  // 请求未返回时重复选择只发一次 PUT。
+  const first = ui.bindAccount(free, 1)
+  const second = ui.bindAccount(free, 1)
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0].id, 7)
+  assert.deepEqual(updates[0].input, { server_id: 1 })
+  assert.equal(ui.bindingIds.value.has(7), true)
+
+  updates[0].resolve({ id: 7, server_id: 1 })
+  await tick()
+  assert.equal(listCalls.length, 1)
+  listCalls[0].resolve([{ ...free, server_id: 1 }, bound])
+  await first
+  await second
+
+  assert.equal(ui.bindingIds.value.has(7), false)
+  assert.equal(ui.accounts.value[0].server_id, 1)
+  assert.deepEqual(toasts, [{ msg: '已绑定到 US-1', tone: 'success' }])
+
+  // 失败时解除 pending 并把原因交给 ErrorBanner，下拉保持占位项可直接重试。
+  const retry = ui.bindAccount(free, 1)
+  assert.equal(updates.length, 2)
+  updates[1].reject(new Error('this server already has a warp account bound'))
+  await retry
+  assert.equal(ui.bindingIds.value.has(7), false)
+  assert.match(ui.error.value, /already has a warp account/)
+  assert.equal(listCalls.length, 1)
+  assert.equal(toasts.length, 1)
+})
+
 test('RealitySection cancels in-flight SNI recommend and drops stale results on server switch', async t => {
   const clock = fakeClock()
   const detectionCalls = []

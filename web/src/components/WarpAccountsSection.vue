@@ -38,6 +38,8 @@ const error = ref('')
 const servers = ref<Server[]>([])
 const probeServerId = ref<number>(0)
 const probingIds = ref<Set<number>>(new Set())
+/** 绑定请求进行中的账户 id：防止重复提交（同一账户并发 PUT 会互相覆盖）。 */
+const bindingIds = ref<Set<number>>(new Set())
 const startingProbeIds = new Map<number, { prevCheckedAt: string | null; inFlight: boolean }>()
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let pollDeadline = 0
@@ -64,6 +66,27 @@ const serverOptions = computed(() => [
     }
   }),
 ])
+
+/** 空闲账户的绑定下拉：占位项 + 全部服务器；已被其他账户占用的机器置灰（后端会返回 409）。 */
+const bindServerOptions = computed<
+  Array<{ value: number; label: string; dot?: string; disabled?: boolean }>
+>(() => {
+  const occupied = new Set<number>()
+  for (const account of accounts.value) {
+    if (account.server_id !== null) occupied.add(account.server_id)
+  }
+  return [
+    { value: 0, label: '绑定到服务器…', disabled: true },
+    ...servers.value.map((srv) => {
+      const info = serverStatusInfo(srv.status)
+      const taken = occupied.has(srv.id)
+      let label = srv.name
+      if (taken) label += '（已绑定其他账户）'
+      else if (srv.status !== 'active') label += `（${info.label}）`
+      return { value: srv.id, label, dot: info.tone, disabled: taken }
+    }),
+  ]
+})
 
 const form = ref({
   server_id: 0 as number,
@@ -310,6 +333,29 @@ async function releaseAccount(account: WarpAccount): Promise<void> {
   }
 }
 
+/**
+ * 把空闲账户绑定到机器（PUT server_id 的三态之一）。下拉只作触发器使用：
+ * modelValue 恒为占位项，选中即提交，失败后无需复位即可重试。
+ */
+async function bindAccount(account: WarpAccount, serverId: number): Promise<void> {
+  if (serverId < 1 || bindingIds.value.has(account.id)) return
+  const pending = new Set(bindingIds.value)
+  pending.add(account.id)
+  bindingIds.value = pending
+  error.value = ''
+  try {
+    await updateWarpAccount(account.id, { server_id: serverId })
+    toast.show(`已绑定到 ${serverName(serverId)}`, 'success')
+    await refresh(true)
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    const settled = new Set(bindingIds.value)
+    settled.delete(account.id)
+    bindingIds.value = settled
+  }
+}
+
 async function submit(): Promise<void> {
   if (creating.value) return
   creating.value = true
@@ -409,7 +455,7 @@ onUnmounted(() => {
           WARP 账户
         </h2>
         <p class="sec-desc">
-          Cloudflare WARP 隧道账户池，按服务器绑定（一机一账户一隧道，创建即指定机器）。分流规则的 WARP 出口解析到流量所在服务器绑定的账户。粘贴 wgcf profile（wgcf-profile.conf 或 wgcf-identity.json）创建。
+          Cloudflare WARP 隧道账户池，按服务器绑定（一机一账户一隧道，创建即指定机器）。分流规则的 WARP 出口解析到流量所在服务器绑定的账户。粘贴 wgcf profile（wgcf-profile.conf 或 wgcf-identity.json）创建。释放后的空闲账户可在列表里直接选机器重新绑定。
         </p>
       </div>
       <div class="warp-acts">
@@ -658,6 +704,18 @@ onUnmounted(() => {
                 释放
               </button>
             </div>
+            <div
+              v-else-if="servers.length > 0"
+              class="bind-select"
+            >
+              <AppSelect
+                :model-value="0"
+                :options="bindServerOptions"
+                :disabled="bindingIds.has(account.id)"
+                :label="`为 ${account.name} 选择要绑定的服务器`"
+                @update:model-value="(value) => bindAccount(account, value)"
+              />
+            </div>
             <span
               v-else
               class="text-faint"
@@ -903,6 +961,20 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 行内绑定下拉：触发按钮不带父组件 scope id，普通 scoped 选择器匹配不到，
+   所以由父级包裹容器用 :deep() 限定尺寸，与同列的「释放」按钮同高。 */
+.bind-select {
+  width: 176px;
+}
+
+.bind-select :deep(.app-select) {
+  min-height: 28px;
+  padding: 3px 9px;
+  border-color: var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
 }
 
 .warp-row-acts {
