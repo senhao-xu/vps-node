@@ -17,7 +17,7 @@ useThemeStore().apply()
 setUnauthorizedHandler(() => {
   useAuthStore().clearSession()
   const current = router.currentRoute.value
-  if (current.name === 'login') return
+  if (current.meta.public) return
   void router.push({ name: 'login', query: { redirect: current.fullPath } })
 })
 

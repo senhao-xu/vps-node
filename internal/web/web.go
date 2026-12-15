@@ -34,7 +34,7 @@ const (
 
 var weakPasswords = map[string]bool{
 	"admin": true, "password": true, "123456": true, "12345678": true,
-	"123456789": true, "root": true, "changeme": true, "letmein": true, "panel": true,
+	"123456789": true, "root": true, "changeme": true, "change-me": true, "letmein": true, "panel": true,
 }
 
 type Options struct {
@@ -81,15 +81,14 @@ type Options struct {
 }
 
 type Handler struct {
-	db            *sql.DB
-	repo          *repo.Repo
-	sessions      *adminauth.Sessions
-	limiter       *adminauth.Limiter
-	ipLimiter     *adminauth.Limiter
-	appKey        []byte
-	logger        *slog.Logger
-	adminUsername string
-	adminPassword string
+	db           *sql.DB
+	repo         *repo.Repo
+	sessions     *adminauth.Sessions
+	limiter      *adminauth.Limiter
+	ipLimiter    *adminauth.Limiter
+	setupLimiter *adminauth.Limiter
+	appKey       []byte
+	logger       *slog.Logger
 
 	// warpAPIURL overrides the Cloudflare registration API base (tests point
 	// it at a fake API); empty means the production URL. warpClientFactory
@@ -122,8 +121,9 @@ func New(o Options) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	var ipLimiter *adminauth.Limiter
+	var ipLimiter, setupLimiter *adminauth.Limiter
 	if o.Limiter != nil {
+		setupLimiter = adminauth.NewLimiter(o.Limiter.Max, o.Limiter.Window, o.Limiter.Lockout)
 		ipMax := o.Limiter.Max * 5
 		if ipMax < 20 {
 			ipMax = 20
@@ -144,10 +144,9 @@ func New(o Options) (http.Handler, error) {
 		sessions:           o.Sessions,
 		limiter:            o.Limiter,
 		ipLimiter:          ipLimiter,
+		setupLimiter:       setupLimiter,
 		appKey:             o.AppKey,
 		logger:             logger,
-		adminUsername:      o.AdminUsername,
-		adminPassword:      o.AdminPassword,
 		warpAPIURL:         o.WarpAPIURL,
 		subCache:           newSubscriptionCache(nowFn),
 		events:             newEventsBroker(o.EventsMaxClients),
@@ -160,12 +159,14 @@ func New(o Options) (http.Handler, error) {
 		agentTrafficIntervalSeconds:   intervalSeconds(o.AgentTrafficInterval, defaultTrafficIntervalSeconds),
 		panelVersion:                  o.PanelVersion,
 	}
-	if err := h.ensureAdmin(context.Background()); err != nil {
+	if err := h.ensureAdmin(context.Background(), o.AdminUsername, o.AdminPassword); err != nil {
 		return nil, err
 	}
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", httpx.Healthz())
+	mux.HandleFunc("GET /api/setup/status", h.handleSetupStatus)
+	mux.Handle("POST /api/setup/initialize", adminauth.SameOrigin(http.HandlerFunc(h.handleInitialize)))
 	mux.HandleFunc("GET /install-agent.sh", handleAgentInstaller)
 	mux.HandleFunc("GET /", h.handlePublicSubscriptionDispatcher)
 	h.registerAdminRoutes(mux)
@@ -307,30 +308,38 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/settings", h.requireAdmin(h.handleSettingsPut))
 }
 
-func (h *Handler) ensureAdmin(ctx context.Context) error {
-	count, err := h.repo.CountAdmins(ctx)
+func (h *Handler) ensureAdmin(ctx context.Context, username, password string) error {
+	state, err := h.repo.SetupState(ctx)
 	if err != nil {
 		return err
 	}
-	if count > 0 {
+	if state.HasAdmin && !state.Completed {
+		return h.repo.SetSetting(ctx, repo.SetupCompletedKey, "true")
+	}
+	if state.Completed {
+		if !state.HasAdmin {
+			h.logger.Error("setup already completed but no admin exists; restore the database from backup")
+		}
 		return nil
 	}
-	username := h.adminUsername
+	if strings.TrimSpace(password) == "" {
+		h.logger.Warn("first-run setup is open; restrict network access until you create the administrator at /setup")
+		return nil
+	}
 	if strings.TrimSpace(username) == "" {
 		username = "admin"
 	}
-	if strings.TrimSpace(h.adminPassword) == "" {
-		h.logger.Warn("admin bootstrap skipped: set admin.password in config or PANEL_ADMIN_PASSWORD to create the initial admin account")
-		return nil
-	}
-	if len(h.adminPassword) < 8 || weakPasswords[strings.ToLower(h.adminPassword)] {
+	if len(password) < 8 || weakPasswords[strings.ToLower(password)] {
 		h.logger.Warn("initial admin password is weak or a well-known default; change it immediately")
 	}
-	hash, err := adminauth.HashPassword(h.adminPassword)
+	hash, err := adminauth.HashPassword(password)
 	if err != nil {
 		return err
 	}
-	if _, err := h.repo.CreateAdmin(ctx, username, hash); err != nil {
+	if _, err := h.repo.CreateInitialAdmin(ctx, username, hash, nil); err != nil {
+		if errors.Is(err, repo.ErrConflict) {
+			return nil
+		}
 		return err
 	}
 	h.logger.Info("created initial admin account", "username", username)

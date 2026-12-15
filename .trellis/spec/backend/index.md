@@ -22,7 +22,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Detection Guidelines](./detection-guidelines.md) | Agent-executed detection framework: run lifecycle, epoch protocol, snapshot upserts | Filled |
 | [Telemetry & Visit Guidelines](./telemetry-visits-guidelines.md) | Visit traffic contract, close-time visit generation, kernel tracker retirement lifecycle | Filled |
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns, validation commands | Filled |
-| [Deploy Guidelines](./deploy-guidelines.md) | Docker/systemd deployment, container zombie gotcha, secrets handling | Filled |
+| [Deploy Guidelines](./deploy-guidelines.md) | Docker/systemd, first-run administrator setup, upgrades and secrets | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
 
 ---

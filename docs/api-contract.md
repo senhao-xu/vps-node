@@ -19,7 +19,7 @@ Single source of truth for Panel Admin API, Panel Agent API, and the Vue fronten
 | agent  | `Authorization: Bearer <agent_key>`                    | `/api/agent/*`  |
 
 - Admin and Agent APIs share no middleware and no token space.
-- Unauthenticated requests return `401` with error code `unauthorized`.
+- Protected requests without credentials return `401` with error code `unauthorized`. Login and the two first-run endpoints below require no session.
 - Admin sessions expire and are refreshed by activity; logout invalidates the session. The `panel_session` cookie is persistent (`Max-Age` = session TTL) and is re-issued on every authenticated response, so it survives browser restarts and slides with the server-side expiry.
 
 ## Error Envelope
@@ -34,11 +34,12 @@ Every non-2xx response:
 | ---- | ----------------- | ----------------------------------------- |
 | 400  | `invalid_request` | Malformed body, bad enum, bad pagination  |
 | 401  | `unauthorized`    | Missing/invalid session or agent key       |
-| 403  | `forbidden`       | Authenticated but not allowed             |
+| 403  | `forbidden`       | Not allowed, including cross-site writes  |
 | 404  | `not_found`       | Unknown resource                          |
 | 409  | `conflict`        | Unique constraint, duplicate, stale state |
-| 413  | `payload_too_large` | Batch over size limit                   |
+| 413  | `payload_too_large` | Request over size limit                 |
 | 422  | `validation`      | Field-level validation failure            |
+| 429  | `rate_limited`    | Too many login or setup attempts          |
 | 500  | `internal`        | Unexpected server error                   |
 
 ## Pagination
@@ -61,6 +62,22 @@ A user is **eligible** for a node iff `status = active` AND `expires_at > now` A
 ---
 
 # Admin API
+
+## First-run setup
+
+Restrict network access until setup is complete: the first successful caller becomes the administrator. There is no verification code. A configured bootstrap password still creates the first admin at startup and skips web setup.
+
+### GET /api/setup/status
+
+Response `200` (`Cache-Control: no-store`): `{ "required": true }` only if there is no admin and setup has never completed; otherwise `{ "required": false }`. A database error returns `500 internal`, not an invitation to initialize.
+
+### POST /api/setup/initialize
+
+Body: `{ "username": "root", "password": "..." }`. The trimmed username must be 1–128 UTF-8 bytes. Passwords are not trimmed; require at least 8 characters and at most 72 UTF-8 bytes. Blank passwords and known weak defaults (including `change-me`) are rejected. Password confirmation is client-side only.
+
+Response `201`: `{ "admin": { "id": 1, "username": "root" } }` and the same `panel_session` cookie as login. The admin, completion marker and session commit together. Repeated or losing concurrent submissions return `409 conflict` without a cookie. Setup stays closed after logout and restart.
+
+Errors: `400 invalid_request` for malformed JSON or wrong content type, `413 payload_too_large` for bodies over 1 MiB, `422 validation` for invalid credentials, `403 forbidden` for cross-site writes, `429 rate_limited` for excessive attempts from one IP (independent of login), `500 internal` for server failures.
 
 ## Auth
 

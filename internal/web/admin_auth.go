@@ -10,11 +10,13 @@ import (
 	"vps-node/internal/repo"
 )
 
+type adminCredentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
 func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
+	var req adminCredentials
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, err)
 		return
@@ -102,9 +104,13 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	adminauth.SetSessionCookie(w, token, h.sessions.Secure, h.sessions.TTL)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"admin": map[string]any{"id": admin.ID, "username": admin.Username},
+	h.writeAdminSession(w, http.StatusOK, token, admin.ID, admin.Username)
+}
+
+func (handler *Handler) writeAdminSession(writer http.ResponseWriter, status int, token string, adminID int64, username string) {
+	adminauth.SetSessionCookie(writer, token, handler.sessions.Secure, handler.sessions.TTL)
+	httpx.WriteJSON(writer, status, map[string]any{
+		"admin": map[string]any{"id": adminID, "username": username},
 	})
 }
 

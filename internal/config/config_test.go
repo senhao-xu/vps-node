@@ -86,6 +86,26 @@ func TestLoadPanelEnvOverridesFile(t *testing.T) {
 	}
 }
 
+func TestLoadPanelOptionalAdminCredentials(test *testing.T) {
+	test.Setenv("PANEL_ADMIN_USER", "")
+	test.Setenv("PANEL_ADMIN_PASSWORD", "")
+	defaults, err := config.LoadPanel("")
+	if err != nil || defaults.Admin.Password != "" {
+		test.Fatalf("unexpected default admin credentials: %v", err)
+	}
+	path := writePanelConfig(test, "admin:\n  username: owner\n  password: file-pass\n")
+	fromFile, err := config.LoadPanel(path)
+	if err != nil || fromFile.Admin.Username != "owner" || fromFile.Admin.Password != "file-pass" {
+		test.Fatalf("file credentials not honored: %v", err)
+	}
+	test.Setenv("PANEL_ADMIN_USER", "operator")
+	test.Setenv("PANEL_ADMIN_PASSWORD", "env-pass")
+	fromEnv, err := config.LoadPanel(path)
+	if err != nil || fromEnv.Admin.Username != "operator" || fromEnv.Admin.Password != "env-pass" {
+		test.Fatalf("env credentials did not override file: %v", err)
+	}
+}
+
 func TestLoadPanelMissingAppKey(t *testing.T) {
 	cfg, err := config.LoadPanel("")
 	if err != nil {

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowRight, Monitor, Moon, Sun, type LucideIcon } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
-import { errorMessage } from '@/api/http'
+import { getSetupStatus } from '@/api/auth'
+import { ApiError, errorMessage } from '@/api/http'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 
@@ -15,9 +16,17 @@ const theme = useThemeStore()
 
 const username = ref('')
 const password = ref('')
+const confirmation = ref('')
+const mode = ref<'loading' | 'failed' | 'setup' | 'login'>('loading')
+const isSetup = computed(() => mode.value === 'setup')
 const submitting = ref(false)
 const error = ref('')
 const appVersion = __APP_VERSION__
+
+const submitLabel = computed(() => {
+  if (isSetup.value) return submitting.value ? '创建中…' : '创建并登录'
+  return submitting.value ? '登录中…' : '登录'
+})
 
 const themeOptions: Array<{ mode: ThemeMode; label: string; icon: LucideIcon }> = [
   { mode: 'light', label: '浅色', icon: Sun },
@@ -52,14 +61,61 @@ const topoEdges: Array<[number, number]> = [
   [1, 4],
 ]
 
+async function checkSetup() {
+  mode.value = 'loading'
+  error.value = ''
+  try {
+    const { required } = await getSetupStatus()
+    if (!route.meta.public) return
+    if (!required && route.name === 'setup' && await auth.hydrate()) {
+      await router.replace('/')
+      return
+    }
+    const target = required ? 'setup' : 'login'
+    if (route.name !== target) await router.replace({ name: target })
+    mode.value = target
+  } catch (err) {
+    mode.value = 'failed'
+    error.value = errorMessage(err)
+  }
+}
+
+onMounted(checkSetup)
+
+function setupMayHaveCompleted(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return true
+  return err.status === 409 || err.status === 0 || err.status >= 500 || err.code === 'bad_response'
+}
+
 async function submit() {
+  if (submitting.value || (mode.value !== 'login' && !isSetup.value)) return
   if (!username.value.trim() || !password.value) {
     error.value = '请输入用户名和密码'
     return
   }
+  if (isSetup.value) {
+    const encoder = new TextEncoder()
+    if (encoder.encode(username.value.trim()).length > 128) {
+      error.value = '用户名不能超过 128 字节'
+      return
+    }
+    if (!password.value.trim() || [...password.value].length < 8 || encoder.encode(password.value).length > 72) {
+      error.value = '密码至少需要 8 个字符，不能全为空格或超过 72 字节'
+      return
+    }
+    if (password.value !== confirmation.value) {
+      error.value = '两次输入的密码不一致'
+      return
+    }
+  }
   submitting.value = true
   error.value = ''
   try {
+    if (isSetup.value) {
+      await auth.initialize(username.value.trim(), password.value)
+      await router.replace('/')
+      return
+    }
     await auth.login(username.value.trim(), password.value)
     const redirect = route.query.redirect
     const target =
@@ -71,6 +127,14 @@ async function submit() {
         : '/'
     await router.replace(target)
   } catch (err) {
+    if (isSetup.value && setupMayHaveCompleted(err)) {
+      password.value = ''
+      confirmation.value = ''
+      await checkSetup()
+      if (mode.value === 'login') error.value = '面板已完成初始化，请使用管理员账号登录'
+      if (isSetup.value) error.value = errorMessage(err)
+      return
+    }
     error.value = errorMessage(err)
   } finally {
     submitting.value = false
@@ -175,7 +239,31 @@ async function submit() {
         </button>
       </div>
 
+      <LoadingSpinner
+        v-if="mode === 'loading'"
+        label="正在确认面板初始化状态"
+      />
+      <div
+        v-else-if="mode === 'failed'"
+        class="login-form"
+      >
+        <h1 class="login-heading">
+          无法获取面板初始化状态
+        </h1>
+        <ErrorBanner
+          :message="error"
+          @dismiss="error = ''"
+        />
+        <button
+          type="button"
+          class="btn"
+          @click="checkSetup"
+        >
+          重试
+        </button>
+      </div>
       <form
+        v-else
         class="login-form"
         @submit.prevent="submit"
       >
@@ -185,10 +273,10 @@ async function submit() {
         </div>
 
         <h1 class="login-heading">
-          登录控制台
+          {{ isSetup ? '创建管理员账号' : '登录控制台' }}
         </h1>
         <p class="login-desc text-secondary">
-          使用管理员账户继续
+          {{ isSetup ? '首次使用 VPS Node，设置登录凭据后即可进入控制台。' : '使用管理员账户继续' }}
         </p>
 
         <ErrorBanner
@@ -213,8 +301,22 @@ async function submit() {
             id="login-password"
             v-model="password"
             type="password"
-            autocomplete="current-password"
-            placeholder="••••••••"
+            :autocomplete="isSetup ? 'new-password' : 'current-password'"
+            :placeholder="isSetup ? '至少 8 个字符，请避免常见弱密码' : '••••••••'"
+          >
+        </div>
+
+        <div
+          v-if="isSetup"
+          class="field"
+        >
+          <label for="setup-confirmation">确认密码</label>
+          <input
+            id="setup-confirmation"
+            v-model="confirmation"
+            type="password"
+            autocomplete="new-password"
+            placeholder="再次输入密码"
           >
         </div>
 
@@ -228,7 +330,7 @@ async function submit() {
             v-if="submitting"
             size="sm"
           />
-          <span>{{ submitting ? '登录中…' : '登录' }}</span>
+          <span>{{ submitLabel }}</span>
           <ArrowRight
             v-if="!submitting"
             :size="15"

@@ -1,8 +1,25 @@
-import { request } from './http'
-import type { Admin } from './types'
+import { ApiError, request } from './http'
+import type { Admin, SetupStatus } from './types'
 
 interface AdminEnvelope {
   admin: Admin
+}
+
+export async function getSetupStatus(): Promise<SetupStatus> {
+  const status = await request<SetupStatus>('/api/setup/status', { authRedirect: false })
+  if (typeof status?.required !== 'boolean') {
+    throw new ApiError(200, 'bad_response', '无法确认面板初始化状态')
+  }
+  return status
+}
+
+export async function initializeAdmin(username: string, password: string): Promise<Admin> {
+  const res = await request<AdminEnvelope>('/api/setup/initialize', {
+    method: 'POST',
+    body: { username, password },
+    authRedirect: false,
+  })
+  return res.admin
 }
 
 export async function loginAdmin(username: string, password: string): Promise<Admin> {

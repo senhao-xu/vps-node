@@ -90,14 +90,20 @@ func CheckPassword(hash, password string) bool {
 }
 
 func (s *Sessions) Create(ctx context.Context, adminID int64) (string, error) {
+	return s.CreateWith(ctx, s.DB, adminID)
+}
+
+func (sessions *Sessions) CreateWith(ctx context.Context, writer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, adminID int64) (string, error) {
 	token, err := NewToken()
 	if err != nil {
 		return "", err
 	}
 	now := time.Now().Unix()
-	_, err = s.DB.ExecContext(ctx,
+	_, err = writer.ExecContext(ctx,
 		`INSERT INTO admin_sessions (token_hash, admin_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
-		HashToken(token), adminID, now, now, now+int64(s.TTL/time.Second))
+		HashToken(token), adminID, now, now, now+int64(sessions.TTL/time.Second))
 	if err != nil {
 		return "", err
 	}

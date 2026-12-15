@@ -20,6 +20,12 @@ export const router = createRouter({
       meta: { public: true, title: '登录' },
     },
     {
+      path: '/setup',
+      name: 'setup',
+      component: () => import('@/pages/LoginPage.vue'),
+      meta: { public: true, title: '创建管理员' },
+    },
+    {
       path: '/',
       name: 'dashboard',
       component: () => import('@/pages/DashboardPage.vue'),

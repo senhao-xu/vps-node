@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
@@ -13,9 +14,64 @@ type Admin struct {
 	UpdatedAt    time.Time
 }
 
+const SetupCompletedKey = "setup_completed"
+
+type SetupState struct {
+	HasAdmin  bool
+	Completed bool
+}
+
+func (state SetupState) Required() bool {
+	return !state.HasAdmin && !state.Completed
+}
+
+func (store *Repo) SetupState(ctx context.Context) (SetupState, error) {
+	return readSetupState(ctx, store.DB)
+}
+
+func readSetupState(ctx context.Context, database execer) (SetupState, error) {
+	var state SetupState
+	err := database.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM admins), EXISTS(SELECT 1 FROM settings WHERE key = ?)`, SetupCompletedKey).
+		Scan(&state.HasAdmin, &state.Completed)
+	return state, err
+}
+
+func (store *Repo) CreateInitialAdmin(ctx context.Context, username, passwordHash string, startSession func(*sql.Tx, int64) error) (int64, error) {
+	var adminID int64
+	err := Tx(ctx, store.DB, func(tx *sql.Tx) error {
+		state, err := readSetupState(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !state.Required() {
+			return ErrConflict
+		}
+		adminID, err = insertAdmin(ctx, tx, username, passwordHash)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, 'true', ?)`, SetupCompletedKey, nowUnix()); err != nil {
+			return mapErr(err)
+		}
+		if startSession != nil {
+			return startSession(tx, adminID)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return adminID, nil
+}
+
 func (r *Repo) CreateAdmin(ctx context.Context, username, passwordHash string) (int64, error) {
+	return insertAdmin(ctx, r.DB, username, passwordHash)
+}
+
+func insertAdmin(ctx context.Context, database execer, username, passwordHash string) (int64, error) {
 	now := nowUnix()
-	res, err := r.DB.ExecContext(ctx,
+	res, err := database.ExecContext(ctx,
 		`INSERT INTO admins (username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?)`,
 		username, passwordHash, now, now)
 	if err != nil {

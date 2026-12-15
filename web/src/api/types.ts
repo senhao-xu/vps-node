@@ -11,6 +11,10 @@ export type Admin = {
   username: string
 }
 
+export type SetupStatus = {
+  required: boolean
+}
+
 export type Paged<T> = {
   items: T[]
   total: number

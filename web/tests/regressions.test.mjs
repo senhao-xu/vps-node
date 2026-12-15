@@ -835,6 +835,86 @@ class FakeApiError extends Error {
   }
 }
 
+function authPage(context, getSetupStatus, overrides = {}, name = 'login') {
+  const route = { name, query: { redirect: '/users' }, meta: { public: true } }
+  const visits = []
+  const router = { replace(target) {
+    visits.push(target)
+    route.name = target.name
+    route.query = target.query ?? {}
+  } }
+  const auth = { hydrate: async () => false, ...overrides }
+  let mounted
+  const ui = component(context, '../pages/LoginPage', {}, {
+    useRoute: () => route,
+    useRouter: () => router,
+    useThemeStore: () => ({}),
+    useAuthStore: () => auth,
+    onMounted: callback => { mounted = callback },
+    ApiError: FakeApiError,
+    getSetupStatus,
+    __APP_VERSION__: 'test',
+    Monitor: {}, Moon: {}, Sun: {},
+  }, ['username', 'password', 'confirmation', 'mode', 'submit', 'error', 'checkSetup'])
+  ui.username.value = ' root '
+  ui.password.value = ui.confirmation.value = ' example-pass '
+  return { ...ui, visits, mounted }
+}
+
+test('setup needs a positive status, matching passwords and a single submit', async context => {
+  const calls = []
+  let unavailable = true
+  const ui = authPage(context, async () => {
+    if (unavailable) throw new Error('status unavailable')
+    return { required: true }
+  }, { initialize: async (...args) => calls.push(args) })
+  await ui.mounted()
+  assert.equal(ui.mode.value, 'failed')
+  await ui.submit()
+  unavailable = false
+  await ui.checkSetup()
+  assert.equal(ui.mode.value, 'setup')
+  ui.confirmation.value = 'different'
+  await ui.submit()
+  assert.match(ui.error.value, /不一致/)
+  assert.equal(calls.length, 0)
+  ui.confirmation.value = ui.password.value
+  await Promise.all([ui.submit(), ui.submit()])
+  assert.deepEqual(calls, [['root', ' example-pass ']])
+  assert.deepEqual(ui.visits, [{ name: 'setup' }, '/'])
+})
+
+test('closed setup or a lost response rechecks status without replaying credentials', async context => {
+  for (const status of [409, 0]) {
+    let submissions = 0
+    const ui = authPage(context, async () => ({ required: submissions === 0 }), {
+      async initialize() {
+        submissions++
+        throw new FakeApiError(status, 'try again')
+      },
+      hydrate: async () => status === 0,
+    }, 'setup')
+    await ui.mounted()
+    await ui.submit()
+    assert.equal(submissions, 1)
+    assert.equal(ui.password.value, '')
+    assert.equal(ui.confirmation.value, '')
+    assert.deepEqual(ui.visits, [status === 0 ? '/' : { name: 'login' }])
+  }
+})
+
+test('normal login preserves the deep link and accepts existing short passwords', async context => {
+  const calls = []
+  const ui = authPage(context, async () => ({ required: false }), {
+    login: async (...args) => calls.push(args),
+  })
+  await ui.mounted()
+  ui.password.value = 'short'
+  await ui.submit()
+  assert.deepEqual(calls, [['root', 'short']])
+  assert.deepEqual(ui.visits, ['/users'])
+})
+
 // Manual clock for the public IP refresh wait: the component reads its
 // deadline through Date.now() and schedules polls with setTimeout.
 function fakeClock() {

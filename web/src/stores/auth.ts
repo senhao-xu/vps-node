@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
-import { getAdminMe, loginAdmin, logoutAdmin } from '@/api/auth'
+import { getAdminMe, initializeAdmin, loginAdmin, logoutAdmin } from '@/api/auth'
 import type { Admin } from '@/api/types'
 
 export const useAuthStore = defineStore('auth', () => {
@@ -47,6 +47,10 @@ export const useAuthStore = defineStore('auth', () => {
     setSession(admin)
   }
 
+  async function initialize(name: string, password: string): Promise<void> {
+    setSession(await initializeAdmin(name, password))
+  }
+
   async function logout(): Promise<void> {
     try {
       await logoutAdmin()
@@ -55,5 +59,5 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { adminId, username, authenticated, hydrate, login, logout, clearSession }
+  return { adminId, username, authenticated, hydrate, login, initialize, logout, clearSession }
 })

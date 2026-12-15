@@ -12,7 +12,7 @@
 - Declare `ARG TARGETOS` / `ARG TARGETARCH` **after** the `go mod download` layer in both Dockerfiles: keeping those layers architecture-independent lets one `go mod download` cache layer serve all target platforms. `ARG APP_VERSION` may stay at the top of the panel `ui` stage; CI passes it as `APP_VERSION` (tag name on `v*` pushes, short SHA on branch pushes).
 - `deploy/rebuild-dev.sh` (dev helper) must build both images **before** `docker rm -f`, and start the agent only after the panel passes its healthcheck and an HTTP probe — otherwise a failed build kills a running stack, or the agent's first config fetch hits a not-yet-listening panel and enters the retry loop. Run the agent container with `--init` (same as `agent.docker-compose.yml`) so `mtr-packet` cannot linger as a zombie.
 - Secrets never baked into images: config/tokens via env (`.env` file, gitignored + dockerignored) or mounted yaml. `.dockerignore` must cover `*.yaml` with tokens, `.env.*`, `*.db*`, `.git`, `.trellis`.
-- Compose examples use required-var guards (`${VAR:?err}`) and soft defaults (`${VAR:-default}`) deliberately: the panel can start before an agent key exists. The agent needs only `AGENT_PANEL_URL`, `AGENT_SERVER_ID` and `AGENT_KEY`; generate the key on the Server detail page first.
+- Panel Compose has no required variables. Only the separate Agent Compose requires `AGENT_PANEL_URL`, `AGENT_SERVER_ID` and `AGENT_KEY`; generate the key on the Server detail page first.
 - The agent is stateless: no `VOLUME`, no `AGENT_STATE_PATH`, no `agent-state` volume, no writable state dir in the systemd unit. Identity, batch-sequence resume points and applied revision all live on the panel; recreating the container/process with the same env reconnects and resumes. Do not reintroduce a state file/volume.
 
 ## Container Process Model
@@ -27,3 +27,36 @@
 - Panel TLS terminates at a reverse proxy (Caddy example in `deploy/docker-compose.yml` comments); panel itself serves plain HTTP on 8080.
 - The embedded sing-box version is pinned in `go.mod`; README figures (binary size ~38 MB, tags) must match the build.
 - systemd remains a parallel first-class path (`deploy/*.service` + `install-agent.sh`); selection guidance in README.
+
+## Scenario: First-run administrator setup
+
+### 1. Scope / Trigger
+
+Changes to Panel startup, Compose, login, or initial admin creation. The first successful caller owns an unconfigured panel. Both quick starts must explain **before startup** how to restrict access until setup completes. Same-origin checks and throttling do not establish ownership.
+
+### 2. Signatures
+
+- Anonymous `GET /api/setup/status` → `200 {"required":boolean}`, `Cache-Control: no-store`.
+- Anonymous `POST /api/setup/initialize` with JSON `username` and `password` → `201` with the login `admin` envelope and `panel_session` cookie. Confirmation is client-side only.
+
+### 3. Contracts
+
+- The image supplies `PANEL_LISTEN` and `PANEL_DB_PATH`. New-install README snippets omit `environment`. Both repository templates pass through only optional `PANEL_ADMIN_USER`, `PANEL_ADMIN_PASSWORD`, `PANEL_APP_KEY`, `PANEL_SECURE_COOKIES` and `PANEL_LOG_LEVEL`, not an entire `.env` containing Agent secrets.
+- An explicit nonblank bootstrap password (env or YAML) bypasses the form on a fresh DB, without creating a session. Upgrades keep the original Compose project, volume and external key. An externally supplied key is not automatically persisted in `settings`.
+- `Repo.CreateInitialAdmin` rechecks `admins` and the internal `settings.setup_completed` key inside the SQLite write transaction. Commit the admin, marker and, for web setup, the session together. Send the cookie only after commit. Backfill the marker for legacy admins; a marker without an admin means restore from backup, not public registration.
+
+### 4. Validation & Error Matrix
+
+`400` invalid JSON/content type; `413` over 1 MiB; `422` trimmed username outside 1–128 bytes, weak or blank password, fewer than 8 characters or more than 72 bytes; `403` cross-site; `429` independent per-IP setup limiter; `409` already initialized; `500` internal failure. Never infer setup permission from a failed query or missing session.
+
+### 5. Good / Base / Bad
+
+- Good: empty DB → `/setup` → dashboard. Base: existing admin → normal login and original deep link. Bad: stale form → conflict, check status again without replaying credentials.
+
+### 6. Tests Required
+
+Run `TestSetup*` in `internal/web` (including `-race`) for one concurrent winner, rollback, closure, cookies and old DBs. Run `npm test` in `web` for recovery and routing. Check both Compose files with isolated empty and synthetic legacy environments; confirm the Agent key is not forwarded.
+
+### 7. Wrong vs Correct
+
+Wrong: `CountAdmins` followed by an unconditional insert; username uniqueness permits two different first admins. Correct: use the same transactional guard for both bootstrap paths, including session insertion on the transaction connection.
