@@ -66,6 +66,9 @@ function moveActive(delta: number) {
     index = (index + delta + total) % total
     if (optionEnabled(index)) {
       activeIndex.value = index
+      // 面板可滚动后，键盘高亮可能落在可视区外，滚动使其保持可见。
+      const el = panelRef.value?.querySelectorAll<HTMLElement>('.option')[index]
+      el?.scrollIntoView({ block: 'nearest' })
       return
     }
   }
@@ -290,6 +293,7 @@ watch(
   z-index: 200;
   min-width: 140px;
   max-height: 280px;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   padding: var(--spacing-xs);
