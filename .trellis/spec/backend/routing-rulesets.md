@@ -13,7 +13,7 @@
 
 ### 2. Signatures
 
-- Storage (migration `0033_routing_rules.sql`):
+- Storage (baseline `0033_baseline.sql`):
   - `routing_rulesets(id, name, enabled, position, default_exit JSON, rules JSON, created_at, updated_at)`
   - `routing_ruleset_nodes(ruleset_id, node_id)` — many-to-many, no `UNIQUE(node_id)`
   - `routing_ruleset_exits(ruleset_id, rule_index, exit_type, node_id, custom_node_id, entry_key)` with `CHECK (exit_type IN ('direct','managed','custom','warp'))`; `rule_index = -1` is the default exit, `0..n-1` are rule slots

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Database, FileCode2, Globe, Radio, Shield, type LucideIcon } from 'lucide-vue-next'
+import { Database, DatabaseBackup, FileCode2, Globe, Radio, Shield, type LucideIcon } from 'lucide-vue-next'
 import { getSettings, updateSettings } from '@/api/settings'
 import { errorMessage } from '@/api/http'
 import type { Settings } from '@/api/types'
@@ -8,13 +8,18 @@ import ErrorBanner from '@/components/ErrorBanner.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
+import BackupSection from '@/components/BackupSection.vue'
 import WarpAccountsSection from '@/components/WarpAccountsSection.vue'
+import { useOverviewStore } from '@/stores/overview'
 import { useToastStore } from '@/stores/toast'
 import { DefaultClashMetaTemplate } from '@/utils/defaults'
 
-type SectionKey = 'retention' | 'subscribe' | 'template' | 'freshness' | 'warp'
+type SectionKey = 'retention' | 'subscribe' | 'template' | 'freshness' | 'warp' | 'backup'
 
 const toast = useToastStore()
+const overview = useOverviewStore()
+const backupBusy = ref(false)
+const safetyBackup = ref('')
 
 const sections: Array<{ key: SectionKey; label: string; icon: LucideIcon }> = [
   { key: 'retention', label: '数据保留', icon: Database },
@@ -22,6 +27,7 @@ const sections: Array<{ key: SectionKey; label: string; icon: LucideIcon }> = [
   { key: 'template', label: 'Clash Meta 模板', icon: FileCode2 },
   { key: 'freshness', label: '离线判定', icon: Radio },
   { key: 'warp', label: 'WARP 账户', icon: Shield },
+  { key: 'backup', label: '数据备份', icon: DatabaseBackup },
 ]
 
 const activeSection = ref<SectionKey>('retention')
@@ -78,6 +84,14 @@ function restoreSnapshot() {
   toast.show('已还原未保存的更改')
 }
 
+function onRestored(path: string) {
+  safetyBackup.value = path
+  snapshot.value = null
+  loaded.value = false
+  void load()
+  void overview.refresh().catch(() => undefined)
+}
+
 async function save() {
   if (!loaded.value) return
   error.value = ''
@@ -131,7 +145,7 @@ onMounted(() => {
   <section class="page">
     <PageHeader
       title="设置"
-      subtitle="数据保留、订阅分发与离线判定参数"
+      subtitle="数据保留、订阅分发、离线判定、WARP 账户与数据备份"
     />
 
     <ErrorBanner
@@ -160,6 +174,7 @@ onMounted(() => {
           type="button"
           class="settings-nav-item"
           :class="{ active: activeSection === section.key }"
+          :disabled="backupBusy || saving"
           @click="activeSection = section.key"
         >
           <component
@@ -382,11 +397,17 @@ onMounted(() => {
         </div>
 
         <WarpAccountsSection
-          v-if="activeSection === 'warp'"
+          v-else-if="activeSection === 'warp'"
+        />
+        <BackupSection
+          v-else-if="activeSection === 'backup'"
+          :safety-backup="safetyBackup"
+          @busy="backupBusy = $event"
+          @restored="onRestored"
         />
 
         <div
-          v-if="activeSection !== 'warp'"
+          v-if="activeSection !== 'warp' && activeSection !== 'backup'"
           class="settings-foot"
         >
           <button

@@ -9,7 +9,7 @@ Single source of truth for Panel Admin API, Panel Agent API, and the Vue fronten
 - All timestamps are RFC3339 UTC strings, e.g. `2026-09-20T10:00:00Z`.
 - All byte counters are non-negative integers (bytes).
 - Unknown fields are ignored; unknown enum values are rejected with `invalid_request`.
-- IDs are 64-bit integers serialized as JSON numbers. User, server and node IDs are never reused after deletion; upgrades seed their sequences above both live IDs and retained historical IDs.
+- IDs are 64-bit integers serialized as JSON numbers. User, server and node IDs are never reused after deletion; their sequences must account for both live IDs and retained historical IDs.
 
 ## Auth Scopes
 
@@ -473,7 +473,7 @@ Response `200`: `{}`. Panel marks the server deleted, removes agent, nodes, `use
 
 ### GET /api/servers/:id/agent-key
 
-Returns the long-lived Agent Key of the server. Response `200`: `{ "agent_key": "<plaintext>" }`. The key is stored as a SHA-256 hash for authentication and encrypted with the panel `app_key` for reveal. Returns `409 conflict` when the server has no retrievable key yet (migrated agent without `key_enc`, or no agent binding) — generate/reset it first. `404 not_found` when the server does not exist.
+Returns the long-lived Agent Key of the server. Response `200`: `{ "agent_key": "<plaintext>" }`. The key is stored as a SHA-256 hash for authentication and encrypted with the panel `app_key` for reveal. Returns `409 conflict` when the key cannot be decrypted or the server has no agent binding. Reading never rotates the key. `404 not_found` when the server does not exist.
 
 ### POST /api/servers/:id/agent-key
 
@@ -761,7 +761,7 @@ link line, or the proxy name / `proxy #i`) without affecting the others. For `li
 `content_enc`, no cache is involved).
 
 `key` is a stable per-entry identifier used for per-user entry authorization, external chain exits, and per-entry overrides: an
-`HMAC-SHA256(app_key)` hex digest of the entry's original canonical connection parameters with the
+`HMAC-SHA256(identity_key)` hex digest of the entry's original canonical connection parameters with the
 display `name` removed, so authorizations, chain bindings, and overrides survive upstream renames and local edits. Unparseable entries have
 no `key` and cannot be authorized or overridden individually; two entries with identical connection
 parameters (only `name` differs) share one `key`.
@@ -861,8 +861,9 @@ Full-set replacement:
 { "custom_node_ids": [1, 3], "custom_node_entries": [ { "custom_node_id": 1, "entry_keys": ["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] } ] }
 ```
 
-`custom_node_ids` is required. `custom_node_entries` is optional: omitting it clears every
-whitelist (each listed source stays fully authorized = all entries). Each `custom_node_id` in
+Both `custom_node_ids` and `custom_node_entries` must be arrays. Missing or null fields return
+`400 invalid_request` without changing any grant. Send `custom_node_entries: []` explicitly
+to authorize all entries of the listed sources. Each `custom_node_id` in
 `custom_node_entries` must appear in `custom_node_ids`, and each `entry_key` must be a 64-char
 lowercase hex digest; violations → `422 validation`. Duplicates and blank entries are dropped,
 and an empty `entry_keys` array means “all entries”. Idempotent; duplicates do not create
@@ -991,6 +992,24 @@ sets the subscription display name via `profile-title` and `content-disposition`
 headers; empty leaves naming to the client. The Clash Meta template is restricted and cannot
 contain generated proxies, proxy providers, listeners, controllers, authentication, or
 credentials.
+
+## Full backups
+
+All three routes require a same-origin administrator session. Successful responses are `Cache-Control: no-store`. Only one backup operation runs at a time. No credentials in URLs. The backup password accepts nonblank Unicode text without a character-count or composition rule. Preserve the exact input, including surrounding spaces. On export it must differ from the administrator password. Transport limits still apply: 1 MiB export JSON body, 1 GiB encrypted file, 8 MiB encoded record, 15 minutes per request.
+
+### POST /api/backups/export
+
+JSON `{ "password": "<backup password>", "admin_password": "<current admin password>" }`. Returns `200 application/octet-stream`, attachment `vps-node-YYYYMMDD-HHMMSS.vnbak`. Format v1 is an age scrypt-encrypted snapshot of current-schema business data, including credentials, identity key, grants, retained history, counters, batch markers and business settings. No raw SQLite, administrator records, sessions, installation settings, active jobs, online state or upstream caches. The identity key initially equals the application's encryption key, including externally supplied keys. Treat the file and passphrase as root secrets.
+
+### POST /api/backups/preview
+
+Multipart fields `file`, `password`. Validates the encrypted stream without replacing data. `200` returns `format_version` (1), `panel_version` (source build), `created_at` (RFC3339), `counts` (row counts keyed by business table), `digest` (hex SHA-256 of the encrypted file), `confirmation` (opaque random token), `expires_at` (RFC3339). Only the latest successful preview is valid, bound to that admin session for ten minutes. A panel restart invalidates it.
+
+### POST /api/backups/restore
+
+Multipart fields `file`, `password`, `admin_password`, `confirmation`. Re-send the same file. The confirmation is single-use. The server verifies a local encrypted pre-restore copy under `backups/` using the supplied **backup** password, then atomically replaces all business data. Returns `200 { "safety_backup": "<server path>" }`. Target administrator, sessions, setup state and local storage key remain local. The imported identity key is wrapped locally; identifiers and previously issued credentials remain stable. Reconnect SSE and refresh UI state after success.
+
+Errors use the standard envelope: `400` malformed request, `401` missing/expired session, `403` origin or admin reauthentication failure, `409` busy or stale/mismatched confirmation, `413` size limit, `422` invalid passphrase or unsupported/corrupt backup, `429` repeated admin verification failures, `500` storage or safety copy failure. During the exclusive restore window ordinary requests can return `503 unavailable`; health checks remain available.
 
 ## Subscriptions
 

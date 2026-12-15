@@ -43,37 +43,22 @@ function buildUrl(path: string, query: Query | undefined): string {
   return url.toString()
 }
 
-export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+async function send(path: string, options: RequestOptions): Promise<Response> {
   let response: Response
   try {
+    const body = options.body instanceof FormData ? options.body : JSON.stringify(options.body)
     response = await fetch(buildUrl(path, options.query), {
       method: options.method ?? 'GET',
-      headers: options.body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      headers: typeof body === 'string' ? { 'Content-Type': 'application/json' } : undefined,
+      body,
       credentials: 'include',
     })
   } catch {
     throw new ApiError(0, 'network_error', '网络连接失败，请稍后重试')
   }
 
-  let text: string
-  try {
-    text = await response.text()
-  } catch {
-    throw new ApiError(response.status, 'bad_response', '响应数据读取失败')
-  }
-
-  let payload: unknown
-  let parseFailed = false
-  if (text) {
-    try {
-      payload = JSON.parse(text) as unknown
-    } catch {
-      parseFailed = true
-    }
-  }
-
   if (!response.ok) {
+    const payload: unknown = await response.json().catch(() => undefined)
     const err = isRecord(payload) ? payload['error'] : undefined
     const errRecord = isRecord(err) ? err : undefined
     const code = typeof errRecord?.['code'] === 'string' ? errRecord['code'] : 'unknown_error'
@@ -86,12 +71,32 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     }
     throw new ApiError(response.status, code, message)
   }
+  return response
+}
 
-  if (parseFailed) {
+export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const response = await send(path, options)
+  let text: string
+  try {
+    text = await response.text()
+  } catch {
+    throw new ApiError(response.status, 'bad_response', '响应数据读取失败')
+  }
+  try {
+    return (text ? JSON.parse(text) : undefined) as T
+  } catch {
     throw new ApiError(response.status, 'bad_response', '响应数据格式错误')
   }
+}
 
-  return payload as T
+export async function requestBlob(path: string, options: RequestOptions): Promise<Blob> {
+  const response = await send(path, options)
+  if (response.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream') {
+    throw new ApiError(response.status, 'bad_response', '下载文件格式错误')
+  }
+  const file = await response.blob().catch(() => null)
+  if (!file?.size) throw new ApiError(response.status, 'bad_response', '下载文件读取失败')
+  return file
 }
 
 export function errorMessage(error: unknown): string {

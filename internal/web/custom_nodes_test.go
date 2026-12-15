@@ -152,13 +152,13 @@ func TestCustomNodeSubscriptionMerge(t *testing.T) {
 	}
 
 	// Unknown id rejected.
-	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{9999}}, cookie)
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{9999}, "custom_node_entries": []any{}}, cookie)
 	if resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("unknown custom_node_id: %d %s", resp.StatusCode, body)
 	}
 
 	// Authorize → visible in both formats.
-	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{customID}}, cookie)
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{customID}, "custom_node_entries": []any{}}, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("authorize: %d %s", resp.StatusCode, body)
 	}
@@ -203,7 +203,7 @@ func TestCustomNodeSubscriptionMerge(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatal("re-enable")
 	}
-	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{}}, cookie)
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{}, "custom_node_entries": []any{}}, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatal(body)
 	}
@@ -213,7 +213,7 @@ func TestCustomNodeSubscriptionMerge(t *testing.T) {
 	}
 
 	// GET mirrors the authorized set.
-	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{customID}}, cookie)
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{customID}, "custom_node_entries": []any{}}, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatal(body)
 	}
@@ -320,9 +320,9 @@ func TestUserCustomNodeEntryAuthorization(t *testing.T) {
 		return false
 	}
 
-	// A source with no whitelist allows every entry (legacy behavior).
 	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{
-		"custom_node_ids": []int64{customID},
+		"custom_node_ids":     []int64{customID},
+		"custom_node_entries": []any{},
 	}, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("authorize: %d %s", resp.StatusCode, body)
@@ -420,8 +420,6 @@ func TestUserCustomNodeEntryAuthorization(t *testing.T) {
 		}
 	}
 
-	// A full-set PUT that omits custom_node_entries clears the whitelist, the
-	// legacy-client contract (each listed source then means "all entries").
 	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{
 		"custom_node_ids":     []int64{customID},
 		"custom_node_entries": []any{map[string]any{"custom_node_id": customID, "entry_keys": []string{keyA}}},
@@ -429,14 +427,29 @@ func TestUserCustomNodeEntryAuthorization(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("re-whitelist: %d %s", resp.StatusCode, body)
 	}
-	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{
-		"custom_node_ids": []int64{customID},
-	}, cookie)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("omit entries: %d %s", resp.StatusCode, body)
+	path := "/api/users/" + formatID(user) + "/custom-nodes"
+	for _, incomplete := range []map[string]any{
+		{"custom_node_ids": []int64{customID}},
+		{"custom_node_ids": []int64{customID}, "custom_node_entries": nil},
+		{"custom_node_entries": []any{}},
+		{"custom_node_ids": nil, "custom_node_entries": []any{}},
+	} {
+		resp, body = e.do(t, "PUT", path, incomplete, cookie)
+		if resp.StatusCode != http.StatusBadRequest || errorCode(t, body) != "invalid_request" {
+			t.Fatalf("incomplete request %v: %d %s", incomplete, resp.StatusCode, body)
+		}
 	}
-	if got := jsonMap(t, body)["custom_node_entries"].([]any); len(got) != 0 {
-		t.Fatalf("omitting custom_node_entries must clear whitelists: %s", body)
+	clock.advance(subscriptionCacheTestTTL)
+	general = fetchGeneral()
+	if !strings.Contains(general, "A-renamed") || strings.Contains(general, "c.example.com") {
+		t.Fatalf("incomplete request changed whitelist: %s", general)
+	}
+	resp, body = e.do(t, "PUT", path, map[string]any{
+		"custom_node_ids":     []int64{customID},
+		"custom_node_entries": []any{},
+	}, cookie)
+	if resp.StatusCode != http.StatusOK || len(jsonMap(t, body)["custom_node_entries"].([]any)) != 0 {
+		t.Fatalf("explicitly empty custom_node_entries must clear whitelists: %d %s", resp.StatusCode, body)
 	}
 }
 
@@ -538,7 +551,7 @@ func TestCustomNodeUpstreamFetchAndCache(t *testing.T) {
 		t.Fatal(body)
 	}
 	customID := int64(jsonMap(t, body)["id"].(float64))
-	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{customID}}, cookie)
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{customID}, "custom_node_entries": []any{}}, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatal(body)
 	}
@@ -587,7 +600,7 @@ func TestCustomNodeUpstreamFetchAndCache(t *testing.T) {
 		t.Fatal(body)
 	}
 	brokenID := int64(jsonMap(t, body)["id"].(float64))
-	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{customID, brokenID}}, cookie)
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{customID, brokenID}, "custom_node_entries": []any{}}, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatal(body)
 	}
@@ -626,7 +639,7 @@ proxy-groups: []
 	userID := int64(jsonMap(t, body)["id"].(float64))
 	subURL := jsonMap(t, body)["subscription_url"].(string)
 	subPath := subURL[strings.Index(subURL, "/s/"):]
-	resp, _ = e.do(t, "PUT", "/api/users/"+formatID(userID)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{customID}}, cookie)
+	resp, _ = e.do(t, "PUT", "/api/users/"+formatID(userID)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{customID}, "custom_node_entries": []any{}}, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatal(body)
 	}

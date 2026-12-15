@@ -253,13 +253,13 @@ func (h *Handler) renderSubscriptionBody(ctx context.Context, u repo.User, flag 
 	}
 	user := subscription.User{ID: u.ID, UUID: u.UUID}
 	if flag == "general" {
-		return []byte(subscription.RenderGeneralLinksMerged(h.appKey, user, nodes, customSources, skipNode, skipCustom)), nil
+		return []byte(subscription.RenderGeneralLinksMerged(h.identityKey, user, nodes, customSources, skipNode, skipCustom)), nil
 	}
 	template, err := h.repo.GetSettingOr(ctx, settingClashTemplate, subscription.DefaultClashMetaTemplate)
 	if err != nil {
 		return nil, err
 	}
-	return subscription.RenderClashFilteredMerged(h.appKey, user, template, nodes, customSources, skipNode, skipCustom)
+	return subscription.RenderClashFilteredMerged(h.identityKey, user, template, nodes, customSources, skipNode, skipCustom)
 }
 
 // renderableSubscriptionNode converts a stored node into the subscription
@@ -353,11 +353,11 @@ func (h *Handler) customSourcesForUser(ctx context.Context, userID int64) ([]sub
 			for key := range keySet {
 				allowed[key] = true
 			}
-			source.Links = filterAllowedLinks(h.appKey, source.Links, allowed)
-			source.Proxies = filterAllowedProxies(h.appKey, source.Proxies, allowed)
+			source.Links = filterAllowedLinks(h.identityKey, source.Links, allowed)
+			source.Proxies = filterAllowedProxies(h.identityKey, source.Proxies, allowed)
 		}
 		source.Links, source.Proxies = subscription.ApplyEntryOverrides(
-			h.appKey, source.Links, source.Proxies, toSubscriptionEntryOverrides(overridesBySource[cn.ID]),
+			h.identityKey, source.Links, source.Proxies, toSubscriptionEntryOverrides(overridesBySource[cn.ID]),
 		)
 		if len(source.Links) == 0 && len(source.Proxies) == 0 {
 			continue

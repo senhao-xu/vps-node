@@ -15,6 +15,18 @@ For unattended setup, provide `PANEL_ADMIN_PASSWORD` or YAML `admin.password` be
 
 **Upgrades:** Back up the database and keep the same Compose project name, `panel-data` volume, reverse proxy settings and any explicitly supplied `PANEL_APP_KEY` or YAML `app_key`. External keys are not automatically saved to the database. Dropping or changing one can make existing secrets unreadable. The minimal [quick start](../README.md#quick-start) does not forward overrides and is for new installations only.
 
+This release initializes blank databases and opens complete **0033** databases only. Before changing versions, take a consistent SQLite backup (or stop the panel and copy the entire data volume), and save any external key separately. A nonempty database with an older, newer or incomplete schema is rejected, not upgraded or reset. If refused, go back to the matching panel version and original data. Do not edit `schema_migrations` or delete the volume to bypass the check.
+
+## Full backup and restore
+
+Use **Settings → Data backup** over HTTPS. Run a single panel process against the database. A `.vnbak` is an encrypted business snapshot, **not** a copy of the host, deployment configuration, administrator accounts or login sessions. Keep separate disaster-recovery copies of the database and any external storage key.
+
+1. Export with your current administrator password and a separate, nonblank backup passphrase. Choose a long, random passphrase to protect the file against offline guessing. The file includes recoverable credentials and the business identity key, which can be the source `PANEL_APP_KEY` even if configured externally. Anyone with the file and passphrase can recover these secrets. Store them separately. There is no password recovery.
+2. Initialize the destination administrator first. Upload only a trusted current-format file and enter its passphrase to preview. Check the source build, date and counts. Confirm within ten minutes using the destination administrator password. All destination business data and business settings are replaced. The destination administrator, local application key and deployment settings are retained. The imported identity is wrapped with the local key; keep that key across restarts. Do not run older binaries against a restored database.
+3. Plan a maintenance window: other requests may receive `503` during replacement. Allow up to 1 GiB per encrypted file and 8 MiB per encoded row. Set reverse-proxy upload and timeout limits accordingly (the panel allows 15 minutes per operation). Reserve space for the upload, pre-restore copy, database and WAL. An oversized snapshot fails rather than dropping history.
+4. The panel writes and verifies a private `before-restore-*.vnbak` next to the database under `backups/` (normally `/data/backups/` in Docker) **before** replacing rows. The passphrase is the same as for the file being restored. A failed copy stops the operation. To roll back a completed restore, copy this file out of the data volume and use the same preview and restore flow. Move copies to secure storage and remove unneeded ones manually.
+5. Point the original subscription domain and Agent endpoint at the destination. Validate a subscription, Agent heartbeat and traffic totals before retiring the source. Online state, cached upstream content and pending probes are not transferred. Refresh external sources as needed. Subsequent writes on the original panel are not synchronized.
+
 ## install-agent.sh
 
 Binary install on a node server (run as root; get `SERVER_ID` and `AGENT_KEY` from the panel's Server detail page):

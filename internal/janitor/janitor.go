@@ -60,6 +60,8 @@ func (j *Janitor) Run(ctx context.Context) {
 }
 
 func (j *Janitor) Sweep(ctx context.Context) error {
+	j.repo.Maintenance.RLock()
+	defer j.repo.Maintenance.RUnlock()
 	aggDays, err := j.retentionDays(ctx)
 	if err != nil {
 		return err

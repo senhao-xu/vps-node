@@ -1,0 +1,29 @@
+{
+  "id": "panel-baseline-backup",
+  "name": "panel-baseline-backup",
+  "title": "面板版本基线与全量备份恢复",
+  "description": "",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "xusenhao",
+  "assignee": "xusenhao",
+  "createdAt": "2026-12-15",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-15-panel-current-baseline",
+    "12-15-panel-full-backup"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

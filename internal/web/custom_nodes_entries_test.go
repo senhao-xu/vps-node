@@ -358,7 +358,8 @@ func TestCustomNodeSubscriptionTrafficUserinfo(t *testing.T) {
 	subURL := userCreated["subscription_url"].(string)
 	subPath := subURL[strings.Index(subURL, "/s/"):]
 	resp, body = e.do(t, "PUT", "/api/users/"+formatID(userID)+"/custom-nodes", map[string]any{
-		"custom_node_ids": []int64{subID},
+		"custom_node_ids":     []int64{subID},
+		"custom_node_entries": []any{},
 	}, cookie)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("authorize user: %d %s", resp.StatusCode, body)

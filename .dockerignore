@@ -23,4 +23,6 @@ panel-agent
 *.db
 *.db-shm
 *.db-wal
+**/*.vnbak
+**/backups
 agent_state.json

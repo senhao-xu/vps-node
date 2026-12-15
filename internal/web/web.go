@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"vps-node/internal/adminauth"
+	"vps-node/internal/backup"
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 	"vps-node/internal/subscription"
@@ -43,6 +44,7 @@ type Options struct {
 	Sessions      *adminauth.Sessions
 	Limiter       *adminauth.Limiter
 	AppKey        []byte
+	BackupDir     string
 	Logger        *slog.Logger
 	AdminUsername string
 	AdminPassword string
@@ -88,6 +90,8 @@ type Handler struct {
 	ipLimiter    *adminauth.Limiter
 	setupLimiter *adminauth.Limiter
 	appKey       []byte
+	identityKey  []byte
+	backups      backupOperations
 	logger       *slog.Logger
 
 	// warpAPIURL overrides the Cloudflare registration API base (tests point
@@ -138,6 +142,10 @@ func New(o Options) (http.Handler, error) {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	identityKey, err := backup.LoadIdentity(context.Background(), o.DB, o.AppKey)
+	if err != nil {
+		return nil, fmt.Errorf("load business identity: %w", err)
+	}
 	h := &Handler{
 		db:                 o.DB,
 		repo:               o.Repo,
@@ -146,6 +154,8 @@ func New(o Options) (http.Handler, error) {
 		ipLimiter:          ipLimiter,
 		setupLimiter:       setupLimiter,
 		appKey:             o.AppKey,
+		identityKey:        identityKey,
+		backups:            newBackupOperations(o.BackupDir),
 		logger:             logger,
 		warpAPIURL:         o.WarpAPIURL,
 		subCache:           newSubscriptionCache(nowFn),
@@ -164,14 +174,24 @@ func New(o Options) (http.Handler, error) {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", httpx.Healthz())
 	mux.HandleFunc("GET /api/setup/status", h.handleSetupStatus)
 	mux.Handle("POST /api/setup/initialize", adminauth.SameOrigin(http.HandlerFunc(h.handleInitialize)))
 	mux.HandleFunc("GET /install-agent.sh", handleAgentInstaller)
 	mux.HandleFunc("GET /", h.handlePublicSubscriptionDispatcher)
 	h.registerAdminRoutes(mux)
 	h.registerAgentRoutes(mux)
-	return mux, nil
+	root := http.NewServeMux()
+	root.Handle("GET /healthz", httpx.Healthz())
+	h.registerBackupRoutes(root)
+	root.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
+		if !h.repo.Maintenance.TryRLock() {
+			writeErr(writer, errUnavailable("panel restore in progress"))
+			return
+		}
+		defer h.repo.Maintenance.RUnlock()
+		mux.ServeHTTP(writer, request)
+	})
+	return root, nil
 }
 
 func (h *Handler) handlePublicSubscriptionDispatcher(w http.ResponseWriter, r *http.Request) {
@@ -313,10 +333,7 @@ func (h *Handler) ensureAdmin(ctx context.Context, username, password string) er
 	if err != nil {
 		return err
 	}
-	if state.HasAdmin && !state.Completed {
-		return h.repo.SetSetting(ctx, repo.SetupCompletedKey, "true")
-	}
-	if state.Completed {
+	if !state.Required() {
 		if !state.HasAdmin {
 			h.logger.Error("setup already completed but no admin exists; restore the database from backup")
 		}

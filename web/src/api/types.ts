@@ -335,6 +335,20 @@ export type DashboardUserTraffic = {
   items: DashboardUserTrafficItem[]
 }
 
+export type BackupPreview = {
+  format_version: number
+  panel_version: string
+  created_at: string
+  counts: Record<string, number>
+  digest: string
+  confirmation: string
+  expires_at: string
+}
+
+export type BackupRestoreResult = {
+  safety_backup: string
+}
+
 export type Settings = {
   retention_aggregate_days: number
   retention_visit_days: number

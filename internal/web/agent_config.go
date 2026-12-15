@@ -153,7 +153,7 @@ func (h *Handler) buildAgentConfigPayload(ctx context.Context, server repo.Serve
 		return agentConfigPayload{}, err
 	}
 
-	config, err := singbox.Render(h.appKey, renderNodes, exits, warp, rulesets)
+	config, err := singbox.Render(h.identityKey, renderNodes, exits, warp, rulesets)
 	if err != nil {
 		return agentConfigPayload{}, err
 	}
@@ -163,7 +163,7 @@ func (h *Handler) buildAgentConfigPayload(ctx context.Context, server repo.Serve
 		nodeDTOs := make([]agentUserNodeDTO, 0, len(nodesByUser[u.ID]))
 		for _, nodeID := range nodesByUser[u.ID] {
 			sbNode := renderByID[nodeID]
-			credential, err := agentCredential(h.appKey, sbNode, u.ID, u.UUID)
+			credential, err := agentCredential(h.identityKey, sbNode, u.ID, u.UUID)
 			if err != nil {
 				return agentConfigPayload{}, err
 			}

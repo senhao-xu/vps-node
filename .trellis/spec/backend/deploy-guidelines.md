@@ -43,7 +43,7 @@ Changes to Panel startup, Compose, login, or initial admin creation. The first s
 
 - The image supplies `PANEL_LISTEN` and `PANEL_DB_PATH`. New-install README snippets omit `environment`. Both repository templates pass through only optional `PANEL_ADMIN_USER`, `PANEL_ADMIN_PASSWORD`, `PANEL_APP_KEY`, `PANEL_SECURE_COOKIES` and `PANEL_LOG_LEVEL`, not an entire `.env` containing Agent secrets.
 - An explicit nonblank bootstrap password (env or YAML) bypasses the form on a fresh DB, without creating a session. Upgrades keep the original Compose project, volume and external key. An externally supplied key is not automatically persisted in `settings`.
-- `Repo.CreateInitialAdmin` rechecks `admins` and the internal `settings.setup_completed` key inside the SQLite write transaction. Commit the admin, marker and, for web setup, the session together. Send the cookie only after commit. Backfill the marker for legacy admins; a marker without an admin means restore from backup, not public registration.
+- `Repo.CreateInitialAdmin` rechecks `admins` and the internal `settings.setup_completed` key inside the SQLite write transaction. Commit the admin, marker and, for web setup, the session together. Send the cookie only after commit. Either an existing admin or marker closes setup; do not backfill on startup. A marker without an admin means restore from a database snapshot, not public registration.
 
 ### 4. Validation & Error Matrix
 

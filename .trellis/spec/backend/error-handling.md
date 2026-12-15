@@ -46,7 +46,7 @@ Codes: `invalid_request | unauthorized | forbidden | not_found | conflict | payl
 - bcrypt / SHA-256: admin passwords (bcrypt), user token hashes, agent key hash (`agents.key_hash`). Plaintext user tokens are returned exactly once (create/reset/rotate).
 - The agent key is **not** one-time: its SHA-256 is stored for auth lookup (`key_hash`) and its plaintext is stored AES-256-GCM-encrypted (`key_enc`, panel `app_key`) so an admin can re-read it at any time; `POST /api/servers/:id/agent-key` resets it and invalidates the previous key immediately. It is auto-issued on `POST /api/servers` (201 body carries `agent_key`).
 - AES-256-GCM (`internal/secrets`, key = config `app_key`): recoverable protocol secrets (`nodes.secret_enc` BLOB).
-- Shadowsocks per-user passwords are NOT stored: derived `ss-cred-v1` = base64(HMAC-SHA256(app_key, "ss-cred-v1:"+nodeID+":"+userUUID)) truncated to method key length. Deterministic; tested.
+- Shadowsocks per-user passwords are NOT stored: derived `ss-cred-v1` = base64(HMAC-SHA256(identity_key, "ss-cred-v1:"+nodeID+":"+userUUID)) truncated to method key length. The business identity initially equals `app_key` and follows encrypted restores; storage encryption always uses local `app_key`.
 - Never log: rendered sing-box payloads, tokens, passwords, decrypted secrets. Request logger records path only, not query strings.
 
 ## Forbidden Pattern
@@ -105,7 +105,8 @@ id, _ := repo.CreateServerWithAgentKey(ctx, name, active, hash, enc) // one tx
 ## Tests Required
 
 - Auth: login success/failure/lockout, cookie flags + Max-Age (set at login and re-issued on authenticated responses), logout invalidation, reset agent key 401, cross-boundary 401.
-- Agent key lifecycle: server creation auto-issues a usable key (201 `agent_key` authenticates `/api/agent/heartbeat`; `GET` returns the same value; server revision not bumped) → generate → GET reveals plaintext → reset invalidates the old key (401) → GET with no `key_enc` (migrated agent) returns `409 conflict`. Repo-direct `CreateServer` (test helper `seedServer`) intentionally issues no key, preserving the pre-generation 409 path.
+- Agent key lifecycle: creation auto-issues a key, explicit reset invalidates the old key (401); missing or unreadable ciphertext returns `409 conflict` without changing authentication.
+- `PUT /api/users/:id/custom-nodes` requires both `custom_node_ids` and `custom_node_entries` arrays. Test omitted/null fields → 400 without grant changes; explicit `[]` for entries → unrestricted listed sources.
 - Envelope: every 4xx path asserts code + shape; agent payload tests assert unknown JSON fields stay ignored (`decodeJSON`, per the binding `api-contract.md`) and can never influence ownership or telemetry totals.
 
 ---
@@ -123,7 +124,7 @@ id, _ := repo.CreateServerWithAgentKey(ctx, name, active, hash, enc) // one tx
 
 ### 3. Contracts
 - Response `{source_type, has_cache, fetched_at, entries:[{key,name,type,server,port}], skipped?}`.
-- `key` is the per-entry authorization id: `HMAC-SHA256(app_key)` hex of the entry's canonical connection JSON with the display `name` removed; it survives upstream renames. Unparseable entries have no key and are listed in `skipped`.
+- `key` is the per-entry authorization id: `HMAC-SHA256(identity_key)` hex of the entry's canonical connection JSON with the display `name` removed; it survives upstream renames. Unparseable entries have no key and are listed in `skipped`.
 - View performs **no network IO**: `subscription` reads `custom_nodes.cached_content` only; a cache miss returns `entries:[]`, `has_cache:false`. `links` parses `content_enc`, so `has_cache:false`, `fetched_at:null` always.
 - Refresh ignores the render-path 5-minute `CacheTTL`, calls `subscription.FetchSubscription`, writes the cache + `fetched_at`, then returns the same shape with `has_cache:true`.
 - `type` is the Clash proxy type (`ss`/`vless`/`hysteria2`/`anytls`/`http`/`trojan`/`vmess`); `skipped` carries the raw link line or `name`/`proxy #i` for unparseable/incomplete entries.

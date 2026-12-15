@@ -26,7 +26,7 @@ For a **new installation**, save the following as `compose.yaml`. You only need 
 
 > **Before starting**, restrict access to your IP until setup is complete. The first person to submit the form becomes the administrator without a verification code. Use HTTPS or a trusted local connection.
 >
-> **Upgrading?** Keep your existing Compose project, data volume and any custom `PANEL_APP_KEY` instead of switching to this example. See the [deployment guide](deploy/README.md#panel-setup-and-upgrades).
+> **Upgrading?** Only the current database schema (0033) is supported. Keep your existing Compose project, data volume and any custom `PANEL_APP_KEY` instead of switching to this example. See the [deployment guide](deploy/README.md#panel-setup-and-upgrades).
 
 ```yaml
 services:
@@ -53,6 +53,10 @@ docker compose up -d
 2. Click **Add Server** — the panel generates an **Agent Key** and takes you to the **Agent** tab.
 3. Copy the ready-to-run `docker run` or binary install command and execute it on your VPS.
 4. Add protocol nodes to the server and authorize users.
+
+## Full backup and restore
+
+Use **Settings → Data backup** to export an encrypted `.vnbak` with a separate passphrase. The file contains credentials and a business identity key that can equal the original `PANEL_APP_KEY`. Store the file and passphrase separately. After initializing the destination administrator, preview and confirm the restore. Business data is replaced, while the destination administrator and deployment configuration stay local. See [migration and rollback](deploy/README.md#full-backup-and-restore).
 
 ## Development
 

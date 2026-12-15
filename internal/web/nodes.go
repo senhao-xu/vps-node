@@ -549,7 +549,7 @@ func (h *Handler) handleNodeShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errValidation("node is missing required TLS settings and cannot be shared"))
 		return
 	}
-	links, err := subscription.RenderNodeLinks(h.appKey, subscription.User{ID: u.ID, UUID: u.UUID}, subNode)
+	links, err := subscription.RenderNodeLinks(h.identityKey, subscription.User{ID: u.ID, UUID: u.UUID}, subNode)
 	if err != nil {
 		writeErr(w, errValidation(err.Error()))
 		return

@@ -27,6 +27,8 @@ export default tseslint.config(
         console: 'readonly',
         btoa: 'readonly',
         TextEncoder: 'readonly',
+        Event: 'readonly',
+        File: 'readonly',
         KeyboardEvent: 'readonly',
         MouseEvent: 'readonly',
         HTMLElement: 'readonly',

@@ -69,6 +69,8 @@ func (r *CustomNodeRefresher) Run(ctx context.Context) {
 }
 
 func (r *CustomNodeRefresher) RefreshDue(ctx context.Context) error {
+	r.repo.Maintenance.RLock()
+	defer r.repo.Maintenance.RUnlock()
 	nodes, err := r.repo.ListAutoRefreshCustomNodes(ctx)
 	if err != nil {
 		return err

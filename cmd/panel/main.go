@@ -117,6 +117,7 @@ func run() error {
 		Sessions:       sessions,
 		Limiter:        limiter,
 		AppKey:         cfg.AppKey(),
+		BackupDir:      filepath.Join(filepath.Dir(cfg.DBPath), "backups"),
 		Logger:         logger,
 		AdminUsername:  cfg.Admin.Username,
 		AdminPassword:  cfg.Admin.Password,

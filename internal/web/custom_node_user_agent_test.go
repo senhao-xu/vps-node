@@ -122,7 +122,7 @@ func TestCustomNodeUserAgentRenderLazyFetch(t *testing.T) {
 	}
 	id := int64(jsonMap(t, body)["id"].(float64))
 
-	if resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{id}}, cookie); resp.StatusCode != http.StatusOK {
+	if resp, body = e.do(t, "PUT", "/api/users/"+formatID(user)+"/custom-nodes", map[string]any{"custom_node_ids": []int64{id}, "custom_node_entries": []any{}}, cookie); resp.StatusCode != http.StatusOK {
 		t.Fatalf("authorize: %d %s", resp.StatusCode, body)
 	}
 	if resp, body = e.do(t, "POST", "/api/users/"+formatID(user)+"/subscription", nil, cookie); resp.StatusCode != http.StatusOK {

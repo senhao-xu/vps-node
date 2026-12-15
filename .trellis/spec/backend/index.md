@@ -16,6 +16,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 |-------|-------------|--------|
 | [Directory Structure](./directory-structure.md) | Module organization and file layout | Filled |
 | [Database Guidelines](./database-guidelines.md) | SQLite, migrations, revision bump + batch idempotency invariants | Filled |
+| [Business Backups](./business-backups.md) | Encrypted export, identity continuity, exclusive restore and rollback | Filled |
 | [Error Handling](./error-handling.md) | Error envelope, validation matrix, auth boundary, secrets | Filled |
 | [Node Protocol Settings](./node-protocol-settings.md) | Reality generation, protocol validation, settings patch semantics | Filled |
 | [Routing Rulesets](./routing-rulesets.md) | Exit-type enum, projection-table invariants, reject render shape | Filled |

@@ -77,13 +77,20 @@ func TestAgentKeyGetConflictsWithoutStoredKey(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
 	serverID := e.seedServer(t, "s1")
-	if _, err := e.repo.CreateAgent(context.Background(), serverID, "legacy-hash", "1.0.0"); err != nil {
-		t.Fatalf("create agent: %v", err)
-	}
-
-	resp, body := e.do(t, "GET", fmt.Sprintf("/api/servers/%d/agent-key", serverID), nil, cookie)
-	if resp.StatusCode != http.StatusConflict || errorCode(t, body) != "conflict" {
-		t.Fatalf("key without key_enc must be 409, got %d %s", resp.StatusCode, body)
+	key := e.agentKey(t, cookie, serverID)
+	for _, ciphertext := range [][]byte{nil, []byte("invalid")} {
+		if _, err := e.db.Exec(`UPDATE agents SET key_enc = ? WHERE server_id = ?`, ciphertext, serverID); err != nil {
+			t.Fatal(err)
+		}
+		resp, body := e.do(t, "GET", fmt.Sprintf("/api/servers/%d/agent-key", serverID), nil, cookie)
+		if resp.StatusCode != http.StatusConflict || errorCode(t, body) != "conflict" {
+			t.Fatalf("unreadable key must be 409, got %d %s", resp.StatusCode, body)
+		}
+		assertNoSecrets(t, body, key)
+		resp, body = e.doAgent(t, "POST", "/api/agent/heartbeat", validHB(), key)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("failed key lookup changed authentication: %d %s", resp.StatusCode, body)
+		}
 	}
 }
 

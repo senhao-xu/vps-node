@@ -1839,9 +1839,134 @@ test('NodeFormDialog ignores stale detail responses after reopen', async t => {
   assert.equal(ui.detailLoaded.value, true)
 })
 
+function backupSection(context, mocks = {}) {
+  return component(context, 'BackupSection', { safetyBackup: '' }, {
+    useToastStore: () => ({ show() {} }),
+    previewBackup: async () => ({ confirmation: 'one-time', expires_at: '2099-01-01T00:00:00Z' }),
+    ...mocks,
+  }, ['mode', 'password', 'repeatedPassword', 'adminPassword', 'file', 'preview', 'confirming', 'busy', 'error', 'submit', 'restore'])
+}
+
+test('backup export accepts short and long independent passwords without trimming', async context => {
+  const requests = []
+  const ui = backupSection(context, {
+    exportBackup: async (...args) => { requests.push(args); throw new Error('simulated failure') },
+  })
+  const password = '密'
+  const longPassword = ` ${'🔐'.repeat(65)} `
+  for (const [secret, repeat, admin] of [
+    [password, password, password],
+    [password, 'different password', 'admin'],
+    ['', '', 'admin'],
+    ['   ', '   ', 'admin'],
+    [longPassword, longPassword, 'admin'],
+    [password, password, 'admin'],
+  ]) {
+    ui.password.value = secret
+    ui.repeatedPassword.value = repeat
+    ui.adminPassword.value = admin
+    await ui.submit()
+    assert.equal(ui.adminPassword.value, '')
+  }
+  assert.deepEqual(requests, [[longPassword, 'admin'], [password, 'admin']])
+})
+
+test('changing files, editing passwords and expiry invalidate backup confirmation', async context => {
+  const ui = backupSection(context)
+  ui.mode.value = 'restore'
+  ui.file.value = { name: 'one.vnbak' }
+  ui.password.value = 'long backup password'
+  await ui.submit()
+  ui.adminPassword.value = 'admin'
+  await ui.submit()
+  assert.equal(ui.confirming.value, true)
+  ui.file.value = { name: 'two.vnbak' }
+  assert.equal(ui.confirming.value, false)
+  assert.equal(ui.preview.value, null)
+  assert.equal(ui.adminPassword.value, '')
+  await ui.submit()
+  ui.password.value = 'another password'
+  assert.equal(ui.preview.value, null)
+  await ui.submit()
+  ui.preview.value.expires_at = '2000-01-01T00:00:00Z'
+  ui.adminPassword.value = 'admin'
+  await ui.submit()
+  assert.equal(ui.confirming.value, false)
+  assert.match(ui.error.value, /过期/)
+})
+
+test('backup restore requires explicit confirmation, prevents duplicate writes and reports the safety path', async context => {
+  const pending = deferred()
+  const requests = []
+  const ui = backupSection(context, {
+    restoreBackup(...args) { requests.push(args); return pending.promise },
+  })
+  ui.mode.value = 'restore'
+  ui.file.value = { name: 'one.vnbak' }
+  ui.password.value = 'long backup password'
+  await ui.submit()
+  ui.adminPassword.value = 'admin'
+  await ui.restore()
+  assert.equal(requests.length, 0)
+  await ui.submit()
+  const first = ui.restore()
+  await ui.restore()
+  assert.equal(ui.busy.value, true)
+  assert.deepEqual(requests, [[ui.file.value, 'long backup password', 'admin', 'one-time']])
+  pending.resolve({ safety_backup: '/data/backups/recovery.vnbak' })
+  await first
+  assert.equal(ui.preview.value, null)
+  assert.equal(ui.password.value, '')
+  assert.equal(ui.adminPassword.value, '')
+  assert.deepEqual(ui.emitted.slice(-2), [['busy', false], ['restored', '/data/backups/recovery.vnbak']])
+})
+
+test('backup API keeps binary downloads and multipart uploads separate from JSON and error envelopes', async context => {
+  const requests = []
+  const originalWindow = globalThis.window
+  const originalFetch = globalThis.fetch
+  context.after(() => {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+    globalThis.fetch = originalFetch
+  })
+  globalThis.window = { location: { origin: 'https://panel.example' } }
+  const client = loadModule('api/backups')
+  const file = new globalThis.File(['ciphertext'], 'sample.vnbak')
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, ...options })
+    if (url.endsWith('/export')) {
+      return new globalThis.Response(file, { headers: { 'Content-Type': 'application/octet-stream' } })
+    }
+    return globalThis.Response.json({})
+  }
+  assert.equal(await (await client.exportBackup('backup', 'admin')).text(), 'ciphertext')
+  await client.previewBackup(file, 'backup')
+  await client.restoreBackup(file, 'backup', 'admin', 'ticket')
+  assert.deepEqual(requests.map(request => request.url), ['export', 'preview', 'restore'].map(action => `https://panel.example/api/backups/${action}`))
+  assert.deepEqual(JSON.parse(requests[0].body), { password: 'backup', admin_password: 'admin' })
+  for (const request of requests.slice(1)) {
+    assert.equal(request.headers, undefined)
+    assert.equal(request.body.get('file'), file)
+    assert.equal(request.body.get('password'), 'backup')
+    assert.equal(request.credentials, 'include')
+  }
+  assert.equal(requests[1].body.has('admin_password'), false)
+  assert.equal(requests[2].body.get('admin_password'), 'admin')
+  assert.equal(requests[2].body.get('confirmation'), 'ticket')
+  globalThis.fetch = async () => globalThis.Response.json({ error: { code: 'forbidden', message: 'invalid password' } }, { status: 403 })
+  await assert.rejects(client.exportBackup('bad', 'bad'), { status: 403, code: 'forbidden', message: 'invalid password' })
+  globalThis.fetch = async () => new globalThis.Response('<html>redirect</html>')
+  await assert.rejects(client.exportBackup('bad', 'bad'), { code: 'bad_response' })
+})
+
 test('template and guard regression invariants stay intact', () => {
   const settings = readFileSync(new URL('../src/pages/SettingsPage.vue', import.meta.url), 'utf8')
   assert.match(settings, /v-else-if="activeSection === 'freshness'"/)
+  assert.match(settings, /<BackupSection\s+v-else-if="activeSection === 'backup'"/)
+  assert.match(settings, /v-if="activeSection !== 'warp' && activeSection !== 'backup'"/)
+  const backup = readFileSync(new URL('../src/components/BackupSection.vue', import.meta.url), 'utf8')
+  assert.match(backup, /<ConfirmDialog\s+:open="confirming"[\s\S]*@confirm="restore"/)
 
   const warp = readFileSync(new URL('../src/components/WarpAccountsSection.vue', import.meta.url), 'utf8')
   assert.match(warp, /@cancel="confirmDelete = null"/)

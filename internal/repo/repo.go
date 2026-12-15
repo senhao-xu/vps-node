@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"time"
 
 	"vps-node/internal/db"
@@ -15,8 +16,9 @@ var (
 )
 
 type Repo struct {
-	DB  *sql.DB
-	Now func() time.Time
+	DB          *sql.DB
+	Now         func() time.Time
+	Maintenance sync.RWMutex
 }
 
 func New(sqlDB *sql.DB) *Repo {

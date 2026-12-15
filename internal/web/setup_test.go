@@ -224,7 +224,7 @@ func TestSetupRollbackAndReadFailure(test *testing.T) {
 	}
 }
 
-func TestSetupConfiguredAndLegacyAdmins(test *testing.T) {
+func TestSetupConfiguredAdminWithoutMarker(test *testing.T) {
 	env := newTestEnv(test)
 	assertSetupRequired(test, env, false)
 	var sessions int
@@ -239,7 +239,15 @@ func TestSetupConfiguredAndLegacyAdmins(test *testing.T) {
 	if _, err := web.New(options); err != nil {
 		test.Fatal(err)
 	}
+	if state, err := env.repo.SetupState(test.Context()); err != nil || !state.HasAdmin || state.Completed {
+		test.Fatalf("startup changed setup state: %+v, %v", state, err)
+	}
 	env.login(test)
+}
+
+func TestSetupMarkerWithoutAdmin(test *testing.T) {
+	env := newTestEnv(test)
+	options := web.Options{DB: env.db.DB, Repo: env.repo, AdminUsername: "different", AdminPassword: "different-password"}
 	if _, err := env.db.Exec(`DELETE FROM admins`); err != nil {
 		test.Fatal(err)
 	}

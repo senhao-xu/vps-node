@@ -431,10 +431,6 @@ func (h *Handler) handleServerAgentKeyGet(w http.ResponseWriter, r *http.Request
 		writeErr(w, err)
 		return
 	}
-	if len(agent.KeyEnc) == 0 {
-		writeErr(w, errConflict("agent key was not generated on this panel version; reset it first"))
-		return
-	}
 	plain, err := secrets.Decrypt(h.appKey, agent.KeyEnc)
 	if err != nil {
 		writeErr(w, errConflict("agent key cannot be decrypted; reset it first"))

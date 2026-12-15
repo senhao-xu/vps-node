@@ -1,0 +1,324 @@
+package web_test
+
+import (
+	"bytes"
+	"encoding/base64"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"vps-node/internal/web"
+)
+
+const backupPassword = "backup-only-test-passphrase"
+
+func backupUpload(test *testing.T, panel *testEnv, cookie *http.Cookie, archive, action string, fields map[string]string, expected int) map[string]any {
+	test.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for name, value := range fields {
+		if err := form.WriteField(name, value); err != nil {
+			test.Fatal(err)
+		}
+	}
+	file, err := form.CreateFormFile("file", "backup.vnbak")
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := io.WriteString(file, archive); err != nil {
+		test.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		test.Fatal(err)
+	}
+	request, err := http.NewRequest("POST", panel.ts.URL+"/api/backups/"+action, &body)
+	if err != nil {
+		test.Fatal(err)
+	}
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	request.AddCookie(cookie)
+	client := *panel.ts.Client()
+	client.Timeout = time.Minute
+	response, err := client.Do(request)
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if response.StatusCode != expected {
+		test.Fatalf("backup %s: got %d, want %d", action, response.StatusCode, expected)
+	}
+	for _, secret := range []string{testAdminPass, backupPassword, "ext-secret", string(panel.appKey)} {
+		if bytes.Contains(raw, []byte(secret)) {
+			test.Fatalf("backup %s disclosed sensitive data", action)
+		}
+	}
+	return jsonMap(test, string(raw))
+}
+
+func previewBackup(test *testing.T, panel *testEnv, cookie *http.Cookie, archive string) string {
+	test.Helper()
+	preview := backupUpload(test, panel, cookie, archive, "preview", map[string]string{"password": backupPassword}, http.StatusOK)
+	counts := preview["counts"].(map[string]any)
+	if counts["users"] != float64(1) || preview["format_version"] != float64(1) || preview["panel_version"] == nil {
+		test.Fatal("missing backup metadata or incorrect user count")
+	}
+	for _, key := range []string{"admins", "admin_sessions", "online_devices"} {
+		if _, found := counts[key]; found {
+			test.Fatalf("unexpected %s in the backup", key)
+		}
+	}
+	for _, field := range []string{"created_at", "expires_at"} {
+		if _, err := time.Parse(time.RFC3339, preview[field].(string)); err != nil {
+			test.Fatalf("preview %s: %v", field, err)
+		}
+	}
+	confirmation := preview["confirmation"].(string)
+	if confirmation == "" || preview["digest"].(string) == "" {
+		test.Fatal("missing confirmation or digest")
+	}
+	return confirmation
+}
+
+func restoreBackup(test *testing.T, panel *testEnv, cookie *http.Cookie, archive, confirmation string, expected int) map[string]any {
+	test.Helper()
+	return backupUpload(test, panel, cookie, archive, "restore", map[string]string{
+		"password": backupPassword, "admin_password": testAdminPass, "confirmation": confirmation,
+	}, expected)
+}
+
+func TestBackupAdminBoundary(test *testing.T) {
+	panel := newTestEnvWithOptions(test, func(options *web.Options) { options.BackupDir = test.TempDir() })
+	cookie := panel.login(test)
+	for _, path := range []string{"/api/backups/export", "/api/backups/preview", "/api/backups/restore"} {
+		response, _ := panel.do(test, "POST", path, nil, nil)
+		if response.StatusCode != http.StatusUnauthorized {
+			test.Fatalf("anonymous %s: %d", path, response.StatusCode)
+		}
+		response, _ = panel.doWithHeaders(test, "POST", path, nil, cookie, map[string]string{"Origin": "https://foreign.example.org"})
+		if response.StatusCode != http.StatusForbidden {
+			test.Fatalf("cross-site %s: %d", path, response.StatusCode)
+		}
+	}
+	for _, rejected := range []struct {
+		adminPassword, password string
+		status                  int
+	}{
+		{"incorrect-admin-password", backupPassword, http.StatusForbidden},
+		{testAdminPass, "\t \u3000", http.StatusUnprocessableEntity},
+		{testAdminPass, testAdminPass, http.StatusUnprocessableEntity},
+	} {
+		response, body := panel.do(test, "POST", "/api/backups/export", map[string]string{
+			"admin_password": rejected.adminPassword, "password": rejected.password,
+		}, cookie)
+		if response.StatusCode != rejected.status || errorCode(test, body) == "" || strings.Contains(body, rejected.adminPassword) || strings.Contains(body, rejected.password) {
+			test.Fatalf("invalid credentials: got %d, want %d without secret disclosure", response.StatusCode, rejected.status)
+		}
+	}
+}
+
+func TestBackupPassphraseRoundTrip(test *testing.T) {
+	panel := newTestEnvWithOptions(test, func(options *web.Options) { options.BackupDir = test.TempDir() })
+	cookie := panel.login(test)
+	for _, password := range []string{"密", " " + strings.Repeat("密🔐!", 64) + " "} {
+		response, archive := panel.do(test, "POST", "/api/backups/export", map[string]string{
+			"admin_password": testAdminPass, "password": password,
+		}, cookie)
+		if response.StatusCode != http.StatusOK {
+			test.Fatalf("export: got %d", response.StatusCode)
+		}
+		if trimmed := strings.TrimSpace(password); trimmed != password {
+			backupUpload(test, panel, cookie, archive, "preview", map[string]string{"password": trimmed}, http.StatusUnprocessableEntity)
+		}
+		preview := backupUpload(test, panel, cookie, archive, "preview", map[string]string{"password": password}, http.StatusOK)
+		backupUpload(test, panel, cookie, archive, "restore", map[string]string{
+			"password": password, "admin_password": testAdminPass, "confirmation": preview["confirmation"].(string),
+		}, http.StatusOK)
+	}
+}
+
+func TestBackupCrossPanelRestore(test *testing.T) {
+	const sourcePassword = "original-panel-password"
+	source := newTestEnvWithOptions(test, func(options *web.Options) {
+		options.BackupDir = test.TempDir()
+		options.AdminUsername = "original-admin"
+		options.AdminPassword = sourcePassword
+		options.PanelVersion = "test-build"
+	})
+	login := map[string]string{"username": "original-admin", "password": sourcePassword}
+	response, _ := source.do(test, "POST", "/api/admin/login", login, nil)
+	sourceCookie := sessionCookie(test, response)
+	response, body := source.do(test, "POST", "/api/servers", map[string]any{"name": "source-server"}, sourceCookie)
+	if response.StatusCode != http.StatusCreated {
+		test.Fatal("could not create a server")
+	}
+	server := jsonMap(test, body)
+	serverID := int64(server["id"].(float64))
+	agentKey := server["agent_key"].(string)
+	nodeID := seedSSNode(test, source, sourceCookie, serverID, "managed", 8388)
+	customID := createLinksCustomNode(test, source, sourceCookie, "restricted", testExternalSSLink+"\nss://aes-128-gcm:denied@example.com:9123#DENIED")
+	entryKey := customNodeEntry(test, source, sourceCookie, customID, "EXT-SS")["key"].(string)
+	seedCustomExitRuleSet(test, source, sourceCookie, "custom-route", nodeID, customID, entryKey)
+	response, body = source.do(test, "POST", "/api/users", map[string]any{
+		"username": "source-subscriber", "transfer_enable": 1024, "node_ids": []int64{nodeID},
+	}, sourceCookie)
+	if response.StatusCode != http.StatusCreated {
+		test.Fatal("could not create a user with subscription")
+	}
+	user := jsonMap(test, body)
+	userID := int64(user["id"].(float64))
+	userPath := "/api/users/" + formatID(userID)
+	subscriptionPath := extractPath(user["subscription_url"].(string))
+	response, _ = source.do(test, "PUT", userPath+"/custom-nodes", map[string]any{
+		"custom_node_ids":     []int64{customID},
+		"custom_node_entries": []map[string]any{{"custom_node_id": customID, "entry_keys": []string{entryKey}}},
+	}, sourceCookie)
+	if response.StatusCode != http.StatusOK {
+		test.Fatal("could not whitelist the external entry")
+	}
+	traffic := map[string]any{"batch_seq": 1, "records": []map[string]any{{
+		"user_id": userID, "node_id": nodeID, "u": 10, "d": 20, "recorded_at": time.Now().UTC().Format(time.RFC3339),
+	}}}
+	response, _ = source.doAgent(test, "POST", "/api/agent/traffic", traffic, agentKey)
+	if response.StatusCode != http.StatusOK {
+		test.Fatal("failed to record source traffic")
+	}
+	response, subscription := source.do(test, "GET", subscriptionPath, nil, nil)
+	decoded, err := base64.StdEncoding.DecodeString(subscription)
+	if response.StatusCode != http.StatusOK || err != nil || !bytes.Contains(decoded, []byte("managed.example.com")) || !bytes.Contains(decoded, []byte("EXT-SS")) || bytes.Contains(decoded, []byte("DENIED")) {
+		test.Fatal("unexpected source subscription")
+	}
+	response, config := source.doAgent(test, "GET", "/api/agent/config?version=0", nil, agentKey)
+	if response.StatusCode != http.StatusOK || configOutboundByTag(test, config, customExitTag(customID, entryKey)) == nil {
+		test.Fatal("source agent does not have the external route")
+	}
+	response, archive := source.do(test, "POST", "/api/backups/export", map[string]string{"admin_password": sourcePassword, "password": backupPassword}, sourceCookie)
+	if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "application/octet-stream" || !strings.Contains(response.Header.Get("Content-Disposition"), ".vnbak") || !strings.Contains(response.Header.Get("Cache-Control"), "no-store") {
+		test.Fatalf("expected a private backup attachment, got status %d", response.StatusCode)
+	}
+	for _, secret := range []string{backupPassword, sourcePassword, agentKey, entryKey, user["token"].(string), "source-subscriber", string(source.appKey), base64.StdEncoding.EncodeToString(source.appKey)} {
+		if strings.Contains(archive, secret) {
+			test.Fatal("plaintext secret found in backup")
+		}
+	}
+
+	var targetOptions web.Options
+	target := newTestEnvWithOptions(test, func(options *web.Options) {
+		options.BackupDir = filepath.Join(test.TempDir(), "backups")
+		targetOptions = *options
+	})
+	targetCookie := target.login(test)
+	response, body = target.do(test, "POST", "/api/users", map[string]string{"username": "target-subscriber"}, targetCookie)
+	if response.StatusCode != http.StatusCreated {
+		test.Fatal("could not create target fixture")
+	}
+	previousPath := extractPath(jsonMap(test, body)["subscription_url"].(string))
+	assertTargetOriginal := func() {
+		test.Helper()
+		var username string
+		if err := target.db.QueryRow("SELECT username FROM users").Scan(&username); err != nil || username != "target-subscriber" {
+			test.Fatalf("target data lost: %v", err)
+		}
+		if result, _ := target.do(test, "GET", previousPath, nil, nil); result.StatusCode != http.StatusOK {
+			test.Fatal("original target subscription unavailable")
+		}
+	}
+	corrupt := archive[:len(archive)-1] + string([]byte{archive[len(archive)-1] ^ 1})
+	backupUpload(test, target, targetCookie, corrupt, "preview", map[string]string{"password": backupPassword}, http.StatusUnprocessableEntity)
+	backupUpload(test, target, targetCookie, archive, "preview", map[string]string{"password": "wrong-backup-key"}, http.StatusUnprocessableEntity)
+	confirmation := previewBackup(test, target, targetCookie, archive)
+	assertTargetOriginal()
+	restoreBackup(test, target, target.login(test), archive, confirmation, http.StatusConflict)
+	restoreBackup(test, target, targetCookie, corrupt, confirmation, http.StatusConflict)
+	confirmation = previewBackup(test, target, targetCookie, archive)
+	backupUpload(test, target, targetCookie, archive, "restore", map[string]string{
+		"admin_password": sourcePassword, "password": backupPassword, "confirmation": confirmation,
+	}, http.StatusForbidden)
+	assertTargetOriginal()
+	confirmation = previewBackup(test, target, targetCookie, archive)
+	if err := os.WriteFile(targetOptions.BackupDir, nil, 0o600); err != nil {
+		test.Fatal(err)
+	}
+	restoreBackup(test, target, targetCookie, archive, confirmation, http.StatusInternalServerError)
+	assertTargetOriginal()
+	if err := os.Remove(targetOptions.BackupDir); err != nil {
+		test.Fatal(err)
+	}
+	confirmation = previewBackup(test, target, targetCookie, archive)
+	stream := openSSE(test, target, targetCookie)
+	stream.next(test, 5*time.Second)
+	result := restoreBackup(test, target, targetCookie, archive, confirmation, http.StatusOK)
+	select {
+	case <-stream.failed:
+	case <-time.After(5 * time.Second):
+		test.Fatal("restore left the prior event stream open")
+	}
+	stream.close()
+	safetyPath := result["safety_backup"].(string)
+	info, err := os.Stat(safetyPath)
+	if err != nil || filepath.Dir(safetyPath) != targetOptions.BackupDir || info.Mode().Perm() != 0o600 {
+		test.Fatalf("unsafe or missing pre-restore archive: %v", err)
+	}
+	restoreBackup(test, target, targetCookie, archive, confirmation, http.StatusConflict)
+	if response, _ := target.do(test, "GET", "/api/admin/me", nil, sourceCookie); response.StatusCode != http.StatusUnauthorized {
+		test.Fatal("source session imported")
+	}
+	if response, _ := target.do(test, "POST", "/api/admin/login", login, nil); response.StatusCode != http.StatusUnauthorized {
+		test.Fatal("source administrator imported")
+	}
+	assertMigrated := func() {
+		test.Helper()
+		if target.revision(test, serverID) <= source.revision(test, serverID) {
+			test.Fatal("restored server revision must force agent config refresh")
+		}
+		if response, _ := target.do(test, "GET", previousPath, nil, nil); response.StatusCode != http.StatusNotFound {
+			test.Fatal("replaced subscription still accessible")
+		}
+		if response, body := target.do(test, "GET", userPath+"/subscription", nil, targetCookie); response.StatusCode != http.StatusOK || extractPath(subscriptionURL(test, body)) != subscriptionPath {
+			test.Fatal("target admin could not retrieve existing subscription")
+		}
+		if response, body := target.do(test, "GET", subscriptionPath, nil, nil); response.StatusCode != http.StatusOK || body != subscription {
+			test.Fatal("subscription authorization or derived credentials changed")
+		}
+		if response, body := target.do(test, "GET", "/api/servers/"+formatID(serverID)+"/agent-key", nil, targetCookie); response.StatusCode != http.StatusOK || jsonMap(test, body)["agent_key"] != agentKey {
+			test.Fatal("agent key unavailable on destination")
+		}
+		if response, body := target.doAgent(test, "GET", "/api/agent/config?version=0", nil, agentKey); response.StatusCode != http.StatusOK || !reflect.DeepEqual(jsonMap(test, body)["config"], jsonMap(test, config)["config"]) {
+			test.Fatal("agent authentication, route or derived credentials changed")
+		}
+		if response, _ := target.doAgent(test, "POST", "/api/agent/traffic", traffic, agentKey); response.StatusCode != http.StatusOK {
+			test.Fatal("traffic retry rejected")
+		}
+		var used, total, serverBytes int64
+		if err := target.db.QueryRow(`SELECT (SELECT u+d FROM users), (SELECT SUM(u+d) FROM server_traffic_daily), (SELECT traffic_used_bytes FROM servers)`).Scan(&used, &total, &serverBytes); err != nil || used != 30 || total != 30 || serverBytes != 30 {
+			test.Fatalf("traffic changed: user=%d daily=%d server=%d err=%v", used, total, serverBytes, err)
+		}
+	}
+	assertMigrated()
+	target.ts.Close()
+	handler, err := web.New(targetOptions)
+	if err != nil {
+		test.Fatal(err)
+	}
+	target.ts = httptest.NewServer(handler)
+	test.Cleanup(target.ts.Close)
+	targetCookie = target.login(test)
+	assertMigrated()
+	safetyArchive, err := os.ReadFile(safetyPath)
+	if err != nil {
+		test.Fatal(err)
+	}
+	confirmation = previewBackup(test, target, targetCookie, string(safetyArchive))
+	restoreBackup(test, target, targetCookie, string(safetyArchive), confirmation, http.StatusOK)
+	assertTargetOriginal()
+}

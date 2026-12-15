@@ -37,9 +37,7 @@ func toCustomNodeTrafficDTO(sourceType, cachedUserinfo string) *customNodeTraffi
 		return nil
 	}
 	var expiresAt *string
-	// ParseUserinfo already clamps expire, but legacy cached_userinfo rows
-	// could predate the clamp; keep the guard so time.Unix can never overflow.
-	if u.Expire != nil && *u.Expire > 0 && *u.Expire <= subscription.MaxUserinfoExpireSeconds {
+	if u.Expire != nil {
 		t := time.Unix(*u.Expire, 0).UTC()
 		expiresAt = rfc3339Ptr(&t)
 	}
@@ -210,7 +208,7 @@ func (h *Handler) resolveCustomNodeEntries(cn repo.CustomNode, overrides map[str
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := subscription.ResolveEntries(h.appKey, links, proxies)
+	resolved, err := subscription.ResolveEntries(h.identityKey, links, proxies)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +254,7 @@ func (h *Handler) customNodeEntries(ctx context.Context, cn repo.CustomNode) (cu
 	if err != nil {
 		return customNodeEntriesResponse{}, err
 	}
-	entries, skipped := subscription.SummarizeEntries(h.appKey, links, proxies)
+	entries, skipped := subscription.SummarizeEntries(h.identityKey, links, proxies)
 	resp.Entries = toCustomNodeEntryDTOs(entries, overrides)
 	resp.Skipped = skipped
 	return resp, nil
@@ -409,7 +407,7 @@ func (h *Handler) handleCustomNodeEntryOverridePut(w http.ResponseWriter, r *htt
 		writeErr(w, err)
 		return
 	}
-	summaries, _ := subscription.SummarizeEntries(h.appKey, links, proxies)
+	summaries, _ := subscription.SummarizeEntries(h.identityKey, links, proxies)
 	var target subscription.EntrySummary
 	found := false
 	for _, s := range summaries {
@@ -528,7 +526,7 @@ func (h *Handler) handleCustomNodeShare(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, err)
 		return
 	}
-	links, proxies = subscription.ApplyEntryOverrides(h.appKey, links, proxies, toSubscriptionEntryOverrides(overrides))
+	links, proxies = subscription.ApplyEntryOverrides(h.identityKey, links, proxies, toSubscriptionEntryOverrides(overrides))
 	skipped := []string{}
 	source := subscription.CustomSource{ID: cn.ID, Name: cn.Name, Links: links, Proxies: proxies}
 	rendered := subscription.RenderCustomProxies(source, func(_ int64, item string, _ error) {
@@ -1027,6 +1025,10 @@ func (h *Handler) handleUserCustomNodesPut(w http.ResponseWriter, r *http.Reques
 	}
 	if req.CustomNodeIDs == nil {
 		writeErr(w, errInvalid("custom_node_ids is required"))
+		return
+	}
+	if req.CustomNodeEntries == nil {
+		writeErr(w, errInvalid("custom_node_entries is required"))
 		return
 	}
 	if _, err := h.repo.GetUser(r.Context(), id); err != nil {

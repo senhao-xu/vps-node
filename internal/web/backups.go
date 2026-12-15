@@ -1,0 +1,232 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"vps-node/internal/adminauth"
+	"vps-node/internal/backup"
+	"vps-node/internal/httpx"
+	"vps-node/internal/repo"
+)
+
+type backupOperations struct {
+	directory string
+	busy      sync.Mutex
+	limiter   *adminauth.Limiter
+	pending   backupConfirmation
+}
+
+type backupConfirmation struct {
+	adminID   int64
+	session   string
+	token     string
+	digest    string
+	expiresAt time.Time
+}
+
+func newBackupOperations(directory string) backupOperations {
+	return backupOperations{directory: directory, limiter: adminauth.NewLimiter(5, 15*time.Minute, 15*time.Minute)}
+}
+
+func (handler *Handler) registerBackupRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/backups/export", handler.backupRoute(handler.exportBackup))
+	mux.HandleFunc("POST /api/backups/preview", handler.backupRoute(handler.previewBackup))
+	mux.HandleFunc("POST /api/backups/restore", handler.backupRoute(handler.restoreBackup))
+}
+
+func (handler *Handler) backupRoute(next func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
+	return handler.requireAdmin(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Cache-Control", "no-store")
+		if !handler.backups.busy.TryLock() {
+			writeErr(writer, errConflict("已有备份或恢复操作正在进行"))
+			return
+		}
+		defer handler.backups.busy.Unlock()
+		deadline := time.Now().Add(15 * time.Minute)
+		controller := http.NewResponseController(writer)
+		_ = controller.SetReadDeadline(deadline)
+		_ = controller.SetWriteDeadline(deadline)
+		ctx, cancel := context.WithDeadline(request.Context(), deadline)
+		defer cancel()
+		err := next(writer, request.WithContext(ctx))
+		var tooLarge *http.MaxBytesError
+		switch {
+		case errors.Is(err, backup.ErrTooLarge), errors.As(err, &tooLarge):
+			writeErr(writer, errTooLarge("备份文件或数据量超过上限"))
+		case errors.Is(err, backup.ErrInvalid):
+			writeErr(writer, errValidation("备份密码错误、文件损坏或格式不受支持"))
+		case err != nil:
+			writeErr(writer, err)
+		}
+	})
+}
+
+func (handler *Handler) authorizeBackup(ctx context.Context, password string) error {
+	valid, err := handler.sessions.ValidHash(ctx, sessionHashFrom(ctx))
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return errUnauthorized("管理员会话已失效")
+	}
+	adminID := adminIDFrom(ctx)
+	key := strconv.FormatInt(adminID, 10)
+	limiter := handler.backups.limiter
+	if !limiter.Begin(key, time.Now()) {
+		return &apiError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "尝试次数过多，请稍后再试"}
+	}
+	admin, err := handler.repo.GetAdmin(ctx, adminID)
+	if err != nil {
+		limiter.Release(key)
+		return err
+	}
+	if len(password) > 72 || !adminauth.CheckPassword(admin.PasswordHash, password) {
+		limiter.FailAttempt(key, time.Now())
+		return errForbidden("当前管理员密码错误")
+	}
+	limiter.SucceedAttempt(key)
+	return nil
+}
+
+func validateBackupPassword(password string) error {
+	if !utf8.ValidString(password) || strings.TrimSpace(password) == "" {
+		return errValidation("请输入有效的备份密码，不能全为空白")
+	}
+	return nil
+}
+
+func (handler *Handler) exportBackup(writer http.ResponseWriter, request *http.Request) error {
+	var credentials struct {
+		Password      string `json:"password"`
+		AdminPassword string `json:"admin_password"`
+	}
+	if err := decodeJSON(writer, request, &credentials); err != nil {
+		return err
+	}
+	if err := handler.authorizeBackup(request.Context(), credentials.AdminPassword); err != nil {
+		return err
+	}
+	if err := validateBackupPassword(credentials.Password); err != nil {
+		return err
+	}
+	if credentials.Password == credentials.AdminPassword {
+		return errValidation("请使用独立的备份密码")
+	}
+	file, err := handler.backups.temporaryFile()
+	if err != nil {
+		return err
+	}
+	defer discardBackup(file)
+	if err := handler.writeBackup(request.Context(), file, credentials.Password); err != nil {
+		return err
+	}
+	stat, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	name := "vps-node-" + time.Now().UTC().Format("20060102-150405") + ".vnbak"
+	writer.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	writer.Header().Set("Content-Length", strconv.FormatInt(stat.Size(), 10))
+	writer.Header().Set("Content-Type", "application/octet-stream")
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
+	if _, err := io.Copy(writer, file); err != nil {
+		handler.logger.Warn("backup download interrupted")
+	}
+	return nil
+}
+
+func (handler *Handler) previewBackup(writer http.ResponseWriter, request *http.Request) error {
+	upload, err := handler.backups.readUpload(writer, request)
+	if err != nil {
+		return err
+	}
+	defer discardBackup(upload.file)
+	info, err := backup.Preview(request.Context(), upload.file, upload.password)
+	if err != nil {
+		return err
+	}
+	token, err := adminauth.NewToken()
+	if err != nil {
+		return err
+	}
+	expiresAt := time.Now().UTC().Add(10 * time.Minute)
+	handler.backups.pending = backupConfirmation{
+		adminID: adminIDFrom(request.Context()), session: sessionHashFrom(request.Context()),
+		token: token, digest: upload.digest, expiresAt: expiresAt,
+	}
+	httpx.WriteJSON(writer, http.StatusOK, struct {
+		backup.Info
+		Digest       string    `json:"digest"`
+		Confirmation string    `json:"confirmation"`
+		ExpiresAt    time.Time `json:"expires_at"`
+	}{info, upload.digest, token, expiresAt})
+	return nil
+}
+
+func (handler *Handler) restoreBackup(writer http.ResponseWriter, request *http.Request) error {
+	upload, err := handler.backups.readUpload(writer, request)
+	if err != nil {
+		return err
+	}
+	defer discardBackup(upload.file)
+	ctx := request.Context()
+	pending := handler.backups.pending
+	if pending.token == "" || pending.token != upload.confirmation || pending.adminID != adminIDFrom(ctx) || pending.session != sessionHashFrom(ctx) || !time.Now().Before(pending.expiresAt) {
+		return errConflict("确认已失效，请重新预览备份")
+	}
+	if err := handler.authorizeBackup(ctx, upload.adminPassword); err != nil {
+		return err
+	}
+	handler.backups.pending = backupConfirmation{}
+	if upload.digest != pending.digest {
+		return errConflict("备份文件已更换，请重新预览")
+	}
+	if _, err := backup.Preview(ctx, upload.file, upload.password); err != nil {
+		return err
+	}
+	if _, err := upload.file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	path, err := handler.replaceBusinessData(ctx, upload)
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(writer, http.StatusOK, map[string]string{"safety_backup": path})
+	return nil
+}
+
+func (handler *Handler) replaceBusinessData(ctx context.Context, upload backupUpload) (string, error) {
+	handler.events.close()
+	handler.repo.Maintenance.Lock()
+	defer handler.repo.Maintenance.Unlock()
+	handler.events = newEventsBroker(handler.events.max)
+	valid, err := handler.sessions.ValidHash(ctx, sessionHashFrom(ctx))
+	if err != nil {
+		return "", err
+	}
+	if !valid {
+		return "", errUnauthorized("管理员会话已失效")
+	}
+	path, err := handler.safetyBackup(ctx, upload.password)
+	if err != nil {
+		return "", errInternal("无法保存并校验恢复前的自动备份，未覆盖数据。请检查空间、权限及现有凭据")
+	}
+	identity, err := backup.Restore(ctx, handler.db, handler.appKey, upload.file, upload.password)
+	if err != nil {
+		return "", err
+	}
+	handler.identityKey = identity
+	handler.publicIPRefresh = publicIPRefreshTracker{}
+	handler.subCache = newSubscriptionCache(handler.subCache.now)
+	repo.BumpContentEpoch()
+	return path, nil
+}
