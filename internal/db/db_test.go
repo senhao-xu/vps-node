@@ -33,8 +33,8 @@ func TestMigrateIdempotent(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 33 {
-		t.Fatalf("expected 33 applied migrations, got %d", count)
+	if count != 1 {
+		t.Fatalf("expected one baseline record, got %d", count)
 	}
 
 	for _, table := range []string{
@@ -126,7 +126,7 @@ func TestStatelessAgentSchema(t *testing.T) {
 		t.Fatalf("count batches: %v", err)
 	}
 	if agents != 0 || batches != 0 {
-		t.Fatalf("agent cascade must survive the rebuild, agents=%d batches=%d", agents, batches)
+		t.Fatalf("agent cascade failed, agents=%d batches=%d", agents, batches)
 	}
 
 	rows, err := d.QueryContext(ctx, `PRAGMA foreign_key_check`)
@@ -136,20 +136,6 @@ func TestStatelessAgentSchema(t *testing.T) {
 	defer rows.Close()
 	if rows.Next() {
 		t.Fatal("foreign_key_check reported violations after migration")
-	}
-}
-
-func TestMigrationContentAppliedOnce(t *testing.T) {
-	d := openTestDB(t)
-	ctx := context.Background()
-
-	var userCount int
-	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&userCount); err != nil {
-		t.Fatalf("query users: %v", err)
-	}
-
-	if _, err := d.ExecContext(ctx, `INSERT INTO users (uuid, username, token_hash, created_at, updated_at) VALUES ('u1', 'user-u1', 'h1', 1, 1)`); err != nil {
-		t.Fatalf("insert user: %v", err)
 	}
 }
 

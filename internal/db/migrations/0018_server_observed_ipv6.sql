@@ -1,1 +1,0 @@
-ALTER TABLE servers ADD COLUMN observed_ipv6 TEXT NOT NULL DEFAULT '';

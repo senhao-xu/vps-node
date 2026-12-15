@@ -3,162 +3,88 @@ package db
 import (
 	"context"
 	"database/sql"
-	"embed"
-	"errors"
+	_ "embed"
 	"fmt"
-	"io/fs"
-	"sort"
-	"strconv"
+	"maps"
+	"regexp"
 	"strings"
+	"sync"
 )
 
-//go:embed migrations/*.sql
-var migrationsFS embed.FS
+const SchemaVersion = 33
 
-func (d *DB) Migrate(ctx context.Context) error {
-	_, err := d.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-		version INTEGER PRIMARY KEY,
-		applied_at INTEGER NOT NULL
-	)`)
+//go:embed migrations/0033_baseline.sql
+var baselineSQL string
+
+func (database *DB) Migrate(ctx context.Context) error {
+	transaction, err := database.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("create schema_migrations: %w", err)
+		return fmt.Errorf("begin schema check: %w", err)
 	}
+	defer transaction.Rollback()
 
-	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	actual, err := readSchema(ctx, transaction)
 	if err != nil {
-		return fmt.Errorf("read migrations dir: %w", err)
+		return fmt.Errorf("read schema: %w", err)
 	}
-
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
-			continue
+	if len(actual) == 0 {
+		if _, err := transaction.ExecContext(ctx, baselineSQL); err != nil {
+			return fmt.Errorf("initialize panel database: %w", err)
 		}
-		names = append(names, e.Name())
+		if _, err := transaction.ExecContext(ctx, `INSERT INTO main.schema_migrations (version, applied_at) VALUES (?, unixepoch())`, SchemaVersion); err != nil {
+			return fmt.Errorf("record schema version: %w", err)
+		}
+		return transaction.Commit()
 	}
-	sort.Strings(names)
-
-	applied, err := d.appliedVersions(ctx)
+	expected, err := baselineSchema()
 	if err != nil {
-		return err
+		return fmt.Errorf("load panel baseline: %w", err)
 	}
-
-	for _, name := range names {
-		version, err := migrationVersion(name)
-		if err != nil {
-			return fmt.Errorf("migration %s: %w", name, err)
-		}
-		if applied[version] {
-			continue
-		}
-		if err := d.applyMigration(ctx, version, name); err != nil {
-			return fmt.Errorf("migration %s: %w", name, err)
-		}
+	if !maps.Equal(actual, expected) {
+		return fmt.Errorf("unsupported or incomplete panel database: expected schema %04d; automatic upgrades are not supported", SchemaVersion)
 	}
-	return nil
+	var version int64
+	if err := transaction.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM main.schema_migrations`).Scan(&version); err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+	if version != SchemaVersion {
+		return fmt.Errorf("unsupported panel database version %d: expected %04d; automatic upgrades are not supported", version, SchemaVersion)
+	}
+	return transaction.Commit()
 }
 
-func (d *DB) appliedVersions(ctx context.Context) (map[int64]bool, error) {
-	rows, err := d.QueryContext(ctx, `SELECT version FROM schema_migrations`)
+var baselineSchema = sync.OnceValues(func() (map[string]string, error) {
+	reference, err := Open(":memory:")
 	if err != nil {
-		return nil, fmt.Errorf("list applied migrations: %w", err)
+		return nil, err
+	}
+	defer reference.Close()
+	if _, err := reference.Exec(baselineSQL); err != nil {
+		return nil, err
+	}
+	return readSchema(context.Background(), reference)
+})
+
+var schemaToken = regexp.MustCompile(`'(?:''|[^'])*'|"(?:""|[^"])*"|[\w]+|\S`)
+
+func readSchema(ctx context.Context, database interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) (map[string]string, error) {
+	rows, err := database.QueryContext(ctx, `SELECT type, name, sql FROM main.sqlite_schema WHERE name NOT GLOB 'sqlite_*' OR name = 'sqlite_sequence'`)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
-
-	applied := make(map[int64]bool)
+	definitions := make(map[string]string)
 	for rows.Next() {
-		var version int64
-		if err := rows.Scan(&version); err != nil {
-			return nil, fmt.Errorf("scan applied migration: %w", err)
+		var kind, name, definition string
+		if err := rows.Scan(&kind, &name, &definition); err != nil {
+			return nil, err
 		}
-		applied[version] = true
-	}
-	return applied, rows.Err()
-}
-
-func (d *DB) applyMigration(ctx context.Context, version int64, name string) (retErr error) {
-	content, err := migrationsFS.ReadFile("migrations/" + name)
-	if err != nil {
-		return fmt.Errorf("read migration: %w", err)
-	}
-
-	// Table rebuilds (dropping a column or a table-level constraint) require
-	// foreign keys to be disabled. The pragma is a no-op inside a transaction,
-	// so bind it to a single connection before starting the migration tx.
-	conn, err := d.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("acquire migration conn: %w", err)
-	}
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil && retErr == nil {
-			retErr = fmt.Errorf("close migration conn: %w", closeErr)
+		if kind == "table" {
+			definition = strings.Replace(definition, `CREATE TABLE "`+name+`"`, `CREATE TABLE `+name, 1)
 		}
-	}()
-
-	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
-		return fmt.Errorf("disable foreign_keys: %w", err)
+		definitions[kind+":"+name] = strings.Join(schemaToken.FindAllString(definition, -1), " ")
 	}
-	defer func() {
-		if _, fkErr := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`); fkErr != nil && retErr == nil {
-			retErr = fmt.Errorf("re-enable foreign_keys: %w", fkErr)
-		}
-	}()
-
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin migration tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var already int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM schema_migrations WHERE version = ?`, version).Scan(&already)
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("re-check version: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx, string(content)); err != nil {
-		return fmt.Errorf("apply: %w", err)
-	}
-
-	fkRows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
-	if err != nil {
-		return fmt.Errorf("foreign_key_check: %w", err)
-	}
-	var (
-		fkViolation bool
-		fkTable     string
-	)
-	if fkRows.Next() {
-		fkViolation = true
-		var rowid, parent, fkid any
-		_ = fkRows.Scan(&fkTable, &rowid, &parent, &fkid)
-	}
-	fkRowsErr := fkRows.Err()
-	_ = fkRows.Close()
-	if fkRowsErr != nil {
-		return fmt.Errorf("foreign_key_check scan: %w", fkRowsErr)
-	}
-	if fkViolation {
-		return fmt.Errorf("foreign_key_check failed on table %q", fkTable)
-	}
-
-	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, strftime('%s','now'))`, version); err != nil {
-		return fmt.Errorf("record version: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit migration: %w", err)
-	}
-	return nil
-}
-
-func migrationVersion(name string) (int64, error) {
-	prefix, _, _ := strings.Cut(name, "_")
-	version, err := strconv.ParseInt(prefix, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid migration filename %q", name)
-	}
-	return version, nil
+	return definitions, rows.Err()
 }

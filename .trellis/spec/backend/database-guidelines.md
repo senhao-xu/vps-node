@@ -11,13 +11,13 @@
 
 ### 2. Signatures
 - Open: `internal/db` — WAL mode, `busy_timeout=5000`, `foreign_keys=ON`, `IsUniqueViolation(err)` helper.
-- Migrations: embedded `internal/db/migrations/*.sql`, sequential runner, `schema_migrations` table, per-migration tx, apply-twice = no-op (tested).
+- `DB.Migrate(ctx)` initializes a blank DB from `internal/db/migrations/0033_baseline.sql` in one transaction. Nonempty DBs must match the complete baseline and `MAX(schema_migrations.version) = 33`. Do not change existing markers, run historical upgrades or clear an incompatible database.
 - Tx helper: `internal/repo` `Tx(ctx, ...)`; repos accept `DBTX` (db or tx) so handlers compose atomically.
 
 ### 3. Contracts (schema conventions)
 - INTEGER unix-second timestamps everywhere; byte counters as INTEGER.
 - Ownership FKs: `nodes.server_id`, `agents.server_id` UNIQUE (Server 1:1 Agent), `user_nodes(user_id,node_id)` PK.
-- `agents.key_hash` UNIQUE (agent key auth lookup) + `agents.key_enc` BLOB (AES-256-GCM via `app_key`, for reveal). The former `agents.token_hash` and `servers.register_token_hash`/`register_token_expires_at` were dropped in migration `0005_stateless_agent.sql`; legacy rows survive with `key_enc` NULL and must be reset via the agent-key endpoint.
+- `agents.key_hash` UNIQUE (agent key auth lookup) + `agents.key_enc` BLOB (AES-256-GCM via `app_key`, for reveal). Unreadable ciphertext is a conflict, not permission to change the key.
 - `traffic_records` intentionally has NO FKs to users/nodes/servers — history survives parent deletion until retention cleanup. `online_devices` (current state, not history) cascades on user/node/server deletion.
 - Idempotency markers: `traffic_batches` / `device_batches` PK `(agent_id, seq)`.
 - `server_revisions`: per-server monotonic counter, the ONLY config-change signal for agents.
@@ -68,13 +68,9 @@ repo.IngestTrafficBatch(ctx, agentID, seq, records)
 
 ---
 
-## Gotcha: SQLite table rebuild inside tx-based migrations
+## Baseline checks
 
-> **Warning**: the migration runner wraps each file in a transaction and the DSN sets `foreign_keys(1)`. Inside that transaction `PRAGMA foreign_keys=off` and `PRAGMA legacy_alter_table` are **no-ops**, so a plain create-copy-drop-rename on a parent table cascade-wipes or dangles its children.
-
-- To change a parent table (e.g. `users` in 0004): back up child rows → drop children → rebuild parent → recreate children byte-equivalent (columns, PK, CASCADE FKs, UNIQUE constraints, ALL indexes) → reinsert children → all in the same migration tx.
-- Always add a migration test asserting: dependent rows survive, `PRAGMA foreign_key_check` is clean, cascade semantics still work post-migration, and recreated indexes exist (`sqlite_master` check).
-- Never rely on column order (`SELECT *` / bare `INSERT INTO t VALUES`) — rebuilds may reorder columns.
+Test fresh initialization, repeated open, and rejection without writes of mismatched, incomplete and unknown schemas. Compare columns, constraints, indexes, triggers, cascade semantics, `PRAGMA foreign_key_check` and identity high-water marks, not just object counts. Never reuse a version for a changed schema.
 
 ---
 
@@ -84,7 +80,7 @@ repo.IngestTrafficBatch(ctx, agentID, seq, records)
 
 - `scanUser` must receive exactly the columns of `userSelect`, in order. `ListEligibleUsersByServer` (`internal/repo/users.go`) and `ResolveSubscription` (`internal/repo/subscriptions.go`) carry their own hand-written `SELECT u.id, ...` lists — a new `users` column has to be added to all three, or the read fails at scan time (`expected N destination arguments`); `ResolveSubscription`'s failure surfaces as a misleading `404 subscription not found`.
 - `grep -rn "scanUser(" internal/repo` is the checklist. Do not add a fourth hand-written list — build on `userSelect`.
-- `TestIdentityAndAccountingMigrationPreservesPopulatedDatabase` snapshots only the columns created by migrations `< 16` (it runs before the later migrations apply): never add newer columns to its `tables` map. Cover new columns in a dedicated `migration_<feature>_test.go` that applies migrations `< N`, seeds a row, then calls `Migrate`.
+- Review the backup column inventory whenever changing a table. Exercise a populated current DB, not just a blank one.
 
 ---
 
@@ -96,7 +92,7 @@ repo.IngestTrafficBatch(ctx, agentID, seq, records)
 - `SetNodeUsersAndBump(nodeID, userIDs)` is **node-dimension** diff update: computes added/removed vs current rows, writes only the delta, bumps the owning server's revision only when something changed.
 - Both bump `server_revisions` inside the same tx as the writes (agents poll revision; revocation must be atomic with the delete).
 - Disabled nodes/users MAY be authorized (pre-provisioning is legal); the read paths (`ListSubscriptionNodes`, `ListEligibleUsersByServer`) already filter them. `validateNodeIDs` (user-side PUT) additionally requires node active — that strictness is user-side only, do not copy it to node-side handlers.
-- Permission groups (`permission_groups`, `group_nodes`, `group_custom_nodes`, `user_groups`; migration `0022_user_groups.sql`) follow the same split:
+- Permission groups (`permission_groups`, `group_nodes`, `group_custom_nodes`, `user_groups`) follow the same split:
   - Runtime read paths (agent config, eligibility, subscriptions, telemetry, expiry check, counts) MUST query `effectiveUserNodesSQL` / `effectiveUserCustomNodesSQL` (`direct UNION group`) rather than raw `user_nodes` / `user_custom_nodes`. Keep them as Go subquery constants (not SQL `VIEW`s) so future SQLite table-rebuild migrations cannot fail on dependent views.
   - Admin edit paths (`GET/PUT /api/users/:id/nodes`, `/api/nodes/:id/users`, `/api/users/:id/custom-nodes`) read/write ONLY the direct layer and expose inherited grants separately (`group_node_ids`, `group_user_ids`, `group_custom_node_ids`).
   - `SetGroupUsersAndBump` is group-dimension diff update; `SetUserGroupsAndBump` is user-dimension full overwrite; `UpdateGroupAndBump` / `DeleteGroupAndBump` bump affected servers whenever the group has members.
