@@ -182,16 +182,20 @@ async function submit() {
         <code class="mono">{{ created.uuid }}</code>
       </div>
       <OneTimeSecret
-        label="用户 Token"
-        :value="created.token"
+        label="订阅链接"
+        :value="created.subscription_url"
+        hint="订阅链接可随时在用户详情页查看与复制。"
       />
-      <div class="subscription-secret">
-        <span class="text-secondary">订阅链接（可复制）</span>
+      <div class="token-secret">
+        <span class="text-secondary">用户 Token（仅显示一次）</span>
         <CopyText
-          class="subscription-url"
-          :text="created.subscription_url"
-          :display="created.subscription_url"
+          class="token-value"
+          :text="created.token"
+          :display="created.token"
         />
+        <p class="token-hint">
+          仅显示这一次，请立即复制保存，关闭后无法再次查看。
+        </p>
       </div>
     </template>
     <template v-else>
@@ -434,5 +438,24 @@ async function submit() {
 
 .created-info {
   margin: 0 0 var(--spacing-sm);
+}
+
+.token-secret {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-xs);
+}
+
+.token-value :deep(.value) {
+  font-family: var(--font-mono);
+  white-space: normal;
+  word-break: break-all;
+}
+
+.token-hint {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-warning);
 }
 </style>
