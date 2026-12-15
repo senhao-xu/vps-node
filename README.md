@@ -30,6 +30,29 @@ cp .env.example .env                             # set PANEL_ADMIN_PASSWORD (req
 docker compose -f docker-compose.ghcr.yml up -d  # or: docker compose up -d --build
 ```
 
+```yaml
+services:
+  panel:
+    image: ${PANEL_IMAGE:-ghcr.io/senhao-xu/vps-node-panel:latest}
+    container_name: vps-node-panel
+    restart: unless-stopped
+    ports:
+      - "${PANEL_PORT:-8080}:8080"
+    environment:
+      PANEL_LISTEN: ":8080"
+      PANEL_DB_PATH: /data/panel.db
+      PANEL_APP_KEY: "${PANEL_APP_KEY:-}"
+      PANEL_ADMIN_USER: ${PANEL_ADMIN_USER:-admin}
+      PANEL_ADMIN_PASSWORD: "${PANEL_ADMIN_PASSWORD:?set PANEL_ADMIN_PASSWORD}"
+      PANEL_SECURE_COOKIES: "${PANEL_SECURE_COOKIES:-false}"
+      PANEL_LOG_LEVEL: ${PANEL_LOG_LEVEL:-info}
+    volumes:
+      - panel-data:/data
+
+volumes:
+  panel-data:
+```
+
 Then pair your first node server from the panel:
 
 1. Open `http://localhost:8080` and sign in.
