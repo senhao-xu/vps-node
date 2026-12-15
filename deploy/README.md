@@ -5,6 +5,16 @@
 - `release-agent` Makefile target builds linux amd64/arm64/386 tarballs containing `panel-agent`, `panel-agent.service` and `install-agent.sh`.
 - `rebuild-dev.sh` — local dev helper (not a compose file) that rebuilds both panel and agent images and restarts both containers while preserving the `panel-data` volume.
 
+## Panel setup and upgrades
+
+**Before starting a new panel**, restrict access to your IP until setup is complete. There is no verification code: whoever completes setup first becomes the administrator. Use HTTPS or a trusted local connection.
+
+From `deploy/`, run `docker compose -f docker-compose.ghcr.yml up -d` for the prebuilt image or `docker compose up -d --build` to build locally. Neither requires an `.env` file. Open the panel, choose an administrator username and confirm your password. The panel signs you in automatically.
+
+For unattended setup, provide `PANEL_ADMIN_PASSWORD` or YAML `admin.password` before first start. This skips the setup form and never changes an existing account. If you reuse an old `.env` with a fresh database and want web setup, remove only the `PANEL_ADMIN_PASSWORD` entry, including any old placeholder password.
+
+**Upgrades:** Back up the database and keep the same Compose project name, `panel-data` volume, reverse proxy settings and any explicitly supplied `PANEL_APP_KEY` or YAML `app_key`. External keys are not automatically saved to the database. Dropping or changing one can make existing secrets unreadable. The minimal [quick start](../README.md#quick-start) does not forward overrides and is for new installations only.
+
 ## install-agent.sh
 
 Binary install on a node server (run as root; get `SERVER_ID` and `AGENT_KEY` from the panel's Server detail page):
@@ -32,25 +42,26 @@ Installer environment variables:
 
 ## Environment variables
 
-Copy `deploy/.env.example` to `deploy/.env` (auto-loaded by docker compose) and fill it in; never commit `.env` — it is git-ignored and docker-ignored.
+For optional overrides, set the variables in your shell or in `deploy/.env` before running Compose from this directory. Never commit `.env`.
 
 Panel (`docker-compose.yml` / `docker-compose.ghcr.yml`):
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PANEL_ADMIN_PASSWORD` | *(required)* | Bootstrap admin password; required on first start (the ghcr compose hard-fails without it). |
-| `PANEL_ADMIN_USER` | `admin` | Bootstrap admin username. |
+| `PANEL_ADMIN_PASSWORD` | unset | Set a strong password to create the administrator automatically on first start. |
+| `PANEL_ADMIN_USER` | `admin` | Username for automated setup only. |
 | `PANEL_APP_KEY` | auto-generated | 32-byte hex key encrypting protocol secrets at rest; leave empty to auto-generate on first boot and persist in the database volume. |
 | `PANEL_PORT` | `8080` | Host port for the admin UI (the container always listens on 8080). |
+| `PANEL_SECURE_COOKIES` | `false` | Set to `true` when serving the panel over HTTPS through a reverse proxy. |
 | `PANEL_LOG_LEVEL` | `info` | Panel log level. |
-| `APP_VERSION` | `dev` | Git revision baked into the UI footer (CI passes the tag name / short SHA). |
-| `PANEL_IMAGE` | built locally | Image override to pull a prebuilt panel image instead of building. |
+| `APP_VERSION` | `dev` | Build revision for local builds. |
+| `PANEL_IMAGE` | varies by file | Override the image pulled from GHCR or the tag for a local build. |
 
 `PANEL_DB_PATH` and `PANEL_LISTEN` are fixed inside the container (`/data/panel.db` on the `/data` named volume, listening on `:8080`).
 
-YAML alternatives (`panel.example.yaml` → `panel.yaml`) mirror the `PANEL_*` variables; environment variables win over the yaml file.
+For binary deployments, `panel.example.yaml` → `panel.yaml` mirrors the `PANEL_*` settings. Environment variables take precedence. To trust specific reverse proxies for rate limiting, use YAML `trusted_proxies` or pass `PANEL_TRUSTED_PROXIES` (comma-separated proxy IPs or CIDRs) explicitly. The supplied Compose files do not forward this variable.
 
-Agent (`agent.docker-compose.yml` or `install-agent.sh`; start the panel first and create a Server so it can issue the key):
+Agent (`agent.docker-compose.yml`; for the binary installer, see [install-agent.sh](#install-agentsh)):
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

@@ -22,30 +22,20 @@ Browser ──▶ Panel（Web 控制台 + REST API + SQLite）
 
 ## 快速开始
 
-需要 Docker 与 Docker Compose v2：
+**全新安装**只需要 Docker 和 Docker Compose v2。将以下内容保存为 `compose.yaml`，无需克隆仓库或创建 `.env` 文件。
 
-```sh
-cd deploy
-cp .env.example .env                             # 设置 PANEL_ADMIN_PASSWORD（必填）
-docker compose -f docker-compose.ghcr.yml up -d  # 或本地构建：docker compose up -d --build
-```
+> **启动前**请先限制为仅自己的 IP 可访问，完成初始化后再开放。首次安装没有验证码，第一个成功提交表单的人会成为管理员。请使用 HTTPS 或可信的本地连接。
+>
+> **已有面板升级**请保留原 Compose 项目、数据卷和手动配置的 `PANEL_APP_KEY`，不要直接替换为以下示例。详见[部署说明](deploy/README.md#panel-setup-and-upgrades)。
 
 ```yaml
 services:
   panel:
-    image: ${PANEL_IMAGE:-ghcr.io/senhao-xu/vps-node-panel:latest}
+    image: ghcr.io/senhao-xu/vps-node-panel:latest
     container_name: vps-node-panel
     restart: unless-stopped
     ports:
-      - "${PANEL_PORT:-8080}:8080"
-    environment:
-      PANEL_LISTEN: ":8080"
-      PANEL_DB_PATH: /data/panel.db
-      PANEL_APP_KEY: "${PANEL_APP_KEY:-}"
-      PANEL_ADMIN_USER: ${PANEL_ADMIN_USER:-admin}
-      PANEL_ADMIN_PASSWORD: "${PANEL_ADMIN_PASSWORD:?set PANEL_ADMIN_PASSWORD}"
-      PANEL_SECURE_COOKIES: "${PANEL_SECURE_COOKIES:-false}"
-      PANEL_LOG_LEVEL: ${PANEL_LOG_LEVEL:-info}
+      - "8080:8080"
     volumes:
       - panel-data:/data
 
@@ -53,9 +43,13 @@ volumes:
   panel-data:
 ```
 
-启动面板后按步骤接入节点服务器：
+在同一目录下运行：
 
-1. 访问 `http://localhost:8080` 登录控制台。
+```sh
+docker compose up -d
+```
+
+1. 在本机打开 `http://localhost:8080` 或访问面板的 HTTPS 地址，填写管理员用户名、密码并确认密码。创建成功后自动登录控制台。
 2. 点击 **添加服务器**，创建后自动生成 **Agent Key** 并跳转至 **Agent** 标签页。
 3. 复制生成的 `docker run` 或二进制一键安装命令，在目标 VPS 上执行即可上线。
 4. 在服务器下添加协议节点并为用户分配授权。

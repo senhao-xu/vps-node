@@ -22,30 +22,20 @@ Browser ──▶ Panel (Web UI + REST API + SQLite)
 
 ## Quick Start
 
-Requires Docker and Docker Compose v2:
+For a **new installation**, save the following as `compose.yaml`. You only need Docker and Docker Compose v2, not a repository checkout or an `.env` file.
 
-```sh
-cd deploy
-cp .env.example .env                             # set PANEL_ADMIN_PASSWORD (required)
-docker compose -f docker-compose.ghcr.yml up -d  # or: docker compose up -d --build
-```
+> **Before starting**, restrict access to your IP until setup is complete. The first person to submit the form becomes the administrator without a verification code. Use HTTPS or a trusted local connection.
+>
+> **Upgrading?** Keep your existing Compose project, data volume and any custom `PANEL_APP_KEY` instead of switching to this example. See the [deployment guide](deploy/README.md#panel-setup-and-upgrades).
 
 ```yaml
 services:
   panel:
-    image: ${PANEL_IMAGE:-ghcr.io/senhao-xu/vps-node-panel:latest}
+    image: ghcr.io/senhao-xu/vps-node-panel:latest
     container_name: vps-node-panel
     restart: unless-stopped
     ports:
-      - "${PANEL_PORT:-8080}:8080"
-    environment:
-      PANEL_LISTEN: ":8080"
-      PANEL_DB_PATH: /data/panel.db
-      PANEL_APP_KEY: "${PANEL_APP_KEY:-}"
-      PANEL_ADMIN_USER: ${PANEL_ADMIN_USER:-admin}
-      PANEL_ADMIN_PASSWORD: "${PANEL_ADMIN_PASSWORD:?set PANEL_ADMIN_PASSWORD}"
-      PANEL_SECURE_COOKIES: "${PANEL_SECURE_COOKIES:-false}"
-      PANEL_LOG_LEVEL: ${PANEL_LOG_LEVEL:-info}
+      - "8080:8080"
     volumes:
       - panel-data:/data
 
@@ -53,9 +43,13 @@ volumes:
   panel-data:
 ```
 
-Then pair your first node server from the panel:
+Run this in the same directory:
 
-1. Open `http://localhost:8080` and sign in.
+```sh
+docker compose up -d
+```
+
+1. Open `http://localhost:8080` locally or your panel's HTTPS URL. Choose an administrator username and confirm your password. The panel signs you in automatically.
 2. Click **Add Server** — the panel generates an **Agent Key** and takes you to the **Agent** tab.
 3. Copy the ready-to-run `docker run` or binary install command and execute it on your VPS.
 4. Add protocol nodes to the server and authorize users.

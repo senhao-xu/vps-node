@@ -11,13 +11,11 @@ services:
     ports:
       - "${PANEL_PORT:-8080}:8080"
     environment:
-      PANEL_LISTEN: ":8080"
-      PANEL_DB_PATH: /data/panel.db
-      PANEL_APP_KEY: "${PANEL_APP_KEY:-}"
-      PANEL_ADMIN_USER: ${PANEL_ADMIN_USER:-admin}
-      PANEL_ADMIN_PASSWORD: "${PANEL_ADMIN_PASSWORD:-admin}"
-      PANEL_SECURE_COOKIES: "${PANEL_SECURE_COOKIES:-false}"
-      PANEL_LOG_LEVEL: ${PANEL_LOG_LEVEL:-info}
+      - PANEL_ADMIN_USER
+      - PANEL_ADMIN_PASSWORD
+      - PANEL_APP_KEY
+      - PANEL_SECURE_COOKIES
+      - PANEL_LOG_LEVEL
     volumes:
       - panel-data:/data
 
