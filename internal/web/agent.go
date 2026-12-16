@@ -28,19 +28,25 @@ func errForbidden(msg string) *apiError {
 	return &apiError{Status: http.StatusForbidden, Code: "forbidden", Message: msg}
 }
 
+func (h *Handler) authenticateAgent(r *http.Request) (repo.Agent, error) {
+	key := bearerToken(r)
+	if key == "" {
+		return repo.Agent{}, errUnauthorized("agent key required")
+	}
+	agent, err := h.repo.GetAgentByKeyHash(r.Context(), adminauth.HashToken(key))
+	if err != nil {
+		if err == repo.ErrNotFound {
+			return repo.Agent{}, errUnauthorized("invalid agent key")
+		}
+		return repo.Agent{}, err
+	}
+	return agent, nil
+}
+
 func (h *Handler) requireAgent(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := bearerToken(r)
-		if key == "" {
-			writeErr(w, errUnauthorized("agent key required"))
-			return
-		}
-		agent, err := h.repo.GetAgentByKeyHash(r.Context(), adminauth.HashToken(key))
+		agent, err := h.authenticateAgent(r)
 		if err != nil {
-			if err == repo.ErrNotFound {
-				writeErr(w, errUnauthorized("invalid agent key"))
-				return
-			}
 			writeErr(w, err)
 			return
 		}

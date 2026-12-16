@@ -2115,6 +2115,8 @@ test('template and guard regression invariants stay intact', () => {
   assert.doesNotMatch(table, /:draggable="props\.draggable"/)
   const servers = readFileSync(new URL('../src/pages/ServersPage.vue', import.meta.url), 'utf8')
   assert.match(servers, /class="drag-handle"\s+draggable="true"/)
+  const agentUpdateStatus = readFileSync(new URL('../src/components/AgentUpdateStatus.vue', import.meta.url), 'utf8')
+  assert.match(agentUpdateStatus, /agentPanelVersionMismatch\(server\.agent_version, server\.panel_version\)/)
 
   const userCreate = readFileSync(new URL('../src/components/UserCreateDialog.vue', import.meta.url), 'utf8')
   assert.match(userCreate, /v-if="!followGroupTemplate"\s+class="field"\s*>\s*<label>流量重置<\/label>/)

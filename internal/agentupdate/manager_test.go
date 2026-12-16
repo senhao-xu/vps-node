@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -192,6 +193,50 @@ func TestUpdateFailurePreservesCurrent(tester *testing.T) {
 			state := loadUpdateState(tester, dir)
 			if err != nil || string(contents) != "stable" || state.Current == nil || state.Candidate != nil || state.Status.State != "failed" {
 				tester.Fatalf("invalid state after failed update %+v", state)
+			}
+		})
+	}
+}
+
+func TestStartSaveFailureUnlocksBeforeNotify(tester *testing.T) {
+	notDir := filepath.Join(tester.TempDir(), "not-a-dir")
+	if err := os.WriteFile(notDir, []byte("x"), 0600); err != nil {
+		tester.Fatal(err)
+	}
+	manager := &Manager{dir: notDir, version: "v1.0.0"}
+	manifest := signedFixture(tester, "v2.0.0", []byte("body"))
+	notified := false
+	manager.Start(tester.Context(), testTaskID, "v2.0.0", manifest, nil, func() {
+		_, status := manager.Report()
+		if status == nil || status.State != "failed" || status.TaskID != testTaskID {
+			tester.Fatalf("unexpected status in notify callback: %+v", status)
+		}
+		notified = true
+	})
+	if !notified {
+		tester.Fatal("expected notify callback on initial state save failure")
+	}
+}
+
+func TestMountedFrom(tester *testing.T) {
+	cases := []struct {
+		name string
+		info string
+		want bool
+	}{
+		{"rw_exec", "100 1 8:1 / /data rw,relatime - ext4 /dev/sda1 rw\n", true},
+		{"empty_source_rw", "100 1 0:85 / /data rw,relatime - tmpfs  rw\n", true},
+		{"noexec", "100 1 8:1 / /data rw,noexec,relatime - ext4 /dev/sda1 rw\n", false},
+		{"mount_ro", "100 1 8:1 / /data ro,relatime - ext4 /dev/sda1 rw\n", false},
+		{"superblock_ro", "100 1 8:1 / /data rw,relatime - ext4 /dev/sda1 ro\n", false},
+		{"stacked_last_wins_deny", "100 1 8:1 / /data rw,relatime - ext4 /dev/sda1 rw\n101 100 8:2 / /data rw,noexec - ext4 /dev/sdb1 rw\n", false},
+		{"stacked_last_wins_allow", "100 1 8:1 / /data rw,noexec - ext4 /dev/sda1 rw\n101 100 8:2 / /data rw,relatime - ext4 /dev/sdb1 rw\n", true},
+		{"missing", "100 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n", false},
+	}
+	for _, tc := range cases {
+		tester.Run(tc.name, func(tester *testing.T) {
+			if got := mountedFrom(strings.NewReader(tc.info)); got != tc.want {
+				tester.Fatalf("mountedFrom=%v, want %v", got, tc.want)
 			}
 		})
 	}

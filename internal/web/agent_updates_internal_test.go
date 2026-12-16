@@ -95,3 +95,30 @@ func TestAgentUpdateFailureIsolationAndRetry(test *testing.T) {
 		})
 	}
 }
+
+func TestAgentUpdateVersionMatchDoesNotCancelBatch(test *testing.T) {
+	updates, servers, ids := updateFleet()
+	if queued := updates.queue(ids[:6], servers, time.Minute); queued != 6 {
+		test.Fatalf("expected 6 queued, got %d", queued)
+	}
+	heartbeat := heartbeatRequest{Version: "v1.0.0", UpdateArch: "amd64"}
+	if cmd := updates.heartbeat(1, true, heartbeatRequest{Version: "v2.1.0", UpdateArch: "amd64"}); cmd != nil {
+		test.Fatalf("already-current server should not receive update command: %+v", cmd)
+	}
+	if updates.latest[1].state != "cancelled" {
+		test.Fatalf("expected server 1 cancelled, got %+v", updates.latest[1])
+	}
+	for _, serverID := range ids[1:5] {
+		cmd := updates.heartbeat(serverID, true, heartbeat)
+		if cmd == nil {
+			test.Fatalf("server %d in same batch was wrongly cancelled", serverID)
+		}
+		if updates.download(serverID, cmd.TaskID) == "" {
+			test.Fatalf("server %d download rejected", serverID)
+		}
+		updates.heartbeat(serverID, true, heartbeatRequest{Version: "v2.1.0", UpdateArch: "amd64", UpdateStatus: &agentupdate.Status{TaskID: cmd.TaskID, State: "success"}})
+	}
+	if cmd := updates.heartbeat(6, true, heartbeat); cmd == nil {
+		test.Fatal("second wave server in same batch was wrongly cancelled")
+	}
+}

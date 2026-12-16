@@ -4,12 +4,15 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"vps-node/internal/agentupdate"
+	"vps-node/internal/repo"
 	"vps-node/internal/web"
 )
 
@@ -152,6 +155,13 @@ func TestAgentUpdateDownloadAndConfirm(test *testing.T) {
 	if response.StatusCode != 404 {
 		test.Fatal("cross-server download allowed")
 	}
+	response, _ = panel.doAgent(test, "HEAD", path, nil, token)
+	if response.StatusCode != 405 {
+		test.Fatalf("HEAD download should return 405, got %d", response.StatusCode)
+	}
+	if status()["state"] != "queued" {
+		test.Fatalf("HEAD mutated task state to %v", status()["state"])
+	}
 	response, body := panel.doAgent(test, "GET", path, nil, token)
 	if response.StatusCode != 200 || body != updateBody || response.Header.Get("Content-Encoding") != "" || response.Header.Get("Content-Type") != "application/gzip" {
 		test.Fatalf("bad payload %d", response.StatusCode)
@@ -194,4 +204,85 @@ func TestAgentUpdateDownloadAndConfirm(test *testing.T) {
 	if status()["state"] != "rolled_back" || status()["eligible"] != true {
 		test.Fatal("rollback after a subsequent container restart must be visible and retryable")
 	}
+}
+
+type blockingResponseWriter struct {
+	header  http.Header
+	status  int
+	entered chan struct{}
+	release chan struct{}
+	once    bool
+}
+
+func (w *blockingResponseWriter) Header() http.Header { return w.header }
+
+func (w *blockingResponseWriter) WriteHeader(code int) { w.status = code }
+
+func (w *blockingResponseWriter) Write(p []byte) (int, error) {
+	if !w.once {
+		w.once = true
+		close(w.entered)
+		<-w.release
+	}
+	return len(p), nil
+}
+
+func TestAgentUpdateDownloadReleasesMaintenanceLock(test *testing.T) {
+	path := filepath.Join(test.TempDir(), "signed.gz")
+	if err := os.WriteFile(path, []byte(updateBody), 0600); err != nil {
+		test.Fatal(err)
+	}
+	var handlerRepo *repo.Repo
+	panel := newTestEnvWithOptions(test, func(options *web.Options) {
+		handlerRepo = options.Repo
+		options.PanelVersion = updateVersion
+		options.BackupDir = test.TempDir()
+		options.LoadAgentBundle = func(version, arch string) (agentupdate.Manifest, string, error) {
+			return agentupdate.Manifest{Version: version, Arch: arch, Signature: "fixture"}, path, nil
+		}
+	})
+	cookie := panel.login(test)
+	serverID := panel.seedServer(test, "stream")
+	token := panel.agentKey(test, cookie, serverID)
+	updateHeartbeat(test, panel, token, nil)
+	panel.do(test, "POST", updateRoute, updateRequest(serverID), cookie)
+	command := updateHeartbeat(test, panel, token, nil)
+	downloadPath := "/api/agent/update/" + command["task_id"].(string)
+
+	// While restore holds Maintenance.Lock, download must reject with 503.
+	handlerRepo.Maintenance.Lock()
+	res, _ := panel.doAgent(test, "GET", downloadPath, nil, token)
+	handlerRepo.Maintenance.Unlock()
+	if res.StatusCode != http.StatusServiceUnavailable {
+		test.Fatalf("expected 503 during maintenance, got %d", res.StatusCode)
+	}
+
+	// Once streaming begins, Maintenance.RLock must already be released so a
+	// concurrent backup restore can acquire Maintenance.Lock without waiting.
+	writer := &blockingResponseWriter{
+		header:  make(http.Header),
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	req := httptest.NewRequest(http.MethodGet, downloadPath, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	done := make(chan struct{})
+	go func() {
+		panel.ts.Config.Handler.ServeHTTP(writer, req)
+		close(done)
+	}()
+
+	select {
+	case <-writer.entered:
+	case <-time.After(3 * time.Second):
+		test.Fatal("download did not begin streaming")
+	}
+	if !handlerRepo.Maintenance.TryLock() {
+		close(writer.release)
+		<-done
+		test.Fatal("Maintenance.RLock still held while streaming agent update")
+	}
+	handlerRepo.Maintenance.Unlock()
+	close(writer.release)
+	<-done
 }

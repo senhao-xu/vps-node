@@ -65,19 +65,21 @@ type Download func(context.Context, string) (io.ReadCloser, error)
 
 func (manager *Manager) Start(ctx context.Context, taskID, target string, manifest Manifest, download Download, notify func()) {
 	manager.mu.Lock()
-	defer manager.mu.Unlock()
 	state := manager.state
 	if !ValidTaskID(taskID) || taskID == state.Status.TaskID || state.Candidate != nil || state.Status.State == "downloading" {
+		manager.mu.Unlock()
 		return
 	}
 	manager.state.Status = Status{TaskID: taskID, State: "downloading"}
 	if err := manager.state.save(manager.dir); err != nil {
 		manager.state.Status.State = "failed"
+		manager.mu.Unlock()
 		if notify != nil {
 			notify()
 		}
 		return
 	}
+	manager.mu.Unlock()
 	go func() {
 		success := manager.stage(ctx, taskID, target, manifest, download, state.Current)
 		if success {

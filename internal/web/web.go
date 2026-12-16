@@ -186,6 +186,9 @@ func New(o Options) (http.Handler, error) {
 	h.registerAgentRoutes(mux)
 	root := http.NewServeMux()
 	root.Handle("GET /healthz", httpx.Healthz())
+	// Registered outside the Maintenance.RLock wrapper so long-running binary
+	// downloads only hold the read lock during auth and eligibility checks.
+	root.HandleFunc("GET /api/agent/update/{taskID}", h.handleAgentUpdateDownload)
 	h.registerBackupRoutes(root)
 	root.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
 		if !h.repo.Maintenance.TryRLock() {
@@ -225,7 +228,6 @@ func intervalSeconds(d time.Duration, fallback int) int {
 
 func (h *Handler) registerAgentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/agent/heartbeat", h.requireAgent(h.handleAgentHeartbeat))
-	mux.HandleFunc("GET /api/agent/update/{taskID}", h.requireAgent(h.handleAgentUpdateDownload))
 	mux.HandleFunc("GET /api/agent/config", h.requireAgent(h.handleAgentConfig))
 	mux.HandleFunc("POST /api/agent/traffic", h.requireAgent(h.handleAgentTraffic))
 	mux.HandleFunc("POST /api/agent/devices", h.requireAgent(h.handleAgentDevices))

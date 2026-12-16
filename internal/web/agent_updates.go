@@ -202,12 +202,14 @@ func (updates *agentUpdates) forget(serverID int64) {
 	}
 	delete(updates.latest, serverID)
 	delete(updates.arch, serverID)
+	updates.advance(time.Now())
 }
 
 func (updates *agentUpdates) heartbeat(serverID int64, active bool, request heartbeatRequest) *agentUpdateCommand {
 	updates.mu.Lock()
 	defer updates.mu.Unlock()
-	updates.advance(time.Now())
+	now := time.Now()
+	updates.advance(now)
 	arch := request.UpdateArch
 	if arch != "amd64" && arch != "arm64" {
 		arch = ""
@@ -238,6 +240,7 @@ func (updates *agentUpdates) heartbeat(serverID int64, active bool, request hear
 			if request.Version == task.command.Manifest.Version && request.LastApplyError == "" && task.state != "queued" {
 				task.state = "success"
 				delete(updates.active, serverID)
+				updates.advance(now)
 			}
 		}
 	}
@@ -245,7 +248,9 @@ func (updates *agentUpdates) heartbeat(serverID int64, active bool, request hear
 		return nil
 	}
 	if request.Version == task.command.Manifest.Version {
-		updates.fail(task, "cancelled", "版本已一致，已取消")
+		task.state, task.failure = "cancelled", "版本已一致，已取消"
+		delete(updates.active, serverID)
+		updates.advance(now)
 		return nil
 	}
 	task.sent = true
@@ -310,21 +315,39 @@ func (handler *Handler) handleAgentUpdateQueue(writer http.ResponseWriter, reque
 	httpx.WriteJSON(writer, http.StatusAccepted, map[string]int{"queued": queued, "skipped": len(ids) - queued})
 }
 
-func (handler *Handler) handleAgentUpdateDownload(writer http.ResponseWriter, request *http.Request) {
-	serverID := agentServerIDFrom(request.Context())
-	server, err := handler.repo.GetServer(request.Context(), serverID)
+func (handler *Handler) prepareAgentUpdateDownload(request *http.Request) (int64, string, string, error) {
+	if !handler.repo.Maintenance.TryRLock() {
+		return 0, "", "", errUnavailable("panel restore in progress")
+	}
+	defer handler.repo.Maintenance.RUnlock()
+	agent, err := handler.authenticateAgent(request)
 	if err != nil {
-		writeErr(writer, err)
-		return
+		return 0, "", "", err
+	}
+	server, err := handler.repo.GetServer(request.Context(), agent.ServerID)
+	if err != nil {
+		return 0, "", "", err
 	}
 	if effectiveServerStatus(server, handler.offlineAfter(request.Context()), time.Now()) != repo.ServerStatusActive {
-		writeErr(writer, errForbidden("server not active"))
-		return
+		return 0, "", "", errForbidden("server not active")
 	}
 	taskID := request.PathValue("taskID")
-	path := handler.agentUpdates.download(serverID, taskID)
+	path := handler.agentUpdates.download(agent.ServerID, taskID)
 	if path == "" {
-		writeErr(writer, errNotFound("update unavailable"))
+		return 0, "", "", errNotFound("update unavailable")
+	}
+	return agent.ServerID, taskID, path, nil
+}
+
+func (handler *Handler) handleAgentUpdateDownload(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet {
+		writer.Header().Set("Allow", http.MethodGet)
+		writeErr(writer, &apiError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "method not allowed"})
+		return
+	}
+	serverID, taskID, path, err := handler.prepareAgentUpdateDownload(request)
+	if err != nil {
+		writeErr(writer, err)
 		return
 	}
 	file, err := os.Open(path)
@@ -342,7 +365,7 @@ func (handler *Handler) handleAgentUpdateDownload(writer http.ResponseWriter, re
 	writer.Header().Set("Content-Type", "application/gzip")
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
-	if written, err := io.Copy(writer, file); err == nil && written == info.Size() && request.Method == http.MethodGet {
+	if written, err := io.Copy(writer, file); err == nil && written == info.Size() {
 		handler.agentUpdates.transferred(serverID, taskID)
 	}
 }

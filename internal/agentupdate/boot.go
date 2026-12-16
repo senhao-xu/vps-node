@@ -3,8 +3,11 @@ package agentupdate
 import (
 	"bufio"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -20,15 +23,27 @@ func mounted() bool {
 		return false
 	}
 	defer file.Close()
-	scanner := bufio.NewScanner(file)
+	return mountedFrom(file)
+}
+
+func mountedFrom(reader io.Reader) bool {
+	scanner := bufio.NewScanner(reader)
+	valid := false
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
-		if len(fields) > 5 && fields[4] == updateDir {
-			options := "," + fields[5] + ","
-			return strings.Contains(options, ",rw,") && !strings.Contains(options, ",noexec,")
+		if len(fields) <= 5 || fields[4] != updateDir {
+			continue
 		}
+		sep := slices.Index(fields, "-")
+		if sep < 6 || sep+2 >= len(fields) {
+			valid = false
+			continue
+		}
+		options := "," + fields[5] + ","
+		superOptions := "," + fields[len(fields)-1] + ","
+		valid = strings.Contains(options, ",rw,") && !strings.Contains(options, ",noexec,") && strings.Contains(superOptions, ",rw,")
 	}
-	return false
+	return valid
 }
 
 func Boot(version string, restart func()) (*Manager, error) {
@@ -42,6 +57,7 @@ func Boot(version string, restart func()) (*Manager, error) {
 	state, err := readState(updateDir)
 	if path == imagePath {
 		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent update disabled: corrupt state:", err)
 			return nil, nil
 		}
 		state.launch(updateDir, launchAgent)
@@ -98,6 +114,7 @@ func launchAgent(path, trialID string) error {
 		return err
 	}
 	err = syscall.Exec(path, os.Args, os.Environ())
+	_ = os.Unsetenv(watchdogPID)
 	_ = watchdog.Kill()
 	_, _ = watchdog.Wait()
 	return err
