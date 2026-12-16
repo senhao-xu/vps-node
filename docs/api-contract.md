@@ -429,6 +429,12 @@ Response `200`: paginated list of:
 
 `panel_version` is the serving panel's build version (injected at build time); `"dev"` or an empty string means the version is unknown. It is present on every server DTO (list, detail, create, update) so clients can flag agent/panel version drift.
 
+List/detail `agent_update` (optional): `{ "eligible": false, "reason": "已有更新任务", "state": "downloading" }`. `reason`, `state` and `error` are optional; states are `queued`, `downloading`, `restarting`, `success`, `failed`, `rolled_back`, `cancelled`. `eligible` requires a live, enabled server with a capable Agent, a different version, an available signed bundle for its architecture, and no pending task. This compares exact build identifiers, not version order.
+
+### POST /api/servers/agent-updates
+
+Admin only. `{ "ids": [1, 2], "target_version": "v1.2.3" }` confirms the panel build displayed at submission. `202 { "queued": 1, "skipped": 1 }` counts distinct IDs. Unknown/ineligible servers are skipped. `422` for an empty target or anything other than 1–500 distinct positive IDs, `409` if the target changed or none are eligible. Up to five active tasks per panel, ten minutes per wave. Failure cancels that submission's undispatched tasks. The in-memory queue and latest status are not backed up; panel restart or restore clears them. No config revision change. Disabling/removing the server or rotating its key invalidates pending work; this cannot revoke an already downloaded program.
+
 ### POST /api/servers
 
 ```json
@@ -1115,6 +1121,12 @@ Response `200`:
 `panel_version` is an optional extension field carrying the panel's build version (`"dev"`/empty means unknown). Agents compare it with their own version and log a single warning whenever it differs and has changed since the previous heartbeat; the field is informational and never gates any behavior.
 
 Panel stores `last_seen_at`, metrics and version, and marks the server online. A server is `offline` when `now - last_seen_at > server_offline_after_seconds` (configurable, default 60s).
+
+Optional Docker heartbeat request extensions: `update_arch` (`amd64`/`arm64`) and `update_status: {task_id,state}`. Old clients omit them. Only the matching authenticated server and current task can advance the status. A response can include `update: {task_id,manifest:{version,arch,size,sha256,signature}}`. The ID is 32 hex characters. Redelivery before download is idempotent. The Agent verifies the signed target against `panel_version` and its own architecture; the standalone version field is never a command. It reports `success` only after a successful heartbeat and startup configuration apply (for revision zero with no configuration, an authenticated `current` response suffices). Failed downloads report `failed`; failed trials report `rolled_back` from the restored program.
+
+## GET /api/agent/update/{taskID}
+
+Agent bearer required. Only the current assigned task in its download phase can retrieve `200 application/gzip` (no HTTP content encoding); disabled/inactive server → `403`, missing or foreign task → `404`. The body is a single gzip member, not an archive. The expanded executable size and SHA-256 must match the Ed25519-signed manifest. Both compressed and expanded data are bounded at 128 MiB. Never follow redirects or accept server-supplied commands, filesystem paths or download URLs.
 
 ## GET /api/agent/config?version=<applied-revision>
 

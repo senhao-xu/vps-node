@@ -1,0 +1,104 @@
+package agentupdate
+
+import (
+	"bufio"
+	"errors"
+	"os"
+	"runtime"
+	"strings"
+	"syscall"
+)
+
+const (
+	imagePath = "/usr/local/bin/panel-agent"
+	updateDir = "/data"
+)
+
+func mounted() bool {
+	file, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) > 5 && fields[4] == updateDir {
+			options := "," + fields[5] + ","
+			return strings.Contains(options, ",rw,") && !strings.Contains(options, ",noexec,")
+		}
+	}
+	return false
+}
+
+func Boot(version string, restart func()) (*Manager, error) {
+	if os.Getenv("AGENT_UPDATE_DIR") != updateDir || runtime.GOOS != "linux" || os.Getpid() == 1 || !Enabled() || !mounted() {
+		return nil, nil
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	state, err := readState(updateDir)
+	if path == imagePath {
+		if err != nil {
+			return nil, nil
+		}
+		state.launch(updateDir, launchAgent)
+	} else {
+		running := state.Current
+		if state.Trial {
+			running = state.Candidate
+		}
+		if err != nil || running == nil || running.path(updateDir) != path || running.Manifest.Version != version {
+			return nil, errors.New("unexpected agent update version")
+		}
+		if state.Trial {
+			if err := reapWatchdog(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return &Manager{dir: updateDir, version: version, state: state, restart: restart}, nil
+}
+
+func (state *diskState) launch(dir string, execute func(string, string) error) {
+	if state.Status.State == "downloading" {
+		state.Status.State = "failed"
+		_ = state.save(dir)
+	}
+	if candidate := state.Candidate; candidate != nil {
+		path := candidate.path(dir)
+		if !state.Trial && VerifyFile(candidate.Manifest, path) == nil {
+			state.Trial = true
+			if state.save(dir) == nil && execute(path, state.Status.TaskID) == nil {
+				return
+			}
+		}
+		state.rollback()
+		_ = state.save(dir)
+	}
+	for state.Current != nil {
+		path := state.Current.path(dir)
+		if VerifyFile(state.Current.Manifest, path) == nil && execute(path, "") == nil {
+			return
+		}
+		state.Current, state.Previous = state.Previous, nil
+		state.rollback()
+		_ = state.save(dir)
+	}
+}
+
+func launchAgent(path, trialID string) error {
+	if trialID == "" {
+		return syscall.Exec(path, os.Args, os.Environ())
+	}
+	watchdog, err := startWatchdog(trialID)
+	if err != nil {
+		return err
+	}
+	err = syscall.Exec(path, os.Args, os.Environ())
+	_ = watchdog.Kill()
+	_, _ = watchdog.Wait()
+	return err
+}

@@ -54,6 +54,12 @@ docker compose up -d
 3. 复制生成的 `docker run` 或二进制一键安装命令，在目标 VPS 上执行即可上线。
 4. 在服务器下添加协议节点并为用户分配授权。
 
+## 从面板更新 Docker Agent
+
+使用同一签名密钥构建的镜像时，在**服务器**页面勾选目标 VPS，点击**更新选中 Agent**，核对面板版本后确认。也可单台更新或更新全部可用服务器。每轮最多 5 台，切换时已有连接会中断；失败会取消本次尚未下发的任务。建议先试一台。
+
+旧版容器需要用支持更新的镜像重建一次，保留原有 Agent Key、服务器 ID 和网络参数，使用 `--init --restart unless-stopped -v panel-agent-data:/data`。该卷只存放程序及更新状态。面板负责分发，节点不需要 Docker Socket 或访问 GitHub。更新的是容器内的 Agent，不会升级基础镜像。自行发布镜像前先配置 GitHub Actions Secret `AGENT_UPDATE_SEED`，见[发布与恢复说明](deploy/README.md#docker-agent-self-update)。
+
 ## 完整备份与恢复
 
 进入 **设置 → 数据备份**，验证当前管理员密码并设置独立备份密码，下载 `.vnbak`。备份密码不能留空或全为空白，建议使用较长的随机密码。备份包含凭据和业务派生密钥，后者可能就是原 `PANEL_APP_KEY`。请将文件和密码分开保管；遗忘密码无法恢复。

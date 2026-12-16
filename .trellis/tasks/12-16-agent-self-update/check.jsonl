@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Tests, auth isolation, secrets and DTOs"}
+{"file":".trellis/spec/backend/deploy-guidelines.md","reason":"Docker startup safety and upgrade compatibility"}
+{"file":".trellis/spec/backend/telemetry-visits-guidelines.md","reason":"Preserve shutdown accounting"}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Vue accessibility and regressions"}

@@ -59,6 +59,7 @@ export function dockerInstallCommand(origin: string, serverId: number, key: stri
     `docker run -d --name ${DOCKER_CONTAINER} --init --restart unless-stopped \\`,
     '  --network host \\',
     '  --cap-add NET_RAW \\',
+    '  -v panel-agent-data:/data \\',
     `  -e AGENT_PANEL_URL=${shellQuote(origin)} \\`,
     `  -e AGENT_SERVER_ID=${shellQuote(String(serverId))} \\`,
     `  -e AGENT_KEY=${shellQuote(resolved)} \\`,

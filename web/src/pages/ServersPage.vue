@@ -1,21 +1,24 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   CalendarClock,
   Check,
   Copy,
+  Download,
   GripVertical,
   LayoutGrid,
   List,
   Pencil,
   Plus,
+  RefreshCw,
   Trash2,
 } from 'lucide-vue-next'
-import { deleteServer, listServers, reorderServers } from '@/api/servers'
+import { deleteServer, listServers, queueAgentUpdates, reorderServers } from '@/api/servers'
 import { fetchAllPages } from '@/api/pagination'
 import { errorMessage } from '@/api/http'
-import type { Server as ServerItem, ServerStatus } from '@/api/types'
+import type { AgentUpdateRequest, Server as ServerItem, ServerStatus } from '@/api/types'
+import AgentUpdateStatus from '@/components/AgentUpdateStatus.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -78,6 +81,7 @@ let copiedIpTimer: ReturnType<typeof setTimeout> | null = null
 const columns: Column[] = [
   { key: 'name', label: '服务器', width: '21%' },
   { key: 'status', label: '状态', width: '8%' },
+  { key: 'agent', label: 'Agent 版本', width: '13%' },
   { key: 'ip', label: 'IP', width: '16%' },
   { key: 'cpu', label: 'CPU', width: '9%' },
   { key: 'mem', label: '内存', width: '9%' },
@@ -118,6 +122,66 @@ const filteredItems = computed(() => {
 })
 
 const totalCount = computed(() => items.value.length)
+
+const selected = ref<Array<string | number>>([])
+const updateTarget = ref<{ request: AgentUpdateRequest; message: string } | null>(null)
+const submittingUpdate = ref(false)
+const updateError = ref('')
+const eligible = computed(() => filteredItems.value.filter(canUpdate))
+const selectedServers = computed(() => {
+  const ids = new Set(selected.value)
+  return eligible.value.filter((server) => ids.has(server.id))
+})
+const updatingCount = computed(() => items.value.filter(({ agent_update }) =>
+  ['queued', 'downloading', 'restarting'].includes(agent_update?.state ?? ''),
+).length)
+
+function canUpdate(server: ServerItem) {
+  return server.agent_update?.eligible === true
+}
+
+watch(eligible, () => {
+  selected.value = selectedServers.value.map((server) => server.id)
+})
+
+function requestUpdate(servers: ServerItem[]) {
+  if (submittingUpdate.value || !servers.length) return
+  const target = servers[0]?.panel_version
+  if (!target || servers.some((server) => !canUpdate(server) || server.panel_version !== target)) {
+    updateError.value = '更新条件已变化，请刷新服务器列表后重试。'
+    return
+  }
+  const ids = [...new Set(servers.map((server) => server.id))]
+  if (ids.length > 500) {
+    updateError.value = '每次最多提交 500 台服务器，请缩小筛选范围或分次勾选。'
+    return
+  }
+  updateError.value = ''
+  const scope = ids.length === 1 ? `「${servers[0]?.name}」` : ` ${ids.length} 台服务器`
+  updateTarget.value = {
+    request: { ids, target_version: target },
+    message: `将${scope}的 Agent 更新至面板版本 ${target}。\n最多同时更新 5 台。若更新失败，本次尚未下发的任务将取消。\n重启 Agent 会短暂中断该服务器上的代理连接。`,
+  }
+}
+
+async function confirmUpdate() {
+  const target = updateTarget.value
+  if (!target || submittingUpdate.value) return
+  submittingUpdate.value = true
+  try {
+    const { queued, skipped } = await queueAgentUpdates(target.request)
+    toast.show(`已提交 ${queued} 台 Agent 更新${skipped ? `，跳过 ${skipped} 台` : ''}`, 'success')
+    awaitingUpdateList = true
+    const ids = new Set<number | string>(target.request.ids)
+    selected.value = selected.value.filter((id) => !ids.has(id))
+  } catch (err) {
+    updateError.value = errorMessage(err)
+  } finally {
+    updateTarget.value = null
+    submittingUpdate.value = false
+  }
+  await load()
+}
 
 function primaryIpv4(row: ServerItem): string {
   return row.ip || row.observed_ip || ''
@@ -190,8 +254,18 @@ async function onRowDrop(from: ServerItem, to: ServerItem) {
 }
 
 let loadSeq = 0
+let updateTimer: ReturnType<typeof setTimeout> | undefined
+let awaitingUpdateList = false
+let unmounted = false
+
+function onVisibilityChange() {
+  clearTimeout(updateTimer)
+  if (!document.hidden && !loading.value && (awaitingUpdateList || updatingCount.value)) void load()
+}
 
 async function load() {
+  if (unmounted) return
+  clearTimeout(updateTimer)
   const seq = ++loadSeq
   loading.value = true
   error.value = ''
@@ -202,11 +276,17 @@ async function load() {
     const result = await fetchAllPages((page) => listServers({ page, pageSize: 100 }))
     if (seq !== loadSeq) return
     items.value = result.items
+    awaitingUpdateList = false
   } catch (err) {
     if (seq !== loadSeq) return
     error.value = errorMessage(err)
   } finally {
-    if (seq === loadSeq) loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      if (!document.hidden && (awaitingUpdateList || updatingCount.value)) {
+        updateTimer = setTimeout(load, 5000)
+      }
+    }
   }
 }
 
@@ -238,10 +318,15 @@ async function confirmDelete() {
 }
 
 onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
   void load()
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
+  loadSeq++
+  clearTimeout(updateTimer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   if (copiedIpTimer) clearTimeout(copiedIpTimer)
 })
 </script>
@@ -253,6 +338,20 @@ onBeforeUnmount(() => {
       :subtitle="`共 ${totalCount} 台服务器 · 每台 VPS 运行一个 Agent，可承载多个协议节点`"
     >
       <template #actions>
+        <span
+          v-if="updatingCount"
+          role="status"
+          class="text-secondary"
+        >{{ updatingCount }} 台等待或更新中</span>
+        <button
+          type="button"
+          class="btn secondary"
+          :disabled="!eligible.length || submittingUpdate"
+          @click="requestUpdate(selectedServers.length ? selectedServers : eligible)"
+        >
+          <Download :size="14" />
+          {{ selectedServers.length ? '更新选中' : filteredItems.length === items.length ? '更新全部' : '更新筛选结果' }} Agent（{{ selectedServers.length || eligible.length }}）
+        </button>
         <button
           type="button"
           class="btn"
@@ -267,6 +366,10 @@ onBeforeUnmount(() => {
     <ErrorBanner
       :message="error"
       @dismiss="error = ''"
+    />
+    <ErrorBanner
+      :message="updateError"
+      @dismiss="updateError = ''"
     />
 
     <div class="table-toolbar">
@@ -308,6 +411,16 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div class="toolbar-spacer" />
+      <button
+        type="button"
+        class="btn secondary icon"
+        title="刷新服务器和 Agent 状态"
+        aria-label="刷新服务器和 Agent 状态"
+        :disabled="loading"
+        @click="load()"
+      >
+        <RefreshCw :size="14" />
+      </button>
       <div
         class="view-switch"
         role="group"
@@ -370,6 +483,14 @@ onBeforeUnmount(() => {
           @click="router.push(`/servers/${srv.id}`)"
         >
           <div class="srv-hd">
+            <input
+              v-model="selected"
+              type="checkbox"
+              :value="srv.id"
+              :disabled="!canUpdate(srv)"
+              :aria-label="`选择 ${srv.name} 更新 Agent`"
+              @click.stop
+            >
             <span class="flag-badge">{{ regionCode(srv.region, srv.name) }}</span>
             <div class="srv-title-wrap">
               <h3>{{ srv.name }}</h3>
@@ -392,6 +513,11 @@ onBeforeUnmount(() => {
               </span>
             </div>
           </div>
+
+          <AgentUpdateStatus
+            :server="srv"
+            @update="requestUpdate([srv])"
+          />
 
           <div class="srv-gauges">
             <div class="gauge">
@@ -513,6 +639,9 @@ onBeforeUnmount(() => {
       class="table-card"
     >
       <DataTable
+        v-model:selected="selected"
+        selectable
+        :can-select="canUpdate"
         :columns="columns"
         :rows="filteredItems"
         :row-key="(row) => row.id"
@@ -544,7 +673,7 @@ onBeforeUnmount(() => {
               >
                 {{ row.name }}
               </RouterLink>
-              <small class="text-secondary">{{ row.region || `v${row.agent_version || '—'}` }} · {{ formatRelative(row.last_seen_at) }}</small>
+              <small class="text-secondary">{{ row.region ? `${row.region} · ` : '' }}{{ formatRelative(row.last_seen_at) }}</small>
             </div>
           </div>
         </template>
@@ -563,6 +692,12 @@ onBeforeUnmount(() => {
               />
             </span>
           </div>
+        </template>
+        <template #cell-agent="{ row }">
+          <AgentUpdateStatus
+            :server="row"
+            @update="requestUpdate([row])"
+          />
         </template>
         <template #cell-ip="{ row }">
           <div
@@ -716,6 +851,15 @@ onBeforeUnmount(() => {
       @saved="reload"
     />
 
+    <ConfirmDialog
+      :open="updateTarget !== null"
+      title="更新 Agent"
+      :message="updateTarget?.message ?? ''"
+      confirm-text="确认更新"
+      :loading="submittingUpdate"
+      @cancel="!submittingUpdate && (updateTarget = null)"
+      @confirm="confirmUpdate"
+    />
     <ConfirmDialog
       :open="deleteTarget !== null"
       title="删除服务器"
@@ -920,7 +1064,7 @@ onBeforeUnmount(() => {
 }
 
 .table-card :deep(.data-table) {
-  min-width: 980px;
+  min-width: 1140px;
 }
 
 .server-identity {

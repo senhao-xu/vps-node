@@ -62,6 +62,7 @@ func (h *Handler) handleServerList(w http.ResponseWriter, r *http.Request) {
 		dto.MonthlyUsedBytes = usage[s.ID].UsedBytes
 		dto.Status = effectiveServerStatus(s, offlineAfter, now)
 		dto.PanelVersion = h.panelVersion
+		dto.AgentUpdate = h.agentUpdates.describe(dto)
 		items = append(items, dto)
 	}
 	writePage(w, items, total, page)
@@ -204,6 +205,7 @@ func (h *Handler) handleServerGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto.Status = effectiveServerStatus(s, offlineAfter, time.Now())
+	dto.AgentUpdate = h.agentUpdates.describe(dto.serverDTO)
 	httpx.WriteJSON(w, http.StatusOK, dto)
 }
 
@@ -377,6 +379,9 @@ func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if s.Status == repo.ServerStatusDisabled {
+		h.agentUpdates.forget(id)
+	}
 	nodeCounts, err := h.repo.CountNodesByServerIDs(r.Context(), []int64{id})
 	if err != nil {
 		writeErr(w, err)
@@ -395,6 +400,7 @@ func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	dto.Status = effectiveServerStatus(s, h.offlineAfter(r.Context()), time.Now())
 	dto.PanelVersion = h.panelVersion
+	dto.AgentUpdate = h.agentUpdates.describe(dto)
 	httpx.WriteJSON(w, http.StatusOK, dto)
 }
 
@@ -409,6 +415,7 @@ func (h *Handler) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.publicIPRefresh.forget(id)
+	h.agentUpdates.forget(id)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{})
 }
 
@@ -463,6 +470,7 @@ func (h *Handler) handleServerAgentKeyGenerate(w http.ResponseWriter, r *http.Re
 		writeErr(w, err)
 		return
 	}
+	h.agentUpdates.forget(id)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"agent_key": key})
 }
 

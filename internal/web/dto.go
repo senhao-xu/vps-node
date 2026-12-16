@@ -246,6 +246,8 @@ type serverDTO struct {
 	TrafficUsedBytes  int64   `json:"traffic_used_bytes"`
 	ExpiresAt         *string `json:"expires_at"`
 	SortOrder         int64   `json:"sort_order"`
+
+	AgentUpdate *agentUpdateDTO `json:"agent_update,omitempty"`
 }
 
 type serverCreateDTO struct {

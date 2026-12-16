@@ -1,0 +1,5 @@
+{"file":".trellis/spec/backend/deploy-guidelines.md","reason":"Docker builds and stateless business identity; only program cache may persist"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Admin and server-bound agent auth"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Contract and tests"}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Selection, modal and visual conventions"}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"Single API type source"}

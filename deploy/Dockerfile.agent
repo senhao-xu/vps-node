@@ -16,10 +16,11 @@ ARG TARGETARCH
 # APP_VERSION is injected into the agent's self-reported heartbeat version
 # (semver tag name on v* tag pushes, short SHA on branch pushes).
 ARG APP_VERSION=dev
+ARG AGENT_UPDATE_PUBLIC_KEY
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -tags with_quic,with_utls,with_wireguard,with_gvisor -trimpath -ldflags "-s -w -X main.agentVersion=${APP_VERSION}" -o /out/panel-agent ./cmd/agent
+    go build -tags with_quic,with_utls,with_wireguard,with_gvisor -trimpath -ldflags "-s -w -X main.agentVersion=${APP_VERSION} -X vps-node/internal/agentupdate.publicKey=${AGENT_UPDATE_PUBLIC_KEY}" -o /out/panel-agent ./cmd/agent
 
 # mtr (mtr-tiny + its mtr-packet helper and shared libraries) enables the
 # back-route detection probe; back-route runs degrade to a per-run failure
@@ -39,7 +40,7 @@ RUN set -eux \
  && find /out -name 'ld-linux*' | grep -q .
 
 FROM scratch
-ENV PATH=/usr/local/bin:/usr/bin
+ENV PATH=/usr/local/bin:/usr/bin AGENT_UPDATE_DIR=/data
 COPY --from=build /out/panel-agent /usr/local/bin/panel-agent
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=mtr /out/ /

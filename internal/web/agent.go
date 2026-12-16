@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"vps-node/internal/adminauth"
+	"vps-node/internal/agentupdate"
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 )
@@ -83,6 +84,9 @@ type heartbeatRequest struct {
 	// ReportedIPRefreshed marks the addresses of this heartbeat as the outcome
 	// of a forced re-probe the panel requested through refresh_public_ip.
 	ReportedIPRefreshed bool `json:"public_ip_refreshed"`
+
+	UpdateArch   string              `json:"update_arch"`
+	UpdateStatus *agentupdate.Status `json:"update_status"`
 }
 
 // maxLastApplyErrorBytes bounds the heartbeat-reported apply error stored on
@@ -183,6 +187,12 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.publicIPRefresh.deliver(serverID) {
 		resp["refresh_public_ip"] = true
+	}
+	if afterStatus != "" {
+		req.Version = version
+		if command := h.agentUpdates.heartbeat(serverID, afterStatus == repo.ServerStatusActive, req); command != nil {
+			resp["update"] = command
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }

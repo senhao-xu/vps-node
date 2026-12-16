@@ -586,6 +586,9 @@ test('docker uninstall stops and removes the container then the image', () => {
   // 安装命令内置前置清理：更新时一键移除旧容器与镜像；全新安装时因 || true 自动跳过
   const runIdx = install.indexOf('docker run -d')
   assert.ok(runIdx > 0, 'install command must contain docker run')
+  assert.match(install.slice(runIdx), /--init --restart unless-stopped/)
+  assert.match(install.slice(runIdx), /-v panel-agent-data:\/data /)
+  assert.doesNotMatch(install + uninstall, /docker\.sock|docker volume rm/)
   for (const line of uninstall.split('\n')) {
     const guarded = `${line} 2>/dev/null || true`
     assert.ok(install.includes(guarded), `install must pre-clean with a guarded step: ${line}`)
@@ -946,6 +949,98 @@ function fakeClock() {
     pending: () => timers.size,
   }
 }
+
+function updatePage(context, mocks = {}) {
+  const clock = fakeClock()
+  const document = { hidden: false, addEventListener() {}, removeEventListener() {} }
+  let unmount
+  const ui = component(context, '../pages/ServersPage', {}, {
+    ...clock.globals,
+    onMounted() {},
+    onBeforeUnmount(callback) { unmount = callback },
+    document,
+    useToastStore: () => ({ show() {} }),
+    useOverviewStore: () => ({}),
+    useRouter: () => ({}),
+    fetchAllPages: async () => ({ items: [] }),
+    ...mocks,
+  }, ['items', 'selected', 'selectedServers', 'query', 'eligible', 'requestUpdate', 'updateTarget', 'confirmUpdate',
+    'updateError', 'updatingCount', 'load', 'onVisibilityChange'])
+  return { ...ui, clock, document, unmount }
+}
+
+test('Agent updates only send confirmed eligible IDs and the original target, even if the list changes', async context => {
+  const requests = []
+  const posted = deferred()
+  const ui = updatePage(context, { queueAgentUpdates(request) { requests.push(request); return posted.promise } })
+  const server = { id: 1, name: 'HK', panel_version: 'abcdef1', agent_update: { eligible: true } }
+  ui.items.value = [server, { ...server, id: 2, name: 'JP' }, { ...server, id: 3, agent_update: undefined },
+    { ...server, id: 4, agent_update: { eligible: false, reason: '离线' } }]
+  assert.deepEqual(ui.eligible.value.map(row => row.id), [1, 2])
+  ui.selected.value = [1, 2, 3, 4]
+  ui.query.value = 'HK'
+  await tick()
+  assert.deepEqual(ui.selected.value, [1])
+  ui.requestUpdate(ui.selectedServers.value)
+  assert.match(ui.updateTarget.value.message, /HK.*abcdef1/)
+  assert.match(ui.updateTarget.value.message, /中断/)
+  assert.equal(requests.length, 0)
+  ui.items.value = [{ ...server, id: 99, panel_version: 'new' }]
+  const active = ui.confirmUpdate()
+  await ui.confirmUpdate()
+  assert.deepEqual(requests, [{ ids: [1], target_version: 'abcdef1' }])
+  posted.resolve({ queued: 1, skipped: 0 })
+  await active
+  assert.equal(ui.updateTarget.value, null)
+  const source = readFileSync(new URL('../src/pages/ServersPage.vue', import.meta.url), 'utf8')
+  assert.match(source, /@confirm="confirmUpdate"/)
+  assert.match(source, /:can-select="canUpdate"/)
+  for (const row of ['row', 'srv']) assert.ok(source.includes(`@update="requestUpdate([${row}])"`))
+})
+
+test('Agent update batches reject mixed versions and oversized submissions; conflicts never trigger automatic retries', async context => {
+  const posts = []
+  const ui = updatePage(context, { queueAgentUpdates(input) { posts.push(input); throw new Error('目标版本已变化') } })
+  const server = { id: 1, panel_version: 'v1.0.0', agent_update: { eligible: true } }
+  ui.requestUpdate([server, { ...server, id: 2, panel_version: 'v1.0.1' }])
+  assert.equal(ui.updateTarget.value, null)
+  ui.requestUpdate(Array.from({ length: 501 }, (_, index) => ({ ...server, id: index + 1 })))
+  assert.match(ui.updateError.value, /500/)
+  assert.equal(ui.updateTarget.value, null)
+  ui.requestUpdate([server, { ...server, id: 2 }])
+  assert.match(ui.updateTarget.value.message, /2 台/)
+  await ui.confirmUpdate()
+  await ui.confirmUpdate()
+  assert.deepEqual(posts, [{ ids: [1, 2], target_version: 'v1.0.0' }])
+  assert.match(ui.updateError.value, /目标版本已变化/)
+})
+
+test('Agent progress polling runs only when visible, pending and mounted', async context => {
+  let state = 'queued'
+  const ui = updatePage(context, { fetchAllPages: async () => ({ items: [{ id: 2, agent_update: { eligible: false, state } }] }) })
+  await ui.load()
+  assert.equal(ui.updatingCount.value, 1)
+  assert.equal(ui.clock.pending(), 1)
+  ui.document.hidden = true
+  ui.onVisibilityChange()
+  assert.equal(ui.clock.pending(), 0)
+  ui.document.hidden = false
+  state = 'downloading'
+  ui.onVisibilityChange()
+  await tick()
+  assert.equal(ui.clock.pending(), 1)
+  state = 'restarting'
+  await ui.clock.advance(5000)
+  assert.equal(ui.updatingCount.value, 1)
+  state = 'rolled_back'
+  await ui.clock.advance(5000)
+  assert.equal(ui.updatingCount.value, 0)
+  assert.equal(ui.clock.pending(), 0)
+  state = 'queued'
+  await ui.load()
+  ui.unmount()
+  assert.equal(ui.clock.pending(), 0)
+})
 
 const SYNCED_MESSAGE = '公网 IPv4 / IPv6 已同步'
 const NO_RESPONSE_MESSAGE = 'Agent 未响应公网 IP 同步，请确认 Agent 在线且为最新版本'

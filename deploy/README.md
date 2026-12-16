@@ -27,6 +27,29 @@ Use **Settings → Data backup** over HTTPS. Run a single panel process against 
 4. The panel writes and verifies a private `before-restore-*.vnbak` next to the database under `backups/` (normally `/data/backups/` in Docker) **before** replacing rows. The passphrase is the same as for the file being restored. A failed copy stops the operation. To roll back a completed restore, copy this file out of the data volume and use the same preview and restore flow. Move copies to secure storage and remove unneeded ones manually.
 5. Point the original subscription domain and Agent endpoint at the destination. Validate a subscription, Agent heartbeat and traffic totals before retiring the source. Online state, cached upstream content and pending probes are not transferred. Refresh external sources as needed. Subsequent writes on the original panel are not synchronized.
 
+## Docker Agent self-update
+
+**For operators**: deploy Panel and Agent images from the same trusted publisher. Check that the publisher enabled signing. Old Agents still serve traffic but cannot receive this command. Recreate each once with the new image, retaining the existing `AGENT_PANEL_URL`, `AGENT_SERVER_ID`, `AGENT_KEY`, networking and capabilities. Use the new Docker command on the Agent tab, or add `init: true`, `restart: unless-stopped` and an exclusive named volume at `/data` to your own Compose file before recreating it. Use one volume per Agent, writable and executable, never shared with Panel or other containers. Allow room for the active, rollback and temporary programs (about 150 MiB for current builds). No Docker socket, SSH credentials or extra listener is needed.
+
+After the first heartbeat, select an eligible server on **Servers** and confirm the exact target. It is the running panel's build, **not necessarily newer**: main builds display a commit hash, release builds a tag. Try one server first. Only explicitly queued tasks run. The panel distributes its own signed gzip bundles over the existing authenticated API; use HTTPS in production and allow streamed downloads (roughly 16 MiB per server, with a three-minute client deadline). Each wave has up to five servers. On failure, other already-dispatched upgrades continue, unsent tasks in that batch are cancelled. Retry manually after checking connectivity, disk space and signing keys. Restarting Panel drops its queue and display history; already staged Agents recover independently. Wait for a new heartbeat and check actual versions before resubmitting.
+
+Switching restarts the container and interrupts active connections. A failed download leaves the active process running. A crash or unconfirmed startup restores the last working binary on the next boot; a temporary watchdog terminates a hung trial after 120 seconds. The volume stores only signed executables and update bookkeeping. A confirmed volume version takes precedence even after replacing the Docker image. For emergency recovery or to change the signing key, recreate the Agent using a known-good image and a **fresh** update volume, keeping the original settings and old volume for recovery. Base dependencies, the image launcher and systemd installations still require a normal upgrade.
+
+**For publishers**: generate a random 32-byte Ed25519 seed **once** (`openssl rand -base64 32`) in a secure session. Save it privately as the GitHub Actions repository secret `AGENT_UPDATE_SEED`; protect your release tags, default branch and workflow edits. Do not put it in source control, image build args, logs or runtime environment. Both matrix jobs derive the same public verification key. The panel build runs `make agent-updates` and includes signed Linux amd64/arm64 programs. Unsigned builds still run but disable self-update. Changing the secret breaks trust with installed Agents. A signing-key compromise requires new trusted images and fresh volumes, not an in-band update.
+
+For a trusted local build, supply the seed via the environment for the signing step only. Use a short commit SHA or `vX.Y.Z` as `VERSION`:
+
+```sh
+VERSION=$(git rev-parse --short HEAD)
+PUBLIC_KEY=$(go run ./cmd/sign-agent-update public)
+make agent-updates VERSION="$VERSION" AGENT_UPDATE_PUBLIC_KEY="$PUBLIC_KEY"
+unset AGENT_UPDATE_SEED
+for name in panel agent; do
+  docker build -f "deploy/Dockerfile.$name" --build-arg APP_VERSION="$VERSION" \
+    --build-arg AGENT_UPDATE_PUBLIC_KEY="$PUBLIC_KEY" -t "vps-node-$name:latest" .
+done
+```
+
 ## install-agent.sh
 
 Binary install on a node server (run as root; get `SERVER_ID` and `AGENT_KEY` from the panel's Server detail page):

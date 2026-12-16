@@ -18,6 +18,7 @@ const props = withDefaults(
     rowKey: (row: T) => string | number
     loading?: boolean
     selectable?: boolean
+    canSelect?: (row: T) => boolean
     selected?: Array<string | number>
     sortKey?: string
     sortDir?: 'asc' | 'desc'
@@ -34,6 +35,7 @@ const props = withDefaults(
   {
     loading: false,
     selectable: false,
+    canSelect: undefined,
     draggable: false,
     selected: () => [],
     sortKey: undefined,
@@ -75,9 +77,9 @@ function dropRow(row: T) {
 const columnSpan = computed(() => props.columns.length + (props.selectable ? 1 : 0))
 
 const selectedSet = computed(() => new Set(props.selected))
-const rowKeys = computed(() => props.rows.map((row) => props.rowKey(row)))
+const rowKeys = computed(() => props.rows.filter((row) => props.canSelect?.(row) ?? true).map(props.rowKey))
 const allSelected = computed(
-  () => props.rows.length > 0 && rowKeys.value.every((key) => selectedSet.value.has(key)),
+  () => rowKeys.value.length > 0 && rowKeys.value.every((key) => selectedSet.value.has(key)),
 )
 const someSelected = computed(
   () => !allSelected.value && rowKeys.value.some((key) => selectedSet.value.has(key)),
@@ -151,6 +153,7 @@ function display(value: unknown): string {
             <input
               type="checkbox"
               aria-label="全选"
+              :disabled="!rowKeys.length"
               :checked="allSelected"
               :indeterminate="someSelected"
               @change="toggleAll(($event.target as HTMLInputElement).checked)"
@@ -256,6 +259,7 @@ function display(value: unknown): string {
                 <input
                   type="checkbox"
                   aria-label="选择行"
+                  :disabled="props.canSelect && !props.canSelect(row)"
                   :checked="selectedSet.has(props.rowKey(row))"
                   @click.stop
                   @change="toggleRow(props.rowKey(row), ($event.target as HTMLInputElement).checked)"

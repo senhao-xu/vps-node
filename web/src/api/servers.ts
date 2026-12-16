@@ -1,6 +1,8 @@
 import { request } from './http'
 import type {
   AgentKeyResult,
+  AgentUpdateRequest,
+  AgentUpdateResult,
   CreateServerInput,
   CreateServerResult,
   Paged,
@@ -19,6 +21,10 @@ export function listServers(params: { page?: number; pageSize?: number } = {}): 
 
 export function getServer(serverId: number): Promise<ServerDetail> {
   return request<ServerDetail>(`/api/servers/${serverId}`)
+}
+
+export function queueAgentUpdates(input: AgentUpdateRequest): Promise<AgentUpdateResult> {
+  return request<AgentUpdateResult>('/api/servers/agent-updates', { method: 'POST', body: input })
 }
 
 export function getServerTraffic(

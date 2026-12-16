@@ -14,6 +14,7 @@ import (
 
 	"vps-node/internal/agentclient"
 	"vps-node/internal/agentstate"
+	"vps-node/internal/agentupdate"
 	"vps-node/internal/config"
 	kernelsingbox "vps-node/internal/kernel/singbox"
 )
@@ -57,6 +58,7 @@ type Loop struct {
 	metrics  MetricsSource
 	logger   *slog.Logger
 	version  string
+	updates  *agentupdate.Manager
 	publicIP *PublicIPProvider
 
 	detections *DetectorRegistry
@@ -103,6 +105,7 @@ type LoopOptions struct {
 	Metrics    MetricsSource
 	Logger     *slog.Logger
 	Version    string
+	Updates    *agentupdate.Manager
 	PublicIP   *PublicIPProvider
 	Detections *DetectorRegistry
 }
@@ -125,6 +128,7 @@ func NewLoop(o LoopOptions) *Loop {
 		metrics:     o.Metrics,
 		logger:      o.Logger,
 		version:     o.Version,
+		updates:     o.Updates,
 		publicIP:    o.PublicIP,
 		detections:  o.Detections,
 		lastSeen:    map[kernelsingbox.Pair]kernelsingbox.Traffic{},
@@ -369,6 +373,7 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		UptimeSeconds:  m.UptimeSeconds,
 		LastApplyError: lastErr,
 	}
+	req.UpdateArch, req.UpdateStatus = l.updates.Report()
 	if probe && l.publicIP != nil {
 		l.publicIP.Invalidate()
 	}
@@ -390,6 +395,14 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	l.reconcileSeq(resp)
 	l.observeDetectionEpoch(resp.DetectionEpoch)
 	l.observePanelVersion(resp.PanelVersion)
+	if l.updates != nil && resp.OK {
+		if lastErr == "" && l.updates.Heartbeat(resp.ServerRevision) && l.nudgeHeartbeat != nil {
+			l.nudgeHeartbeat()
+		}
+		if task := resp.Update; task != nil {
+			l.updates.Start(ctx, task.TaskID, resp.PanelVersion, task.Manifest, l.client.DownloadUpdate, l.nudgeHeartbeat)
+		}
+	}
 	l.mu.Lock()
 	l.publicIPRefreshAckPending = false
 	if l.failedAttempts > 0 && resp.ServerRevision != l.lastFailedRevision {
@@ -480,6 +493,9 @@ func (l *Loop) syncPass(ctx context.Context) {
 		return
 	}
 	if resp.Config == nil || len(resp.Config.Singbox) == 0 {
+		if force && resp.Revision == 0 && resp.Status == "current" && l.updates != nil && l.updates.Applied(0) && l.nudgeHeartbeat != nil {
+			l.nudgeHeartbeat()
+		}
 		return
 	}
 	if !force && resp.Status != "updated" {
@@ -548,6 +564,9 @@ func (l *Loop) syncPass(ctx context.Context) {
 	l.retryFailedAfter = time.Time{}
 	l.mu.Unlock()
 	l.state.AppliedRevision = resp.Revision
+	if l.updates != nil && l.updates.Applied(resp.Revision) && l.nudgeHeartbeat != nil {
+		l.nudgeHeartbeat()
+	}
 	l.logger.Info("sing-box config applied", "revision", resp.Revision, "renderer", resp.RendererVersion)
 }
 

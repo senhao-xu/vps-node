@@ -13,13 +13,23 @@
 - `deploy/rebuild-dev.sh` (dev helper) must build both images **before** `docker rm -f`, and start the agent only after the panel passes its healthcheck and an HTTP probe — otherwise a failed build kills a running stack, or the agent's first config fetch hits a not-yet-listening panel and enters the retry loop. Run the agent container with `--init` (same as `agent.docker-compose.yml`) so `mtr-packet` cannot linger as a zombie.
 - Secrets never baked into images: config/tokens via env (`.env` file, gitignored + dockerignored) or mounted yaml. `.dockerignore` must cover `*.yaml` with tokens, `.env.*`, `*.db*`, `.git`, `.trellis`.
 - Panel Compose has no required variables. Only the separate Agent Compose requires `AGENT_PANEL_URL`, `AGENT_SERVER_ID` and `AGENT_KEY`; generate the key on the Server detail page first.
-- The agent is stateless: no `VOLUME`, no `AGENT_STATE_PATH`, no `agent-state` volume, no writable state dir in the systemd unit. Identity, batch-sequence resume points and applied revision all live on the panel; recreating the container/process with the same env reconnects and resumes. Do not reintroduce a state file/volume.
+- Agent business state remains stateless: no `AGENT_STATE_PATH`, no writable state dir in the systemd unit. The Docker-only `/data` update volume contains no identity, credentials, configuration, applied revision or sequence numbers. Resume points and identity are panel-owned.
 
 ## Container Process Model
 
-- The agent embeds sing-box in-process and forks no children, so the old zombie/reload-helper gotcha no longer exists. `init: true` in compose and `--init` in `rebuild-dev.sh` are harmless and remain recommended for general process hygiene.
+- The agent embeds sing-box in-process. Use Docker `--init` or Compose `init: true` for child reaping and trial watchdog support. There is no resident supervisor.
 - Applying a new revision stops the previous `box.Box` and starts a fresh one under a mutex; a failed start keeps the last applied revision and retries on the next sync (reported via heartbeat `last_apply_error`).
 - The embedded instance binds node listen ports directly, so the systemd unit needs `CAP_NET_BIND_SERVICE` for ports ≤1024.
+
+## Scenario: Signed Docker Agent upgrades
+
+1. **Scope:** Linux amd64/arm64, Docker image launcher plus a private executable mount at `/data`. Keep `--init --restart unless-stopped`. Never give the Agent Docker socket access.
+2. **Signatures:** `make agent-updates VERSION=... AGENT_UPDATE_PUBLIC_KEY=...` uses `AGENT_UPDATE_SEED` only at build time. `POST /api/servers/agent-updates` takes `{ids,target_version}`. The heartbeat carries optional `update_arch`, `update_status` and `update`; the Agent fetches `GET /api/agent/update/{taskID}` with its own credentials.
+3. **Contracts:** Only the signed running Panel build is offered. Sign `Manifest.Message()` (including protocol, OS, exact version, architecture, expanded size and SHA-256) with Ed25519. Stream one bounded gzip member. Check the signature and executable hash again before exec. The active volume version overrides the image until a clean volume is used. Preserve graceful shutdown accounting.
+4. **Validation/errors:** No trusted key or no mount → no capability. Missing bundle → not eligible. Admin submission `422` invalid IDs, `409` changed target/no eligible servers. Foreign downloads `404`. Up to five per wave, ten minutes; failure cancels undispatched tasks for that submission. Pending tasks are never backed up.
+5. **Good/base/bad:** Confirm after authenticated heartbeat plus initial kernel apply (revision zero may be empty). Unchanged version does nothing. Unsupported or corrupt packages must never replace the current program. Mark a trial before exec; restart an unconfirmed trial into the fallback, including after 120s watchdog timeout.
+6. **Tests:** Run `go test -race ./internal/agentupdate ./internal/agentclient ./internal/agentruntime ./internal/web`, UI tests, signed Docker switch/restart and timeout rollback. Check that no watchdog survives confirmation.
+7. **Wrong vs correct:** Never run a server-provided command or fetch an arbitrary URL. Bind the task to an authenticated server, use the fixed panel route and require a locally trusted signature.
 
 ## Operations
 

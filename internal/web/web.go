@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"vps-node/internal/adminauth"
+	"vps-node/internal/agentupdate"
 	"vps-node/internal/backup"
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
@@ -52,7 +53,8 @@ type Options struct {
 	// PanelVersion is the panel build version ("dev" when unknown); it is
 	// echoed on server DTOs and in agent heartbeat responses so version
 	// drift between agent and panel can be detected.
-	PanelVersion string
+	PanelVersion    string
+	LoadAgentBundle func(version, arch string) (agentupdate.Manifest, string, error)
 
 	AgentHeartbeatInterval time.Duration
 	AgentSyncInterval      time.Duration
@@ -106,6 +108,7 @@ type Handler struct {
 	panelVersion                  string
 
 	publicIPRefresh    publicIPRefreshTracker
+	agentUpdates       *agentUpdates
 	subCache           *subscriptionCache
 	events             *eventsBroker
 	eventsTickInterval time.Duration
@@ -168,6 +171,7 @@ func New(o Options) (http.Handler, error) {
 		agentSyncIntervalSeconds:      intervalSeconds(o.AgentSyncInterval, defaultSyncIntervalSeconds),
 		agentTrafficIntervalSeconds:   intervalSeconds(o.AgentTrafficInterval, defaultTrafficIntervalSeconds),
 		panelVersion:                  o.PanelVersion,
+		agentUpdates:                  newAgentUpdates(o),
 	}
 	if err := h.ensureAdmin(context.Background(), o.AdminUsername, o.AdminPassword); err != nil {
 		return nil, err
@@ -221,6 +225,7 @@ func intervalSeconds(d time.Duration, fallback int) int {
 
 func (h *Handler) registerAgentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/agent/heartbeat", h.requireAgent(h.handleAgentHeartbeat))
+	mux.HandleFunc("GET /api/agent/update/{taskID}", h.requireAgent(h.handleAgentUpdateDownload))
 	mux.HandleFunc("GET /api/agent/config", h.requireAgent(h.handleAgentConfig))
 	mux.HandleFunc("POST /api/agent/traffic", h.requireAgent(h.handleAgentTraffic))
 	mux.HandleFunc("POST /api/agent/devices", h.requireAgent(h.handleAgentDevices))
@@ -256,6 +261,7 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/servers", h.requireAdmin(h.handleServerList))
 	mux.HandleFunc("PUT /api/servers/order", h.requireAdmin(h.handleServerReorder))
 	mux.HandleFunc("POST /api/servers", h.requireAdmin(h.handleServerCreate))
+	mux.HandleFunc("POST /api/servers/agent-updates", h.requireAdmin(h.handleAgentUpdateQueue))
 	mux.HandleFunc("GET /api/servers/{id}", h.requireAdmin(h.handleServerGet))
 	mux.HandleFunc("PUT /api/servers/{id}", h.requireAdmin(h.handleServerUpdate))
 	mux.HandleFunc("DELETE /api/servers/{id}", h.requireAdmin(h.handleServerDelete))

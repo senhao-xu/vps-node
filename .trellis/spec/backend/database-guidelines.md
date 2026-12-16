@@ -122,7 +122,7 @@ On-demand refresh (the server detail "刷新" button) re-runs step 1 without wai
 
 ## Convention: Agent batch sequence is panel-owned (stateless agent)
 
-The agent persists **no** local state (`state_path` was removed). Batch sequence numbers are agent-memory only; the panel is the single source of truth.
+The agent persists **no business state** (`state_path` was removed). The Docker self-update volume holds only signed binaries and upgrade bookkeeping. Batch sequence numbers are agent-memory only; the panel is the single source of truth.
 
 - Resume point = `COALESCE(MAX(seq), 0)` of the agent's `traffic_batches` / `device_batches` / `visit_batches` rows (PK `(agent_id, seq)` makes this an index lookup). `handleAgentHeartbeat` returns `traffic_seq` / `device_seq` / `visit_seq`; the agent adopts `local = max(local, resume)` on every heartbeat.
 - Because the agent restarts at 0 and clamps up to the panel max, it can never re-issue a `seq` the panel already stored, so `(agent_id, seq)` dedup stays correct across restarts. An in-flight batch (local already ahead of the panel max) is protected by the `max`, so a retry reuses the same `seq` and is deduplicated.

@@ -237,6 +237,18 @@ export type TrafficQueryParams = {
 export type BillingCycle = 'monthly' | 'quarterly' | 'semiannual' | 'yearly' | 'one_time'
 export type TrafficAccounting = 'sum' | 'max'
 
+export type AgentUpdateState = 'queued' | 'downloading' | 'restarting' | 'success' | 'failed' | 'rolled_back' | 'cancelled'
+
+export type AgentUpdate = {
+  eligible: boolean
+  reason?: string
+  state?: AgentUpdateState
+  error?: string
+}
+
+export type AgentUpdateRequest = { ids: number[]; target_version: string }
+export type AgentUpdateResult = { queued: number; skipped: number }
+
 export type Server = {
   id: number
   name: string
@@ -266,6 +278,7 @@ export type Server = {
   disk_percent: number
   uptime_seconds: number
   agent_version: string
+  agent_update?: AgentUpdate
   /** Serving panel's build version; "dev" or empty means unknown (mismatch check skips it). */
   panel_version: string
   /** Last config-apply error reported via Agent heartbeat; empty string = no error. */

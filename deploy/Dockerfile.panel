@@ -25,10 +25,11 @@ COPY --from=ui /src/web/dist internal/webui/dist
 ARG TARGETOS
 ARG TARGETARCH
 ARG APP_VERSION=dev
+ARG AGENT_UPDATE_PUBLIC_KEY
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -tags embed_ui -trimpath -ldflags "-s -w -X main.panelVersion=${APP_VERSION}" -o /out/panel ./cmd/panel
+    go build -tags embed_ui -trimpath -ldflags "-s -w -X main.panelVersion=${APP_VERSION} -X vps-node/internal/agentupdate.publicKey=${AGENT_UPDATE_PUBLIC_KEY}" -o /out/panel ./cmd/panel
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH \
@@ -38,6 +39,7 @@ FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/panel /panel
 COPY --from=build /out/panel-healthcheck /panel-healthcheck
+COPY deploy/agent-updates/ /agent-updates/
 ENV PANEL_DB_PATH=/data/panel.db \
     PANEL_LISTEN=":8080"
 VOLUME /data

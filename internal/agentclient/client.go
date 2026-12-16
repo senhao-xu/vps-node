@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"vps-node/internal/agentupdate"
 )
 
 const (
@@ -73,14 +75,16 @@ func (e *APIError) Retryable() bool {
 }
 
 type HeartbeatRequest struct {
-	Version        string  `json:"version"`
-	CPUPercent     float64 `json:"cpu_percent"`
-	MemoryPercent  float64 `json:"memory_percent"`
-	DiskPercent    float64 `json:"disk_percent"`
-	UptimeSeconds  int64   `json:"uptime_seconds"`
-	LastApplyError string  `json:"last_apply_error,omitempty"`
-	PublicIP       string  `json:"public_ip,omitempty"`
-	PublicIPv6     string  `json:"public_ipv6,omitempty"`
+	UpdateArch     string              `json:"update_arch,omitempty"`
+	UpdateStatus   *agentupdate.Status `json:"update_status,omitempty"`
+	Version        string              `json:"version"`
+	CPUPercent     float64             `json:"cpu_percent"`
+	MemoryPercent  float64             `json:"memory_percent"`
+	DiskPercent    float64             `json:"disk_percent"`
+	UptimeSeconds  int64               `json:"uptime_seconds"`
+	LastApplyError string              `json:"last_apply_error,omitempty"`
+	PublicIP       string              `json:"public_ip,omitempty"`
+	PublicIPv6     string              `json:"public_ipv6,omitempty"`
 	// PublicIPv6ProbeFailed marks an inconclusive IPv6 lookup: the host has an
 	// IPv6 route but the probe could not confirm an address. It must not be
 	// read as "no IPv6".
@@ -92,14 +96,15 @@ type HeartbeatRequest struct {
 }
 
 type HeartbeatResponse struct {
-	OK                       bool  `json:"ok"`
-	ServerID                 int64 `json:"server_id"`
-	ServerRevision           int64 `json:"server_revision"`
-	HeartbeatIntervalSeconds int   `json:"heartbeat_interval_seconds"`
-	TrafficSeq               int64 `json:"traffic_seq"`
-	DeviceSeq                int64 `json:"device_seq"`
-	VisitSeq                 int64 `json:"visit_seq"`
-	DetectionEpoch           int64 `json:"detection_epoch"`
+	Update                   *UpdateTask `json:"update,omitempty"`
+	OK                       bool        `json:"ok"`
+	ServerID                 int64       `json:"server_id"`
+	ServerRevision           int64       `json:"server_revision"`
+	HeartbeatIntervalSeconds int         `json:"heartbeat_interval_seconds"`
+	TrafficSeq               int64       `json:"traffic_seq"`
+	DeviceSeq                int64       `json:"device_seq"`
+	VisitSeq                 int64       `json:"visit_seq"`
+	DetectionEpoch           int64       `json:"detection_epoch"`
 	// PanelVersion is the panel build version (optional extension field;
 	// empty or "dev" on builds without injection means unknown). Agents use
 	// it to warn about agent/panel version drift.
@@ -107,6 +112,11 @@ type HeartbeatResponse struct {
 	// RefreshPublicIP asks the agent to drop its cached public IP probe
 	// results, re-probe both address families and report them back.
 	RefreshPublicIP bool `json:"refresh_public_ip,omitempty"`
+}
+
+type UpdateTask struct {
+	TaskID   string               `json:"task_id"`
+	Manifest agentupdate.Manifest `json:"manifest"`
 }
 
 type UserNode struct {
@@ -286,6 +296,32 @@ func (c *Client) Heartbeat(ctx context.Context, req HeartbeatRequest) (*Heartbea
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (client *Client) DownloadUpdate(ctx context.Context, taskID string) (io.ReadCloser, error) {
+	if client.key == "" || !agentupdate.ValidTaskID(taskID) {
+		return nil, errors.New("invalid agent update request")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, client.base+"/api/agent/update/"+taskID, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+client.key)
+	request.Header.Set("Accept-Encoding", "identity")
+	download := &http.Client{
+		Transport:     client.hc.Transport,
+		Timeout:       3 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	response, err := download.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK || response.Header.Get("Content-Encoding") != "" {
+		response.Body.Close()
+		return nil, errors.New("unexpected update response")
+	}
+	return response.Body, nil
 }
 
 func (c *Client) Config(ctx context.Context, appliedRevision int64) (*ConfigResponse, error) {

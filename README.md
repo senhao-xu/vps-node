@@ -54,6 +54,8 @@ docker compose up -d
 3. Copy the ready-to-run `docker run` or binary install command and execute it on your VPS.
 4. Add protocol nodes to the server and authorize users.
 
+For [signed Docker Agent updates](deploy/README.md#docker-agent-self-update), select servers and confirm **Update Agent** on the Servers page. Existing containers need a one-time rebuild with a signing-enabled image, `--init --restart unless-stopped` and a private `panel-agent-data:/data` volume. Updates change the Agent program, not the base image, and interrupt existing connections during restart.
+
 ## Full backup and restore
 
 Use **Settings → Data backup** to export an encrypted `.vnbak` with a separate passphrase. The file contains credentials and a business identity key that can equal the original `PANEL_APP_KEY`. Store the file and passphrase separately. After initializing the destination administrator, preview and confirm the restore. Business data is replaced, while the destination administrator and deployment configuration stay local. See [migration and rollback](deploy/README.md#full-backup-and-restore).

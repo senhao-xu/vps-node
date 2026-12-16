@@ -38,11 +38,11 @@ const installTabItems: Array<{ value: InstallTab; label: string }> = [
 const panelOrigin = window.location.origin
 const installNotes: Record<InstallTab, string> = {
   binary: 'install 脚本随 release tarball 分发，脚本地址可按实际发布渠道替换；末尾注释为卸载命令。更新时重新执行安装命令即可覆盖升级。',
-  docker: '使用 host 网络模式，节点端口直接生效无需映射；--cap-add NET_RAW 供镜像内置的 mtr 回程探测使用；镜像从 ghcr.io 拉取。命令会先清理旧容器与镜像，更新时直接重新执行即可。',
+  docker: '从 ghcr.io 拉取镜像，使用 host 网络和 NET_RAW 回程探测权限。旧容器首次接入面板更新时需重建，执行前请保留自定义启动参数。命令会清理旧容器与镜像，并挂载 panel-agent-data 卷保存更新版本。后续可在服务器列表更新 Agent。',
 }
 const uninstallNotes: Record<InstallTab, string> = {
   binary: '停止并禁用 panel-agent 服务，移除 service 文件、二进制与 /etc/panel-agent 配置目录，彻底移除 Agent。',
-  docker: '依次停止并删除 panel-agent 容器，再删除本地镜像，彻底移除 Agent。',
+  docker: '停止并删除 panel-agent 容器及本地镜像，保留 panel-agent-data 更新卷。重装时将复用卷内已验证的版本。',
 }
 
 const { copied: commandCopied, copy: copyCmd } = useCopyFeedback()
@@ -99,7 +99,7 @@ async function copyAgentKey() {
         <dt>版本</dt>
         <dd class="mono">
           <span class="ver-inline">
-            v{{ server.agent.version || '—' }}
+            {{ server.agent.version || '—' }}
             <span
               v-if="agentVersionMismatch"
               class="ver-warn-wrap"

@@ -10,6 +10,7 @@ import (
 
 	"vps-node/internal/agentclient"
 	"vps-node/internal/agentruntime"
+	"vps-node/internal/agentupdate"
 	"vps-node/internal/config"
 	kernelsingbox "vps-node/internal/kernel/singbox"
 	"vps-node/internal/logx"
@@ -21,6 +22,9 @@ import (
 var agentVersion = "0.1.0"
 
 func main() {
+	if agentupdate.RunWatchdog() {
+		return
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "agent:", err)
 		os.Exit(1)
@@ -35,6 +39,13 @@ func run() error {
 	if *showVersion {
 		fmt.Println("panel-agent " + agentVersion)
 		return nil
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	updates, err := agentupdate.Boot(agentVersion, stop)
+	if err != nil {
+		return err
 	}
 
 	if _, err := os.Stat(*configPath); err != nil {
@@ -66,9 +77,6 @@ func run() error {
 		}
 	}()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	detections := agentruntime.NewDetectorRegistry()
 	detections.Register(agentruntime.NewIPDetector())
 	detections.Register(agentruntime.NewUnlockDetector())
@@ -93,6 +101,7 @@ func run() error {
 		Metrics:    agentruntime.NewMetricsCollector(),
 		Logger:     logger,
 		Version:    agentVersion,
+		Updates:    updates,
 		PublicIP:   agentruntime.NewPublicIPProvider(cfg.PublicIP, cfg.PublicIPv6, cfg.PublicIPURL, cfg.PublicIPv6URL),
 		Detections: detections,
 	})
