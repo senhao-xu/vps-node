@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 21
-- **Last Active**: 2026-12-10
+- **Total Sessions**: 22
+- **Last Active**: 2026-12-16
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~633 | Active |
+| `journal-1.md` | ~654 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 22 | 2026-12-16 | Docker Agent self-update and panel batch rollout | `b6a4479` | `main` |
 | 21 | 2026-12-10 | 订阅 Clash proxies 段对齐 Xboard 单行样式 | `bbb70d9` | `main` |
 | 20 | 2026-12-10 | 自动流量重置：审查设计点落地 | `2eda370` | `main` |
 | 19 | 2026-12-10 | 自动流量重置代码审查与修复 | `a328d0d` | `main` |

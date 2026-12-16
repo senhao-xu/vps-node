@@ -631,3 +631,24 @@ flag=clash-meta 订阅的 proxies 段改为 Xboard 风格一行一节点（subsc
 ### Status
 
 [OK] **Completed**
+
+
+## Session 22: Docker Agent self-update and panel batch rollout
+
+**Date**: 2026-12-16
+**Task**: Docker Agent self-update and panel batch rollout
+**Branch**: `main`
+
+### Summary
+
+Added signed updates via heartbeat with five-server waves and watchdog rollback. Verified Docker upgrade and timeout rollback, Go race and integration suites, and web checks. Publishing signed bundles requires AGENT_UPDATE_SEED.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b6a4479` | (see git log) |
+
+### Status
+
+[OK] **Completed**
