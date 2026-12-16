@@ -127,11 +127,13 @@ const selected = ref<Array<string | number>>([])
 const updateTarget = ref<{ request: AgentUpdateRequest; message: string } | null>(null)
 const submittingUpdate = ref(false)
 const updateError = ref('')
-const eligible = computed(() => filteredItems.value.filter(canUpdate))
 const selectedServers = computed(() => {
   const ids = new Set(selected.value)
-  return eligible.value.filter((server) => ids.has(server.id))
+  return filteredItems.value.filter((server) => ids.has(server.id))
 })
+const updateCandidates = computed(() =>
+  (selected.value.length ? selectedServers.value : filteredItems.value).filter(canUpdate),
+)
 const updatingCount = computed(() => items.value.filter(({ agent_update }) =>
   ['queued', 'downloading', 'restarting'].includes(agent_update?.state ?? ''),
 ).length)
@@ -140,7 +142,7 @@ function canUpdate(server: ServerItem) {
   return server.agent_update?.eligible === true
 }
 
-watch(eligible, () => {
+watch(filteredItems, () => {
   selected.value = selectedServers.value.map((server) => server.id)
 })
 
@@ -343,14 +345,19 @@ onBeforeUnmount(() => {
           role="status"
           class="text-secondary"
         >{{ updatingCount }} 台等待或更新中</span>
+        <span
+          v-if="selected.length > updateCandidates.length"
+          role="status"
+          class="text-secondary"
+        >已选 {{ selected.length }} 台，其中 {{ updateCandidates.length }} 台可更新</span>
         <button
           type="button"
           class="btn secondary"
-          :disabled="!eligible.length || submittingUpdate"
-          @click="requestUpdate(selectedServers.length ? selectedServers : eligible)"
+          :disabled="!updateCandidates.length || submittingUpdate"
+          @click="requestUpdate(updateCandidates)"
         >
           <Download :size="14" />
-          {{ selectedServers.length ? '更新选中' : filteredItems.length === items.length ? '更新全部' : '更新筛选结果' }} Agent（{{ selectedServers.length || eligible.length }}）
+          {{ selected.length ? '更新选中' : filteredItems.length === items.length ? '更新全部' : '更新筛选结果' }} Agent（{{ updateCandidates.length }}）
         </button>
         <button
           type="button"
@@ -487,8 +494,7 @@ onBeforeUnmount(() => {
               v-model="selected"
               type="checkbox"
               :value="srv.id"
-              :disabled="!canUpdate(srv)"
-              :aria-label="`选择 ${srv.name} 更新 Agent`"
+              :aria-label="`选择 ${srv.name}`"
               @click.stop
             >
             <span class="flag-badge">{{ regionCode(srv.region, srv.name) }}</span>
@@ -641,7 +647,6 @@ onBeforeUnmount(() => {
       <DataTable
         v-model:selected="selected"
         selectable
-        :can-select="canUpdate"
         :columns="columns"
         :rows="filteredItems"
         :row-key="(row) => row.id"

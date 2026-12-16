@@ -964,10 +964,35 @@ function updatePage(context, mocks = {}) {
     useRouter: () => ({}),
     fetchAllPages: async () => ({ items: [] }),
     ...mocks,
-  }, ['items', 'selected', 'selectedServers', 'query', 'eligible', 'requestUpdate', 'updateTarget', 'confirmUpdate',
+  }, ['items', 'selected', 'query', 'updateCandidates', 'requestUpdate', 'updateTarget', 'confirmUpdate',
     'updateError', 'updatingCount', 'load', 'onVisibilityChange'])
   return { ...ui, clock, document, unmount }
 }
+
+test('Server selection survives eligibility changes without targeting unselected Agents', async context => {
+  const ui = updatePage(context)
+  const server = { id: 1, name: 'HK', panel_version: 'v2', agent_update: { eligible: true } }
+  ui.items.value = [server, { ...server, id: 2, name: 'JP' }]
+  ui.selected.value = [1]
+  await tick()
+  assert.deepEqual(ui.updateCandidates.value.map(row => row.id), [1])
+
+  ui.items.value[0].agent_update = { eligible: false, reason: '版本已一致' }
+  await tick()
+  assert.deepEqual(ui.selected.value, [1])
+  assert.deepEqual(ui.updateCandidates.value, [])
+  ui.requestUpdate(ui.updateCandidates.value)
+  assert.equal(ui.updateTarget.value, null)
+  ui.selected.value = []
+  assert.deepEqual(ui.updateCandidates.value.map(row => row.id), [2])
+
+  const source = readFileSync(new URL('../src/pages/ServersPage.vue', import.meta.url), 'utf8')
+  assert.match(source, /v-model:selected="selected"\s+selectable/)
+  assert.match(source, /v-model="selected"\s+type="checkbox"/)
+  assert.doesNotMatch(source, /:can-select=|:disabled="!canUpdate\(srv\)"/)
+  assert.match(source, /:disabled="!updateCandidates.length \|\| submittingUpdate"/)
+  assert.match(source, /@click="requestUpdate\(updateCandidates\)"/)
+})
 
 test('Agent updates only send confirmed eligible IDs and the original target, even if the list changes', async context => {
   const requests = []
@@ -976,12 +1001,13 @@ test('Agent updates only send confirmed eligible IDs and the original target, ev
   const server = { id: 1, name: 'HK', panel_version: 'abcdef1', agent_update: { eligible: true } }
   ui.items.value = [server, { ...server, id: 2, name: 'JP' }, { ...server, id: 3, agent_update: undefined },
     { ...server, id: 4, agent_update: { eligible: false, reason: '离线' } }]
-  assert.deepEqual(ui.eligible.value.map(row => row.id), [1, 2])
+  assert.deepEqual(ui.updateCandidates.value.map(row => row.id), [1, 2])
   ui.selected.value = [1, 2, 3, 4]
   ui.query.value = 'HK'
   await tick()
-  assert.deepEqual(ui.selected.value, [1])
-  ui.requestUpdate(ui.selectedServers.value)
+  assert.deepEqual(ui.selected.value, [1, 3, 4])
+  assert.deepEqual(ui.updateCandidates.value.map(row => row.id), [1])
+  ui.requestUpdate(ui.updateCandidates.value)
   assert.match(ui.updateTarget.value.message, /HK.*abcdef1/)
   assert.match(ui.updateTarget.value.message, /中断/)
   assert.equal(requests.length, 0)
@@ -994,7 +1020,6 @@ test('Agent updates only send confirmed eligible IDs and the original target, ev
   assert.equal(ui.updateTarget.value, null)
   const source = readFileSync(new URL('../src/pages/ServersPage.vue', import.meta.url), 'utf8')
   assert.match(source, /@confirm="confirmUpdate"/)
-  assert.match(source, /:can-select="canUpdate"/)
   for (const row of ['row', 'srv']) assert.ok(source.includes(`@update="requestUpdate([${row}])"`))
 })
 
