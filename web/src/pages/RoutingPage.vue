@@ -12,6 +12,7 @@ import { listNodes } from '@/api/nodes'
 import { getCustomNodeEntries, listCustomNodes } from '@/api/customNodes'
 import { errorMessage } from '@/api/http'
 import { useToastStore } from '@/stores/toast'
+import { normalizeRoutingRules } from '@/utils/routing'
 import type {
   CustomNode,
   CustomNodeEntries,
@@ -101,6 +102,14 @@ function effectiveRulesetID(nodeID: number): number | null {
   return null
 }
 
+function normalizeRuleSet(rs: RoutingRuleSet): RoutingRuleSet {
+  return {
+    ...rs,
+    node_ids: Array.isArray(rs.node_ids) ? [...rs.node_ids] : [],
+    rules: normalizeRoutingRules(rs.rules),
+  }
+}
+
 async function refresh(silent = false): Promise<void> {
   if (!silent) loading.value = true
   try {
@@ -109,7 +118,7 @@ async function refresh(silent = false): Promise<void> {
       listNodes({ page: 1, pageSize: 100 }),
       listCustomNodes(),
     ])
-    ruleSets.value = items
+    ruleSets.value = items.map(normalizeRuleSet)
     nodes.value = nodePage.items
     customSources.value = sources.items.filter((source) => source.status === 'active')
     if (!silent) error.value = ''
@@ -164,7 +173,7 @@ function openEdit(rs: RoutingRuleSet): void {
   nodeIDs.value = [...rs.node_ids]
   policyModel.value = {
     default_exit: toRawExit(rs.default_exit),
-    rules: JSON.parse(JSON.stringify(rs.rules)) as RoutingRuleSet['rules'],
+    rules: normalizeRoutingRules(rs.rules),
   }
   formError.value = ''
   showForm.value = true

@@ -1578,6 +1578,52 @@ test('RuleEditor offers 拦截 for rule exits only and switches a rule to it', t
   assert.match(template, /需排在会命中同一流量的规则之前才会生效/)
 })
 
+test('normalizeRoutingRules fills omitted legacy matcher fields', () => {
+  const { normalizeRoutingRules } = loadModule('utils/routing')
+  assert.deepEqual(normalizeRoutingRules(null), [])
+  assert.deepEqual(normalizeRoutingRules([{ exit: { type: 'warp' }, rule_sets: ['openai'] }]), [{
+    exit: { type: 'warp' },
+    domains_suffix: [],
+    rule_sets: ['openai'],
+    geoip: [],
+    ip_cidr: [],
+    ip_is_private: false,
+  }])
+})
+
+test('RuleEditor tolerates legacy rules with omitted matcher arrays', t => {
+  const policyModel = ref({
+    default_exit: { type: 'direct' },
+    rules: [{ exit: { type: 'warp' }, rule_sets: ['openai'] }],
+  })
+  const ui = component(
+    t,
+    'routing/RuleEditor',
+    { nodeOptions: [], customSources: [], entriesBySource: {}, loadingEntriesFor: null },
+    {
+      toRaw,
+      defineModel: () => policyModel,
+    },
+    ['summary', 'csv', 'writeCsv', 'togglePreset', 'toggleGeoIP', 'hasRuleSet', 'hasGeoIP'],
+  )
+
+  const rule = policyModel.value.rules[0]
+  assert.equal(ui.summary(rule), '分类×1')
+  assert.equal(ui.csv(rule, 'domains_suffix'), '')
+  assert.equal(ui.csv(rule, 'ip_cidr'), '')
+  assert.equal(ui.hasRuleSet(rule, 'openai'), true)
+  assert.equal(ui.hasGeoIP(rule, 'cn'), false)
+
+  ui.togglePreset(rule, 'cn')
+  assert.deepEqual(rule.rule_sets, ['openai', 'cn'])
+  ui.toggleGeoIP(rule, 'us')
+  assert.deepEqual(rule.geoip, ['us'])
+
+  ui.writeCsv(rule, 'ip_cidr', '10.0.0.0/8')
+  assert.equal(ui.csv(rule, 'ip_cidr'), '10.0.0.0/8')
+  assert.equal(ui.summary(rule), '分类×2 + 地区×1 + IP×1')
+})
+
 test('WarpAccountsSection ignores stale poll snapshot while POST /probe is in flight and guards duplicate delete', async t => {
   toasts = []
   const clock = fakeClock()

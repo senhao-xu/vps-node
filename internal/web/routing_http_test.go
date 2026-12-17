@@ -163,6 +163,90 @@ func TestRuleSetLifecycleHTTP(t *testing.T) {
 	}
 }
 
+func TestRuleSetRulesCanonicalDTOHTTP(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	serverID := e.seedServer(t, "entry-server")
+	entryID := seedSSNode(t, e, cookie, serverID, "entry", 10001)
+
+	resp, body := e.do(t, "POST", "/api/routing-rulesets", map[string]any{
+		"name": "no-rules", "enabled": true, "node_ids": []int64{entryID},
+		"default_exit": directExitBody(),
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create ruleset without rules: %d %s", resp.StatusCode, body)
+	}
+	emptyID := int64(jsonMap(t, body)["id"].(float64))
+	rules, ok := jsonMap(t, body)["rules"].([]any)
+	if !ok || len(rules) != 0 {
+		t.Fatalf("omitted rules must echo []: %s", body)
+	}
+
+	sparseID := seedRuleSet(t, e, cookie, "sparse", []int64{entryID}, directExitBody(), []any{
+		map[string]any{"exit": warpExitBody(), "rule_sets": []any{"openai"}},
+	})
+	assertSparseRules := func(value any, raw string) {
+		t.Helper()
+		rules, ok := value.([]any)
+		if !ok || len(rules) != 1 {
+			t.Fatalf("expected one canonical rule: %s", raw)
+		}
+		rule := rules[0].(map[string]any)
+		for _, field := range []string{"domains_suffix", "geoip", "ip_cidr"} {
+			value, ok := rule[field]
+			if !ok {
+				t.Fatalf("rule missing %s: %s", field, raw)
+			}
+			items, ok := value.([]any)
+			if !ok || len(items) != 0 {
+				t.Fatalf("rule %s must be []: %s", field, raw)
+			}
+		}
+		if value, ok := rule["ip_is_private"]; !ok || value != false {
+			t.Fatalf("rule must carry ip_is_private=false: %s", raw)
+		}
+		sets, ok := rule["rule_sets"].([]any)
+		if !ok || len(sets) != 1 || sets[0] != "openai" {
+			t.Fatalf("rule must keep rule_sets: %s", raw)
+		}
+	}
+
+	resp, body = e.do(t, "GET", "/api/routing-rulesets", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list rulesets: %d %s", resp.StatusCode, body)
+	}
+	var listed any
+	for _, item := range jsonMap(t, body)["items"].([]any) {
+		rs := item.(map[string]any)
+		if int64(rs["id"].(float64)) == sparseID {
+			listed = rs["rules"]
+		}
+	}
+	assertSparseRules(listed, string(body))
+
+	if _, err := e.db.Exec(`UPDATE routing_rulesets SET rules = ? WHERE id = ?`,
+		`[{"exit":{"type":"warp"},"rule_sets":["openai"]}]`, sparseID); err != nil {
+		t.Fatalf("seed legacy sparse rules: %v", err)
+	}
+	resp, body = e.do(t, "GET", fmt.Sprintf("/api/routing-rulesets/%d", sparseID), nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get legacy sparse ruleset: %d %s", resp.StatusCode, body)
+	}
+	assertSparseRules(jsonMap(t, body)["rules"], string(body))
+
+	if _, err := e.db.Exec(`UPDATE routing_rulesets SET rules = ? WHERE id = ?`, `null`, emptyID); err != nil {
+		t.Fatalf("seed legacy null rules: %v", err)
+	}
+	resp, body = e.do(t, "GET", fmt.Sprintf("/api/routing-rulesets/%d", emptyID), nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get legacy null ruleset: %d %s", resp.StatusCode, body)
+	}
+	rules, ok = jsonMap(t, body)["rules"].([]any)
+	if !ok || len(rules) != 0 {
+		t.Fatalf("legacy null rules must echo []: %s", body)
+	}
+}
+
 func TestAgentConfigRuleSetRendering(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)

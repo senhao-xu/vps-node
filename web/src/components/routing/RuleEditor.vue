@@ -25,6 +25,8 @@ const emit = defineEmits<{
 
 const policy = defineModel<Pick<RoutingRuleSet, 'default_exit' | 'rules'>>('policy', { required: true })
 
+if (!Array.isArray(policy.value.rules)) policy.value.rules = []
+
 /** 与后端 internal/singbox/routing.go 的 allowlist 保持一致。 */
 const GEOSITE_PRESETS: Array<{ key: string; label: string }> = [
   { key: 'openai', label: 'OpenAI / ChatGPT' },
@@ -160,16 +162,41 @@ function move(index: number, delta: number): void {
   ;[rules[index], rules[target]] = [rules[target], rules[index]]
 }
 
+type RuleListField = 'domains_suffix' | 'rule_sets' | 'geoip' | 'ip_cidr'
+
+function ruleList(rule: RoutingRule, field: RuleListField): string[] {
+  const value = rule[field]
+  return Array.isArray(value) ? value : []
+}
+
+function ensureRuleList(rule: RoutingRule, field: RuleListField): string[] {
+  const value = rule[field]
+  if (Array.isArray(value)) return value
+  const next: string[] = []
+  rule[field] = next
+  return next
+}
+
 function togglePreset(rule: RoutingRule, key: string): void {
-  const at = rule.rule_sets.indexOf(key)
-  if (at >= 0) rule.rule_sets.splice(at, 1)
-  else rule.rule_sets.push(key)
+  const list = ensureRuleList(rule, 'rule_sets')
+  const at = list.indexOf(key)
+  if (at >= 0) list.splice(at, 1)
+  else list.push(key)
 }
 
 function toggleGeoIP(rule: RoutingRule, key: string): void {
-  const at = rule.geoip.indexOf(key)
-  if (at >= 0) rule.geoip.splice(at, 1)
-  else rule.geoip.push(key)
+  const list = ensureRuleList(rule, 'geoip')
+  const at = list.indexOf(key)
+  if (at >= 0) list.splice(at, 1)
+  else list.push(key)
+}
+
+function hasRuleSet(rule: RoutingRule, key: string): boolean {
+  return ruleList(rule, 'rule_sets').includes(key)
+}
+
+function hasGeoIP(rule: RoutingRule, key: string): boolean {
+  return ruleList(rule, 'geoip').includes(key)
 }
 
 /** managed 目标的节点 id 绑定（v-model 辅助）。 */
@@ -220,7 +247,7 @@ function csv(rule: RoutingRule, field: CsvField): string {
   if (entry && entry[field] !== undefined) {
     return entry[field]!
   }
-  return rule[field].join(', ')
+  return ruleList(rule, field).join(', ')
 }
 
 function writeCsv(rule: RoutingRule, field: CsvField, raw: string): void {
@@ -242,10 +269,14 @@ function syncCsvDraft(rule: RoutingRule, field: CsvField): void {
 
 function summary(rule: RoutingRule): string {
   const parts: string[] = []
-  if (rule.rule_sets.length > 0) parts.push(`分类×${rule.rule_sets.length}`)
-  if (rule.geoip.length > 0) parts.push(`地区×${rule.geoip.length}`)
-  if (rule.domains_suffix.length > 0) parts.push(`域名×${rule.domains_suffix.length}`)
-  if (rule.ip_cidr.length > 0) parts.push(`IP×${rule.ip_cidr.length}`)
+  const ruleSets = ruleList(rule, 'rule_sets')
+  const geoIP = ruleList(rule, 'geoip')
+  const domains = ruleList(rule, 'domains_suffix')
+  const cidrs = ruleList(rule, 'ip_cidr')
+  if (ruleSets.length > 0) parts.push(`分类×${ruleSets.length}`)
+  if (geoIP.length > 0) parts.push(`地区×${geoIP.length}`)
+  if (domains.length > 0) parts.push(`域名×${domains.length}`)
+  if (cidrs.length > 0) parts.push(`IP×${cidrs.length}`)
   if (rule.ip_is_private) parts.push('私网')
   return parts.length > 0 ? parts.join(' + ') : '未配置匹配条件'
 }
@@ -473,7 +504,7 @@ function entryOptionsFor(sourceID: number): Array<{ value: string; label: string
             :key="preset.key"
             type="button"
             class="preset-chip"
-            :class="{ active: rule.rule_sets.includes(preset.key) }"
+            :class="{ active: hasRuleSet(rule, preset.key) }"
             @click="togglePreset(rule, preset.key)"
           >
             {{ preset.label }}
@@ -488,7 +519,7 @@ function entryOptionsFor(sourceID: number): Array<{ value: string; label: string
             :key="preset.key"
             type="button"
             class="preset-chip"
-            :class="{ active: rule.geoip.includes(preset.key) }"
+            :class="{ active: hasGeoIP(rule, preset.key) }"
             @click="toggleGeoIP(rule, preset.key)"
           >
             {{ preset.label }}

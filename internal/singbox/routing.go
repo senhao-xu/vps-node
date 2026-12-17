@@ -37,11 +37,11 @@ type ExitTarget struct {
 // Matcher fields are OR-ed within a rule (sing-box semantics).
 type RuleSetRule struct {
 	Exit          ExitTarget `json:"exit"`
-	DomainsSuffix []string   `json:"domains_suffix,omitempty"`
-	RuleSets      []string   `json:"rule_sets,omitempty"`
-	GeoIP         []string   `json:"geoip,omitempty"`
-	IPCIDR        []string   `json:"ip_cidr,omitempty"`
-	IPIsPrivate   bool       `json:"ip_is_private,omitempty"`
+	DomainsSuffix []string   `json:"domains_suffix"`
+	RuleSets      []string   `json:"rule_sets"`
+	GeoIP         []string   `json:"geoip"`
+	IPCIDR        []string   `json:"ip_cidr"`
+	IPIsPrivate   bool       `json:"ip_is_private"`
 }
 
 // maxRuleSetRules caps each ruleset's ordered rule list.
@@ -146,7 +146,7 @@ func isEntryKeyShape(key string) bool {
 // presets and oversized lists are admin-facing validation errors.
 func ParseRuleSetRules(raw any) ([]RuleSetRule, error) {
 	if raw == nil {
-		return nil, nil
+		return []RuleSetRule{}, nil
 	}
 	list, ok := raw.([]any)
 	if !ok {
@@ -168,6 +168,18 @@ func ParseRuleSetRules(raw any) ([]RuleSetRule, error) {
 			if err := validateRuleMatchers(value, &rule, fmt.Sprintf("rules[%d]", i)); err != nil {
 				return nil, err
 			}
+		}
+		if rule.DomainsSuffix == nil {
+			rule.DomainsSuffix = []string{}
+		}
+		if rule.RuleSets == nil {
+			rule.RuleSets = []string{}
+		}
+		if rule.GeoIP == nil {
+			rule.GeoIP = []string{}
+		}
+		if rule.IPCIDR == nil {
+			rule.IPCIDR = []string{}
 		}
 		if len(rule.DomainsSuffix)+len(rule.RuleSets)+len(rule.GeoIP)+len(rule.IPCIDR) == 0 && !rule.IPIsPrivate {
 			return nil, fmt.Errorf("rules[%d] must carry at least one matcher", i)

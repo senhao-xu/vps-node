@@ -126,6 +126,56 @@ func TestParseRuleSetRulesMatrix(t *testing.T) {
 	}
 }
 
+func TestParseRuleSetRulesCanonicalJSON(t *testing.T) {
+	rules := mustRules(t, []any{
+		map[string]any{
+			"exit":      map[string]any{"type": "warp"},
+			"rule_sets": []any{"openai"},
+		},
+	})
+	body, err := json.Marshal(rules)
+	if err != nil {
+		t.Fatalf("marshal rules: %v", err)
+	}
+	var decoded []map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("unmarshal canonical rules: %v", err)
+	}
+	if len(decoded) != 1 {
+		t.Fatalf("expected one canonical rule, got %s", body)
+	}
+	rule := decoded[0]
+	for _, field := range []string{"domains_suffix", "geoip", "ip_cidr"} {
+		value, ok := rule[field]
+		if !ok {
+			t.Fatalf("canonical rule must include %s: %s", field, body)
+		}
+		items, ok := value.([]any)
+		if !ok || len(items) != 0 {
+			t.Fatalf("canonical rule %s must be an empty array: %s", field, body)
+		}
+	}
+	if value, ok := rule["ip_is_private"]; !ok || value != false {
+		t.Fatalf("canonical rule must include ip_is_private=false: %s", body)
+	}
+	sets, ok := rule["rule_sets"].([]any)
+	if !ok || len(sets) != 1 || sets[0] != "openai" {
+		t.Fatalf("canonical rule must keep rule_sets: %s", body)
+	}
+
+	empty, err := singbox.ParseRuleSetRules(nil)
+	if err != nil {
+		t.Fatalf("parse nil rules: %v", err)
+	}
+	emptyBody, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatalf("marshal nil rules: %v", err)
+	}
+	if string(emptyBody) != "[]" {
+		t.Fatalf("nil rules must marshal as [], got %s", emptyBody)
+	}
+}
+
 func TestRenderRuleOrderWithRuleSetsAndDNS(t *testing.T) {
 	entry := singbox.Node{
 		ID: 1, Protocol: singbox.ProtocolShadowsocks, Port: 10001,

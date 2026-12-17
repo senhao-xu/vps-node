@@ -34,10 +34,29 @@ func toRoutingRuleSetDTO(rs repo.RuleSetWithNodes) routingRuleSetDTO {
 		Position:    rs.Position,
 		NodeIDs:     rs.NodeIDs,
 		DefaultExit: json.RawMessage(rs.DefaultExit),
-		Rules:       json.RawMessage(rs.Rules),
+		Rules:       canonicalRuleSetRules(rs.Rules),
 		CreatedAt:   rfc3339(rs.CreatedAt),
 		UpdatedAt:   rfc3339(rs.UpdatedAt),
 	}
+}
+
+func canonicalRuleSetRules(raw string) json.RawMessage {
+	if raw == "" {
+		return json.RawMessage("[]")
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		return json.RawMessage(raw)
+	}
+	rules, err := singbox.ParseRuleSetRules(decoded)
+	if err != nil {
+		return json.RawMessage(raw)
+	}
+	canonical, err := json.Marshal(rules)
+	if err != nil {
+		return json.RawMessage(raw)
+	}
+	return canonical
 }
 
 func (h *Handler) handleRuleSetList(w http.ResponseWriter, r *http.Request) {
