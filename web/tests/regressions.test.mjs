@@ -1512,6 +1512,7 @@ test('RuleEditor preserves trailing commas/newlines while committing parsed entr
     {
       toRaw,
       defineModel: () => policyModel,
+      ...loadModule('utils/routing'),
     },
     ['csv', 'writeCsv', 'syncCsvDraft'],
   )
@@ -1545,6 +1546,7 @@ test('RuleEditor offers 拦截 for rule exits only and switches a rule to it', t
     {
       toRaw,
       defineModel: () => policyModel,
+      ...loadModule('utils/routing'),
     },
     ['exitKind', 'setExitKind', 'setDefaultExitKind', 'exitKindItems', 'defaultExitKindItems', 'exitLabel'],
   )
@@ -1579,12 +1581,28 @@ test('RuleEditor offers 拦截 for rule exits only and switches a rule to it', t
 })
 
 test('normalizeRoutingRules fills omitted legacy matcher fields', () => {
-  const { normalizeRoutingRules } = loadModule('utils/routing')
+  const { normalizeDefaultExit, normalizeRoutingExit, normalizeRoutingRules } = loadModule('utils/routing')
+  assert.deepEqual(normalizeRoutingExit(null), { type: 'direct' })
+  assert.deepEqual(normalizeRoutingExit(undefined), { type: 'direct' })
+  assert.deepEqual(normalizeRoutingExit({ type: 'unknown' }), { type: 'direct' })
+  assert.deepEqual(normalizeRoutingExit({ type: 'managed' }), { type: 'managed', node_id: 0 })
+  assert.deepEqual(normalizeRoutingExit({ type: 'managed', node_id: 5 }), { type: 'managed', node_id: 5 })
+  assert.deepEqual(normalizeRoutingExit({ type: 'custom', custom_node_id: 7 }), { type: 'custom', custom_node_id: 7, entry_key: '' })
+  assert.deepEqual(normalizeRoutingExit({ type: 'reject' }), { type: 'reject' })
+  assert.deepEqual(normalizeDefaultExit({ type: 'reject' }), { type: 'direct' })
   assert.deepEqual(normalizeRoutingRules(null), [])
   assert.deepEqual(normalizeRoutingRules([{ exit: { type: 'warp' }, rule_sets: ['openai'] }]), [{
     exit: { type: 'warp' },
     domains_suffix: [],
     rule_sets: ['openai'],
+    geoip: [],
+    ip_cidr: [],
+    ip_is_private: false,
+  }])
+  assert.deepEqual(normalizeRoutingRules([{ exit: null, domains_suffix: ['example.com'] }]), [{
+    exit: { type: 'direct' },
+    domains_suffix: ['example.com'],
+    rule_sets: [],
     geoip: [],
     ip_cidr: [],
     ip_is_private: false,
@@ -1603,6 +1621,7 @@ test('RuleEditor tolerates legacy rules with omitted matcher arrays', t => {
     {
       toRaw,
       defineModel: () => policyModel,
+      ...loadModule('utils/routing'),
     },
     ['summary', 'csv', 'writeCsv', 'togglePreset', 'toggleGeoIP', 'hasRuleSet', 'hasGeoIP'],
   )
@@ -1622,6 +1641,59 @@ test('RuleEditor tolerates legacy rules with omitted matcher arrays', t => {
   ui.writeCsv(rule, 'ip_cidr', '10.0.0.0/8')
   assert.equal(ui.csv(rule, 'ip_cidr'), '10.0.0.0/8')
   assert.equal(ui.summary(rule), '分类×2 + 地区×1 + IP×1')
+})
+
+test('RuleEditor repairs null default_exit and malformed rules during setup', t => {
+  const policyModel = ref({
+    default_exit: null,
+    rules: [null, { exit: null, rule_sets: ['openai'] }],
+  })
+  const ui = component(
+    t,
+    'routing/RuleEditor',
+    { nodeOptions: [], customSources: [], entriesBySource: {}, loadingEntriesFor: null },
+    {
+      toRaw,
+      defineModel: () => policyModel,
+      ...loadModule('utils/routing'),
+    },
+    ['summary', 'exitKind', 'defaultNodeID', 'defaultSourceID'],
+  )
+
+  assert.deepEqual(policyModel.value.default_exit, { type: 'direct' })
+  assert.equal(policyModel.value.rules.length, 2)
+  assert.deepEqual(policyModel.value.rules[0], {
+    exit: { type: 'direct' },
+    domains_suffix: [],
+    rule_sets: [],
+    geoip: [],
+    ip_cidr: [],
+    ip_is_private: false,
+  })
+  assert.deepEqual(policyModel.value.rules[1].exit, { type: 'direct' })
+  assert.deepEqual(policyModel.value.rules[1].rule_sets, ['openai'])
+  assert.equal(ui.defaultNodeID(), 0)
+  assert.equal(ui.defaultSourceID(), 0)
+})
+
+test('RuleEditor tolerates malformed custom entry caches', t => {
+  const policyModel = ref({
+    default_exit: { type: 'custom', custom_node_id: 1, entry_key: '' },
+    rules: [],
+  })
+  const ui = component(
+    t,
+    'routing/RuleEditor',
+    { nodeOptions: [], customSources: [], entriesBySource: { 1: { entries: null } }, loadingEntriesFor: null },
+    {
+      toRaw,
+      defineModel: () => policyModel,
+      ...loadModule('utils/routing'),
+    },
+    ['entryOptionsFor'],
+  )
+
+  assert.deepEqual(ui.entryOptionsFor(1), [])
 })
 
 test('WarpAccountsSection ignores stale poll snapshot while POST /probe is in flight and guards duplicate delete', async t => {

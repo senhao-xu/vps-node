@@ -247,6 +247,83 @@ func TestRuleSetRulesCanonicalDTOHTTP(t *testing.T) {
 	}
 }
 
+func TestRuleSetLegacyPayloadDTOHTTP(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	serverID := e.seedServer(t, "entry-server")
+	entryID := seedSSNode(t, e, cookie, serverID, "entry", 10001)
+	id := seedRuleSet(t, e, cookie, "legacy", []int64{entryID}, directExitBody(), []any{
+		map[string]any{"exit": warpExitBody(), "rule_sets": []any{"openai"}},
+	})
+
+	exitCases := []struct {
+		name     string
+		raw      string
+		wantType string
+	}{
+		{name: "null", raw: `null`, wantType: "direct"},
+		{name: "empty", raw: ``, wantType: "direct"},
+		{name: "invalid json", raw: `not-json`, wantType: "direct"},
+		{name: "array", raw: `[]`, wantType: "direct"},
+		{name: "reject", raw: `{"type":"reject"}`, wantType: "direct"},
+		{name: "partial managed", raw: `{"type":"managed"}`, wantType: "managed"},
+	}
+	for _, tc := range exitCases {
+		if _, err := e.db.Exec(`UPDATE routing_rulesets SET default_exit = ? WHERE id = ?`, tc.raw, id); err != nil {
+			t.Fatalf("seed %s default_exit: %v", tc.name, err)
+		}
+		resp, body := e.do(t, "GET", fmt.Sprintf("/api/routing-rulesets/%d", id), nil, cookie)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("get %s default_exit: %d %s", tc.name, resp.StatusCode, body)
+		}
+		exit, ok := jsonMap(t, body)["default_exit"].(map[string]any)
+		if !ok || exit["type"] != tc.wantType {
+			t.Fatalf("%s default_exit must be object type %q: %s", tc.name, tc.wantType, body)
+		}
+	}
+
+	// A malformed row must not break JSON encoding for the whole list.
+	if _, err := e.db.Exec(`UPDATE routing_rulesets SET default_exit = ? WHERE id = ?`, `not-json`, id); err != nil {
+		t.Fatalf("seed list default_exit: %v", err)
+	}
+	resp, body := e.do(t, "GET", "/api/routing-rulesets", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list malformed rulesets: %d %s", resp.StatusCode, body)
+	}
+	items := jsonMap(t, body)["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("list must keep the ruleset: %s", body)
+	}
+	if exit, ok := items[0].(map[string]any)["default_exit"].(map[string]any); !ok || exit["type"] != "direct" {
+		t.Fatalf("listed malformed default_exit must degrade to direct: %s", body)
+	}
+
+	ruleCases := []struct {
+		name    string
+		raw     string
+		wantLen int
+	}{
+		{name: "invalid json", raw: `not-json`, wantLen: 0},
+		{name: "object", raw: `{"exit":{"type":"direct"}}`, wantLen: 0},
+		{name: "null", raw: `null`, wantLen: 0},
+		{name: "sparse legacy", raw: `[{"exit":{"type":"warp"},"rule_sets":["openai"]}]`, wantLen: 1},
+		{name: "malformed element", raw: `[null]`, wantLen: 1},
+	}
+	for _, tc := range ruleCases {
+		if _, err := e.db.Exec(`UPDATE routing_rulesets SET rules = ? WHERE id = ?`, tc.raw, id); err != nil {
+			t.Fatalf("seed %s rules: %v", tc.name, err)
+		}
+		resp, body := e.do(t, "GET", fmt.Sprintf("/api/routing-rulesets/%d", id), nil, cookie)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("get %s rules: %d %s", tc.name, resp.StatusCode, body)
+		}
+		rules, ok := jsonMap(t, body)["rules"].([]any)
+		if !ok || len(rules) != tc.wantLen {
+			t.Fatalf("%s rules must be an array of %d: %s", tc.name, tc.wantLen, body)
+		}
+	}
+}
+
 func TestAgentConfigRuleSetRendering(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)

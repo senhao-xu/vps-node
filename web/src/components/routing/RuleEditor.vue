@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, toRaw } from 'vue'
+import { computed, ref, toRaw } from 'vue'
 import { Plus, Trash2 } from 'lucide-vue-next'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
 import type { RoutingExit, RoutingRule, RoutingRuleSet } from '@/api/types'
 import type { CustomNode, CustomNodeEntries } from '@/api/types'
+import { normalizeDefaultExit, normalizeRoutingRules } from '@/utils/routing'
 
 const props = defineProps<{
   /** 托管节点候选（active，全部节点）；由页面加载。 */
@@ -25,7 +26,17 @@ const emit = defineEmits<{
 
 const policy = defineModel<Pick<RoutingRuleSet, 'default_exit' | 'rules'>>('policy', { required: true })
 
-if (!Array.isArray(policy.value.rules)) policy.value.rules = []
+if (!policy.value || typeof policy.value !== 'object') {
+  policy.value = { default_exit: { type: 'direct' }, rules: [] }
+}
+policy.value.default_exit = normalizeDefaultExit(policy.value.default_exit)
+policy.value.rules = normalizeRoutingRules(policy.value.rules)
+
+const defaultExit = computed<RoutingExit>(() => normalizeDefaultExit(policy.value ? policy.value.default_exit : undefined))
+const rules = computed<RoutingRule[]>(() => {
+  const value = policy.value ? policy.value.rules : undefined
+  return Array.isArray(value) ? value : []
+})
 
 /** 与后端 internal/singbox/routing.go 的 allowlist 保持一致。 */
 const GEOSITE_PRESETS: Array<{ key: string; label: string }> = [
@@ -57,58 +68,95 @@ type ExitKind = 'direct' | 'warp' | 'managed' | 'custom' | 'reject'
 type DefaultExitKind = Exclude<ExitKind, 'reject'>
 
 function exitKind(exit: RoutingExit): ExitKind {
-  return exit.type
+  if (!exit || typeof exit !== 'object') return 'direct'
+  switch (exit.type) {
+    case 'direct':
+    case 'warp':
+    case 'managed':
+    case 'custom':
+    case 'reject':
+      return exit.type
+    default:
+      return 'direct'
+  }
 }
 
 function setExitKind(rule: RoutingRule, kind: ExitKind): void {
+  if (!rule || typeof rule !== 'object') return
   if (kind === 'managed') rule.exit = { type: 'managed', node_id: firstNodeID() }
   else if (kind === 'custom') rule.exit = { type: 'custom', custom_node_id: firstSourceID(), entry_key: firstEntryKey() }
   else if (kind === 'reject') rule.exit = { type: 'reject' }
   else rule.exit = { type: kind }
 }
 
+function ensurePolicy(): Pick<RoutingRuleSet, 'default_exit' | 'rules'> {
+  if (!policy.value || typeof policy.value !== 'object') {
+    policy.value = { default_exit: { type: 'direct' }, rules: [] }
+  }
+  return policy.value
+}
+
+function ensureRules(): RoutingRule[] {
+  const current = ensurePolicy()
+  if (!Array.isArray(current.rules)) current.rules = []
+  return current.rules
+}
+
+function currentDefaultExit(): RoutingExit {
+  const current = ensurePolicy()
+  current.default_exit = normalizeDefaultExit(current.default_exit)
+  return current.default_exit
+}
+
 /** 默认出口与规则出口共用除「拦截」外的类型；子选项复用同一组候选。 */
 function setDefaultExitKind(kind: DefaultExitKind): void {
-  if (kind === 'managed') policy.value.default_exit = { type: 'managed', node_id: firstNodeID() }
+  const current = ensurePolicy()
+  if (kind === 'managed') current.default_exit = { type: 'managed', node_id: firstNodeID() }
   else if (kind === 'custom') {
-    policy.value.default_exit = { type: 'custom', custom_node_id: firstSourceID(), entry_key: firstEntryKey() }
-  } else policy.value.default_exit = { type: kind }
+    current.default_exit = { type: 'custom', custom_node_id: firstSourceID(), entry_key: firstEntryKey() }
+  } else current.default_exit = { type: kind }
 }
 
 function defaultNodeID(): number {
-  return policy.value.default_exit.type === 'managed' ? policy.value.default_exit.node_id : 0
+  const exit = defaultExit.value
+  return exit.type === 'managed' ? exit.node_id : 0
 }
 
 function setDefaultNodeID(id: number): void {
-  if (policy.value.default_exit.type === 'managed') policy.value.default_exit.node_id = id
+  const exit = currentDefaultExit()
+  if (exit.type === 'managed') exit.node_id = id
 }
 
 function defaultSourceID(): number {
-  return policy.value.default_exit.type === 'custom' ? policy.value.default_exit.custom_node_id : 0
+  const exit = defaultExit.value
+  return exit.type === 'custom' ? exit.custom_node_id : 0
 }
 
 function setDefaultSourceID(id: number): void {
-  if (policy.value.default_exit.type === 'custom') {
-    policy.value.default_exit.custom_node_id = id
-    policy.value.default_exit.entry_key = ''
+  const exit = currentDefaultExit()
+  if (exit.type === 'custom') {
+    exit.custom_node_id = id
+    exit.entry_key = ''
     if (id > 0) emit('source-selected', id)
   }
 }
 
 function defaultEntryKey(): string {
-  return policy.value.default_exit.type === 'custom' ? policy.value.default_exit.entry_key : ''
+  const exit = defaultExit.value
+  return exit.type === 'custom' ? exit.entry_key : ''
 }
 
 function setDefaultEntryKey(key: string): void {
-  if (policy.value.default_exit.type === 'custom') policy.value.default_exit.entry_key = key
+  const exit = currentDefaultExit()
+  if (exit.type === 'custom') exit.entry_key = key
 }
 
 function firstNodeID(): number {
-  return props.nodeOptions.length > 0 ? props.nodeOptions[0].value : 0
+  return Array.isArray(props.nodeOptions) && props.nodeOptions.length > 0 ? props.nodeOptions[0].value : 0
 }
 
 function firstSourceID(): number {
-  return props.customSources.length > 0 ? props.customSources[0].id : 0
+  return Array.isArray(props.customSources) && props.customSources.length > 0 ? props.customSources[0].id : 0
 }
 
 function firstEntryKey(): string {
@@ -120,7 +168,8 @@ function firstEntryKey(): string {
 }
 
 function entriesFor(sourceID: number) {
-  return props.entriesBySource[sourceID]?.entries ?? []
+  const entries = props.entriesBySource?.[sourceID]?.entries
+  return Array.isArray(entries) ? entries : []
 }
 
 const exitKindItems: Array<{ value: ExitKind; label: string }> = [
@@ -140,8 +189,9 @@ const defaultExitKindItems: Array<{ value: DefaultExitKind; label: string }> = [
 ]
 
 function addRule(): void {
-  if (policy.value.rules.length >= 32) return
-  policy.value.rules.push({
+  const list = ensureRules()
+  if (list.length >= 32) return
+  list.push({
     exit: { type: 'direct' },
     domains_suffix: [],
     rule_sets: [],
@@ -152,24 +202,25 @@ function addRule(): void {
 }
 
 function removeRule(index: number): void {
-  policy.value.rules.splice(index, 1)
+  ensureRules().splice(index, 1)
 }
 
 function move(index: number, delta: number): void {
+  const list = ensureRules()
   const target = index + delta
-  if (target < 0 || target >= policy.value.rules.length) return
-  const rules = policy.value.rules
-  ;[rules[index], rules[target]] = [rules[target], rules[index]]
+  if (target < 0 || target >= list.length) return
+  ;[list[index], list[target]] = [list[target], list[index]]
 }
 
 type RuleListField = 'domains_suffix' | 'rule_sets' | 'geoip' | 'ip_cidr'
 
 function ruleList(rule: RoutingRule, field: RuleListField): string[] {
-  const value = rule[field]
+  const value = rule?.[field]
   return Array.isArray(value) ? value : []
 }
 
 function ensureRuleList(rule: RoutingRule, field: RuleListField): string[] {
+  if (!rule || typeof rule !== 'object') return []
   const value = rule[field]
   if (Array.isArray(value)) return value
   const next: string[] = []
@@ -201,32 +252,38 @@ function hasGeoIP(rule: RoutingRule, key: string): boolean {
 
 /** managed 目标的节点 id 绑定（v-model 辅助）。 */
 function managedNodeID(rule: RoutingRule): number {
-  return rule.exit.type === 'managed' ? rule.exit.node_id : 0
+  const exit = rule?.exit
+  return exit && typeof exit === 'object' && exit.type === 'managed' ? exit.node_id : 0
 }
 
 function setManagedNodeID(rule: RoutingRule, id: number): void {
-  if (rule.exit.type === 'managed') rule.exit.node_id = id
+  const exit = rule?.exit
+  if (exit && typeof exit === 'object' && exit.type === 'managed') exit.node_id = id
 }
 
 /** custom 目标的来源/线路绑定（v-model 辅助）。 */
 function customSourceID(rule: RoutingRule): number {
-  return rule.exit.type === 'custom' ? rule.exit.custom_node_id : 0
+  const exit = rule?.exit
+  return exit && typeof exit === 'object' && exit.type === 'custom' ? exit.custom_node_id : 0
 }
 
 function setCustomSourceID(rule: RoutingRule, id: number): void {
-  if (rule.exit.type === 'custom') {
-    rule.exit.custom_node_id = id
-    rule.exit.entry_key = ''
+  const exit = rule?.exit
+  if (exit && typeof exit === 'object' && exit.type === 'custom') {
+    exit.custom_node_id = id
+    exit.entry_key = ''
     if (id > 0) emit('source-selected', id)
   }
 }
 
 function customEntryKey(rule: RoutingRule): string {
-  return rule.exit.type === 'custom' ? rule.exit.entry_key : ''
+  const exit = rule?.exit
+  return exit && typeof exit === 'object' && exit.type === 'custom' ? exit.entry_key : ''
 }
 
 function setCustomEntryKey(rule: RoutingRule, key: string): void {
-  if (rule.exit.type === 'custom') rule.exit.entry_key = key
+  const exit = rule?.exit
+  if (exit && typeof exit === 'object' && exit.type === 'custom') exit.entry_key = key
 }
 
 type CsvField = 'domains_suffix' | 'ip_cidr'
@@ -243,7 +300,8 @@ function parseCsv(raw: string): string[] {
 
 function csv(rule: RoutingRule, field: CsvField): string {
   void draftTick.value
-  const entry = drafts.get(toRaw(rule))
+  const rawRule = toRaw(rule)
+  const entry = rawRule && typeof rawRule === 'object' ? drafts.get(rawRule) : undefined
   if (entry && entry[field] !== undefined) {
     return entry[field]!
   }
@@ -252,6 +310,7 @@ function csv(rule: RoutingRule, field: CsvField): string {
 
 function writeCsv(rule: RoutingRule, field: CsvField, raw: string): void {
   const rawRule = toRaw(rule)
+  if (!rawRule || typeof rawRule !== 'object') return
   const entry = drafts.get(rawRule) ?? {}
   entry[field] = raw
   drafts.set(rawRule, entry)
@@ -261,6 +320,7 @@ function writeCsv(rule: RoutingRule, field: CsvField, raw: string): void {
 
 function syncCsvDraft(rule: RoutingRule, field: CsvField): void {
   const rawRule = toRaw(rule)
+  if (!rawRule || typeof rawRule !== 'object') return
   const entry = drafts.get(rawRule)
   if (!entry || entry[field] === undefined) return
   delete entry[field]
@@ -277,14 +337,16 @@ function summary(rule: RoutingRule): string {
   if (geoIP.length > 0) parts.push(`地区×${geoIP.length}`)
   if (domains.length > 0) parts.push(`域名×${domains.length}`)
   if (cidrs.length > 0) parts.push(`IP×${cidrs.length}`)
-  if (rule.ip_is_private) parts.push('私网')
+  if (rule?.ip_is_private) parts.push('私网')
   return parts.length > 0 ? parts.join(' + ') : '未配置匹配条件'
 }
 
 function exitLabel(rule: RoutingRule): string {
-  const kind = exitKind(rule.exit)
+  const kind = exitKind(rule?.exit)
   if (kind === 'managed') {
-    const found = props.nodeOptions.find((option) => option.value === (rule.exit as { node_id: number }).node_id)
+    const exit = rule?.exit
+    const nodeID = exit && typeof exit === 'object' && exit.type === 'managed' ? exit.node_id : 0
+    const found = props.nodeOptions.find((option) => option.value === nodeID)
     return found ? found.label : '托管节点（未选）'
   }
   if (kind === 'reject') return '拦截'
@@ -294,7 +356,7 @@ function exitLabel(rule: RoutingRule): string {
 function sourceOptionsFor(): Array<{ value: number; label: string }> {
   return [
     { value: 0, label: '请选择自定义来源' },
-    ...props.customSources.map((source) => ({ value: source.id, label: source.name })),
+    ...(Array.isArray(props.customSources) ? props.customSources : []).map((source) => ({ value: source.id, label: source.name })),
   ]
 }
 
@@ -313,13 +375,13 @@ function entryOptionsFor(sourceID: number): Array<{ value: string; label: string
     <div class="field">
       <label>未命中规则的出口（默认出口）</label>
       <SegmentedControl
-        :model-value="policy.default_exit.type"
+        :model-value="defaultExit.type"
         :items="defaultExitKindItems"
         aria-label="默认出口"
         @update:model-value="setDefaultExitKind($event as DefaultExitKind)"
       />
       <div
-        v-if="policy.default_exit.type === 'managed'"
+        v-if="defaultExit.type === 'managed'"
         class="field sub-field"
       >
         <label for="default-node">出站节点</label>
@@ -331,7 +393,7 @@ function entryOptionsFor(sourceID: number): Array<{ value: string; label: string
           @update:model-value="setDefaultNodeID($event)"
         />
       </div>
-      <template v-if="policy.default_exit.type === 'custom'">
+      <template v-if="defaultExit.type === 'custom'">
         <div class="field sub-field">
           <label for="default-src">自定义线路来源</label>
           <AppSelect
@@ -379,7 +441,7 @@ function entryOptionsFor(sourceID: number): Array<{ value: string; label: string
       <button
         type="button"
         class="btn secondary small"
-        :disabled="policy.rules.length >= 32"
+        :disabled="rules.length >= 32"
         @click="addRule"
       >
         <Plus :size="12" />
@@ -388,13 +450,13 @@ function entryOptionsFor(sourceID: number): Array<{ value: string; label: string
     </div>
 
     <div
-      v-if="policy.rules.length === 0"
+      v-if="rules.length === 0"
       class="rules-empty"
     >
       未添加规则：全部流量走上方选择的默认出口。
     </div>
     <div
-      v-for="(rule, index) in policy.rules"
+      v-for="(rule, index) in rules"
       :key="index"
       class="rule-card"
     >
@@ -412,7 +474,7 @@ function entryOptionsFor(sourceID: number): Array<{ value: string; label: string
           <button
             type="button"
             class="btn secondary tiny"
-            :disabled="index === policy.rules.length - 1"
+            :disabled="index === rules.length - 1"
             @click="move(index, 1)"
           >
             ↓

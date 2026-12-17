@@ -27,26 +27,60 @@ type routingRuleSetDTO struct {
 }
 
 func toRoutingRuleSetDTO(rs repo.RuleSetWithNodes) routingRuleSetDTO {
+	nodeIDs := rs.NodeIDs
+	if nodeIDs == nil {
+		nodeIDs = []int64{}
+	}
 	return routingRuleSetDTO{
 		ID:          rs.ID,
 		Name:        rs.Name,
 		Enabled:     rs.Enabled,
 		Position:    rs.Position,
-		NodeIDs:     rs.NodeIDs,
-		DefaultExit: json.RawMessage(rs.DefaultExit),
+		NodeIDs:     nodeIDs,
+		DefaultExit: canonicalDefaultExit(rs.DefaultExit),
 		Rules:       canonicalRuleSetRules(rs.Rules),
 		CreatedAt:   rfc3339(rs.CreatedAt),
 		UpdatedAt:   rfc3339(rs.UpdatedAt),
 	}
 }
 
-func canonicalRuleSetRules(raw string) json.RawMessage {
+func canonicalDefaultExit(raw string) json.RawMessage {
+	direct := json.RawMessage(`{"type":"direct"}`)
 	if raw == "" {
-		return json.RawMessage("[]")
+		return direct
 	}
 	var decoded any
 	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		return direct
+	}
+	if _, ok := decoded.(map[string]any); !ok {
+		return direct
+	}
+	exit, err := singbox.ParseExitTarget(decoded)
+	if err != nil {
 		return json.RawMessage(raw)
+	}
+	if exit.Type == singbox.ExitReject {
+		return direct
+	}
+	canonical, err := json.Marshal(exit)
+	if err != nil {
+		return json.RawMessage(raw)
+	}
+	return canonical
+}
+
+func canonicalRuleSetRules(raw string) json.RawMessage {
+	empty := json.RawMessage("[]")
+	if raw == "" {
+		return empty
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		return empty
+	}
+	if _, ok := decoded.([]any); !ok {
+		return empty
 	}
 	rules, err := singbox.ParseRuleSetRules(decoded)
 	if err != nil {

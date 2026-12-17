@@ -12,7 +12,7 @@ import { listNodes } from '@/api/nodes'
 import { getCustomNodeEntries, listCustomNodes } from '@/api/customNodes'
 import { errorMessage } from '@/api/http'
 import { useToastStore } from '@/stores/toast'
-import { normalizeRoutingRules } from '@/utils/routing'
+import { normalizeDefaultExit, normalizeRoutingRules } from '@/utils/routing'
 import type {
   CustomNode,
   CustomNodeEntries,
@@ -106,6 +106,7 @@ function normalizeRuleSet(rs: RoutingRuleSet): RoutingRuleSet {
   return {
     ...rs,
     node_ids: Array.isArray(rs.node_ids) ? [...rs.node_ids] : [],
+    default_exit: normalizeDefaultExit(rs.default_exit),
     rules: normalizeRoutingRules(rs.rules),
   }
 }
@@ -144,12 +145,13 @@ async function loadEntries(sourceID: number): Promise<void> {
 /** 编辑回显：预取默认出口与规则里出现的自定义来源线路。 */
 function prefetchEntries(): void {
   const seen = new Set<number>()
-  if (policyModel.value.default_exit.type === 'custom') {
-    seen.add(policyModel.value.default_exit.custom_node_id)
-    void loadEntries(policyModel.value.default_exit.custom_node_id)
+  const defaultExit = policyModel.value?.default_exit
+  if (defaultExit?.type === 'custom') {
+    seen.add(defaultExit.custom_node_id)
+    void loadEntries(defaultExit.custom_node_id)
   }
-  for (const rule of policyModel.value.rules) {
-    if (rule.exit.type === 'custom' && !seen.has(rule.exit.custom_node_id)) {
+  for (const rule of policyModel.value?.rules ?? []) {
+    if (rule?.exit?.type === 'custom' && !seen.has(rule.exit.custom_node_id)) {
       seen.add(rule.exit.custom_node_id)
       void loadEntries(rule.exit.custom_node_id)
     }
@@ -170,7 +172,7 @@ function openEdit(rs: RoutingRuleSet): void {
   editing.value = rs
   name.value = rs.name
   enabled.value = rs.enabled
-  nodeIDs.value = [...rs.node_ids]
+  nodeIDs.value = Array.isArray(rs.node_ids) ? [...rs.node_ids] : []
   policyModel.value = {
     default_exit: toRawExit(rs.default_exit),
     rules: normalizeRoutingRules(rs.rules),
@@ -181,13 +183,14 @@ function openEdit(rs: RoutingRuleSet): void {
 }
 
 function toRawExit(exit: RoutingExit): RoutingExit {
-  return JSON.parse(JSON.stringify(exit)) as RoutingExit
+  return normalizeDefaultExit(exit)
 }
 
 function validate(): string {
   if (name.value.trim() === '') return '请输入策略名称'
   if (nodeIDs.value.length === 0) return '请至少绑定一个入站节点'
   const { default_exit: defaultExit, rules } = policyModel.value
+  if (!defaultExit || typeof defaultExit !== 'object') return '默认出口配置无效，请重新选择'
   if (defaultExit.type === 'managed' && (defaultExit as { node_id: number }).node_id < 1) {
     return '默认出口为托管节点时必须选择节点'
   }
@@ -197,6 +200,7 @@ function validate(): string {
   }
   for (let i = 0; i < rules.length; i++) {
     const rule = rules[i]
+    if (!rule || !rule.exit) return `第 ${i + 1} 条分流规则无效`
     const hasMatcher =
       rule.domains_suffix.length > 0 ||
       rule.rule_sets.length > 0 ||
