@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,11 +25,14 @@ func agentDigestOf(t *testing.T, dir string) string {
 	}
 	cmd := exec.Command("sh", filepath.Join(dir, "deploy", "agent-digest.sh"))
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(goBinary)+":"+os.Getenv("PATH"))
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("agent-digest.sh: %v\n%s", err, out)
+	// Only stdout is the digest. On a cold module cache `go list` inside the
+	// script downloads dependencies and reports that on stderr.
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("agent-digest.sh: %v\n%s", err, stderr.String())
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(stdout.String())
 }
 
 // copyTree copies a directory without following symbolic links.
