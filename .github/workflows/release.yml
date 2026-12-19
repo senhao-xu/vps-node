@@ -4,6 +4,9 @@ name: release
 # embedded) and panel-agent for every architecture, both standalone
 # installers and one SHA256SUMS. The one-line commands in the README download
 # from releases/latest/download, which resolves to the newest non-prerelease.
+#
+# Tags normally come from the release tag workflow, which starts this one for
+# the new tag; a tag pushed by hand triggers it as well.
 on:
   push:
     tags: ['v*']

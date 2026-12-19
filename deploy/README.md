@@ -5,7 +5,23 @@
 - `install-agent.sh` — idempotent agent installer (arch detection, release tarball download, config bootstrap, systemd enable). Usage below.
 - `release` Makefile target builds the Linux release archives for both binaries, copies both installers next to them and writes one `SHA256SUMS`: `panel-<version>-linux-{amd64,arm64}.tar.gz` (with the web UI embedded) and `panel-agent-<version>-linux-{amd64,arm64,386}.tar.gz`. `release-panel` and `release-agent` build only their own.
 - `agent-digest.sh` — prints the digest of everything compiled into panel-agent (its import graph plus `go.mod`/`go.sum`). Both binaries embed it: the panel reports an Agent as outdated — and only offers it a signed update — when its digest differs from the panel's, never merely because the version strings differ.
+- `next-version.sh` — prints the next `X.Y.Z` for the commit at HEAD from the conventional commits since the latest tag; the **release tag** workflow uses it to tag releases automatically.
 - `rebuild-dev.sh` — local dev helper (not a compose file) that rebuilds both panel and agent images and restarts both containers while preserving the `panel-data` volume.
+
+## Releases and version tags
+
+Nobody tags by hand: `.github/workflows/release-tag.yml` (release tag) does it after every push to `main`. It waits for the CI of that commit, then asks `deploy/next-version.sh` what the conventional commits since the latest `vX.Y.Z` tag call for:
+
+| Commits since the last tag | Next version |
+| --- | --- |
+| a `BREAKING CHANGE:` footer or `type!:` | major (`2.0.0`); minor while the major is 0 |
+| any `feat` | minor (`0.3.0`) |
+| any `fix` or `perf` | patch (`0.3.1`) |
+| only `docs`, `refactor`, `test`, `chore`, `ci`, `style`, `build`, ... | no tag |
+
+The highest bump wins. A new tag starts the binary release and both Docker image builds for that tag, so the images also get their `X.Y.Z` tag (`latest` keeps following `main`). Commits whose CI failed are not tagged and are released together with the next green push; a CI run cancelled by a newer push is not a failure, the newer push releases both. A push that must not release uses a non-release commit type, and several release-worthy commits pushed together become one tag.
+
+To override the automation, push a `v*` tag yourself: it triggers the same release and image workflows, and the next automatic tag continues from it.
 
 ## Docker images
 

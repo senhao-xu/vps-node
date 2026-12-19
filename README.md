@@ -76,6 +76,8 @@ make ui                 # build Vue frontend (web/dist)
 make build-embed        # build panel binary with embedded UI
 make release             # Linux release archives for panel & panel-agent (dist/)
 make test               # run Go unit tests
+# Pushes to main are released automatically: feat/fix commits create the next
+# vX.Y.Z tag (deploy/README.md#releases-and-version-tags)
 ```
 
 ## Documentation

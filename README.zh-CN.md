@@ -84,6 +84,8 @@ make ui                 # 构建 Vue 前端（web/dist）
 make build-embed        # 将前端静态资源内嵌进 panel 二进制
 make release             # 构建 panel 与 panel-agent 的 Linux release 包（dist/）
 make test               # 运行 Go 单元测试
+# 推送到 main 会自动发版：含 feat/fix 的推送会自动打下一个 vX.Y.Z tag
+# （见 deploy/README.md#releases-and-version-tags）
 ```
 
 ## 更多文档
