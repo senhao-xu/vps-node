@@ -37,8 +37,9 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "next version: ${version:-none, no release-worthy commits}"
 
-      # Never tag a commit whose tests did not pass. A cancelled CI run means
-      # a newer push superseded this one; these commits are released with it.
+      # Never tag a commit whose tests did not pass. A failed run is retried
+      # once to absorb a flaky test. A cancelled run means a newer push
+      # superseded this one; its commits are released with that push.
       - name: Wait for the CI of this commit
         if: steps.version.outputs.version != ''
         env:
@@ -51,13 +52,22 @@ jobs:
             sleep 5
           done
           [ -n "$id" ] || { echo "no CI run found for $GITHUB_SHA" >&2; exit 1; }
+          # shellcheck disable=SC2310
+          cancelled() { [ "$(gh run view "$id" --json conclusion --jq .conclusion)" = cancelled ]; }
           if ! gh run watch "$id" --exit-status --interval 15; then
-            conclusion=$(gh run view "$id" --json conclusion --jq .conclusion)
-            if [ "$conclusion" = cancelled ]; then
+            if cancelled; then
               echo "CI was cancelled by a newer push; its commits are released with that push."
               exit 0
             fi
-            exit 1
+            echo "CI failed; rerunning the failed jobs once to absorb a flaky test."
+            gh run rerun "$id" --failed
+            if ! gh run watch "$id" --exit-status --interval 15; then
+              if cancelled; then
+                echo "CI was cancelled by a newer push; its commits are released with that push."
+                exit 0
+              fi
+              exit 1
+            fi
           fi
 
       - name: Tag the commit

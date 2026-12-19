@@ -19,7 +19,7 @@ Nobody tags by hand: `.github/workflows/release-tag.yml` (release tag) does it a
 | any `fix` or `perf` | patch (`0.3.1`) |
 | only `docs`, `refactor`, `test`, `chore`, `ci`, `style`, `build`, ... | no tag |
 
-The highest bump wins. A new tag starts the binary release and both Docker image builds for that tag, so the images also get their `X.Y.Z` tag (`latest` keeps following `main`). Commits whose CI failed are not tagged and are released together with the next green push; a CI run cancelled by a newer push is not a failure, the newer push releases both. A push that must not release uses a non-release commit type, and several release-worthy commits pushed together become one tag.
+The highest bump wins. A new tag starts the binary release and both Docker image builds for that tag, so the images also get their `X.Y.Z` tag (`latest` keeps following `main`). A failed CI run is retried once to absorb a flaky test; commits whose CI still fails are not tagged and are released together with the next green push. A CI run cancelled by a newer push is not a failure, the newer push releases both. A push that must not release uses a non-release commit type, and several release-worthy commits pushed together become one tag.
 
 To override the automation, push a `v*` tag yourself: it triggers the same release and image workflows, and the next automatic tag continues from it.
 

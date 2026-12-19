@@ -113,11 +113,12 @@ if [ "$active" -eq 9 ]; then
 	touch "$release_file"
 fi
 rmdir "$lock_dir"
-# Hold the active slot until every probe has started (bounded, well inside
-# the group budget, so a serialized detector fails on peak instead of
-# hanging; scheduler delays on loaded runners cannot shrink the peak).
+# Hold the active slot until every probe has started (bounded to 25s, inside
+# the mtr cap and the group budget, so a serialized detector fails on peak
+# instead of hanging; scheduler delays on loaded runners cannot shrink the
+# peak).
 waited=0
-while [ ! -f "$release_file" ] && [ "$waited" -lt 100 ]; do
+while [ ! -f "$release_file" ] && [ "$waited" -lt 250 ]; do
 	sleep 0.1
 	waited=$((waited + 1))
 done

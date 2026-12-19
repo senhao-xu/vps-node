@@ -49,11 +49,19 @@ func httpProxyEcho(t *testing.T, proxyPort, echoPort int, payload []byte) {
 
 func httpProxyEchoWithAuth(t *testing.T, proxyPort, echoPort int, username, password string, payload []byte) {
 	t.Helper()
+	_ = httpProxyTunnel(t, proxyPort, echoPort, username, password, payload).Close()
+}
+
+// httpProxyTunnel opens an authenticated CONNECT tunnel through the proxy,
+// exchanges payload with the echo server and returns the connection still
+// open, so the caller decides when the tracked connection ends.
+func httpProxyTunnel(t *testing.T, proxyPort, echoPort int, username, password string, payload []byte) net.Conn {
+	t.Helper()
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", proxyPort), 3*time.Second)
 	if err != nil {
 		t.Fatalf("dial proxy: %v", err)
 	}
-	defer conn.Close()
+	t.Cleanup(func() { _ = conn.Close() })
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 
 	auth := base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
@@ -89,6 +97,7 @@ func httpProxyEchoWithAuth(t *testing.T, proxyPort, echoPort int, username, pass
 	if string(echo) != string(payload) {
 		t.Fatalf("echo mismatch %q", echo)
 	}
+	return conn
 }
 
 func TestRuntimeCountsRealTrafficPerUser(t *testing.T) {
@@ -121,7 +130,11 @@ func TestRuntimeCountsRealTrafficPerUser(t *testing.T) {
 	}()
 
 	payload := []byte("hello-embedded-traffic")
-	httpProxyEcho(t, proxyPort, echoPort, payload)
+	// The tunnel stays open until the devices were inspected: the tracker
+	// lists the source IPs of live connections only, so closing it first
+	// raced with the tracker's close handling.
+	tunnel := httpProxyTunnel(t, proxyPort, echoPort, "u-1", "p1", payload)
+	defer tunnel.Close()
 
 	pair := Pair{UserID: 1, NodeID: 7}
 	want := int64(len(payload))
@@ -142,4 +155,5 @@ func TestRuntimeCountsRealTrafficPerUser(t *testing.T) {
 	if !hasIP(device, "127.0.0.1") {
 		t.Fatalf("expected source ip to be tracked, got %+v", snapshot.Devices)
 	}
+	_ = tunnel.Close()
 }
