@@ -206,6 +206,10 @@ export type Visit = {
   upload: number
   download: number
   created_at: string
+  /** Service display name (e.g. "Telegram"); only present when dest_host is an IP inside a known service range. */
+  service?: string
+  /** Service range key (e.g. "telegram"); always paired with `service`. */
+  service_key?: string
 }
 
 export type TopHost = {
@@ -214,6 +218,11 @@ export type TopHost = {
   upload: number
   download: number
   total: number
+  /** Merged service row only; `dest_host` is then the placeholder key `service:<service_key>`. */
+  service?: string
+  service_key?: string
+  /** Member IPs folded into a merged service row, ordered by the current metric. */
+  hosts?: string[]
 }
 
 export type TrafficPoint = {

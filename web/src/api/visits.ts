@@ -6,6 +6,8 @@ export interface VisitListParams {
   serverId?: number
   nodeId?: number
   host?: string
+  /** Service range key; restricts the list to IP records inside that service's ranges. */
+  service?: string
   from?: string | null
   to?: string | null
   page?: number
@@ -30,6 +32,7 @@ function listQuery(params: VisitListParams) {
     server_id: params.serverId,
     node_id: params.nodeId,
     host: params.host,
+    service: params.service,
     from: params.from,
     to: params.to,
     page: params.page,

@@ -620,6 +620,16 @@ test('binary uninstall removes the systemd unit, binary and config dir', () => {
   }
 })
 
+// TopHostsRank 的 select 事件携带整行 TopHost，不再只是域名字符串。
+const topRow = (overrides = {}) => ({
+  dest_host: 'a.example', hits: 5, upload: 10, download: 90, total: 100, ...overrides,
+})
+// /api/visits/top 的合并服务行：dest_host 是占位键，不是主机名。
+const serviceRow = (overrides = {}) => topRow({
+  dest_host: 'service:telegram', service: 'Telegram', service_key: 'telegram',
+  hosts: ['149.154.167.51', '149.154.167.91'], ...overrides,
+})
+
 test('UserVisits drills down from top host to filtered records and resets on user switch', async t => {
   const visitCalls = []
   const topCalls = []
@@ -668,7 +678,7 @@ test('UserVisits drills down from top host to filtered records and resets on use
 
   // Selecting a ranked host jumps to the records tab with host filter applied,
   // while keeping the card header's overall user record total intact.
-  ui.selectHost('a.example')
+  ui.selectHost(topRow())
   assert.equal(ui.activeTab.value, 'records')
   assert.equal(ui.hostFilter.value, 'a.example')
   assert.equal(ui.appliedHost.value, 'a.example')
@@ -740,6 +750,316 @@ test('TopHostsRank handles zero-byte historical hosts without NaN', t => {
   ui.props.metric = 'hits'
   assert.equal(ui.barPercent(zeroHost), 100)
   assert.equal(ui.hostShare(zeroHost), '100%')
+})
+
+test('UserVisits drills down from a merged service row and restores the unfiltered list on clear', async t => {
+  const visitCalls = []
+  const ui = component(
+    t,
+    'user/UserVisits',
+    { userId: 10 },
+    {
+      useId: () => 'uv-service',
+      onMounted: () => {},
+      onUnmounted: () => {},
+      formatBytes: v => `${v} B`,
+      formatDateTime: () => '',
+      formatRelative: () => '',
+      getTopHosts: async () => ({ items: [] }),
+      getUserVisits: (userId, params) => {
+        const pending = deferred()
+        visitCalls.push({ userId, params, ...pending })
+        return pending.promise
+      },
+    },
+    [
+      'activeTab', 'hostFilter', 'appliedHost', 'appliedService', 'activeKey', 'filterTitle',
+      'emptyText', 'page', 'total', 'overallTotal', 'headerCount', 'items',
+      'reload', 'selectHost', 'clearServiceFilter', 'onSearch',
+    ],
+  )
+
+  ui.reload()
+  visitCalls[0].resolve({ items: [], total: 42 })
+  await tick()
+  assert.equal(ui.overallTotal.value, 42)
+  assert.equal(ui.activeKey.value, '')
+
+  // A merged row filters by its service_key; the placeholder dest_host never
+  // reaches the API and a service-scoped total is not the user's overall total.
+  ui.selectHost(serviceRow())
+  assert.equal(ui.activeTab.value, 'records')
+  assert.deepEqual(ui.appliedService.value, { key: 'telegram', name: 'Telegram' })
+  assert.equal(ui.appliedHost.value, '')
+  assert.equal(ui.hostFilter.value, '')
+  assert.equal(ui.activeKey.value, 'service:telegram')
+  assert.equal(visitCalls[1].params.service, 'telegram')
+  assert.equal(visitCalls[1].params.host, undefined)
+  visitCalls[1].resolve({ items: [], total: 7 })
+  await tick()
+  assert.equal(ui.total.value, 7)
+  assert.equal(ui.headerCount.value, 42)
+  assert.match(ui.filterTitle.value, /已按服务 Telegram 筛选/)
+  assert.match(ui.emptyText.value, /「Telegram」/)
+
+  // Clearing through the chip restores the unfiltered list.
+  ui.clearServiceFilter()
+  assert.equal(ui.appliedService.value, null)
+  assert.equal(ui.activeKey.value, '')
+  assert.equal(ui.page.value, 1)
+  assert.equal(visitCalls[2].params.service, undefined)
+  assert.equal(visitCalls[2].params.host, undefined)
+  visitCalls[2].resolve({ items: [], total: 42 })
+  await tick()
+  assert.equal(ui.headerCount.value, 42)
+
+  // A merged row must never leak its placeholder into a host filter, and a
+  // plain row selected afterwards replaces the service filter.
+  ui.selectHost(serviceRow())
+  visitCalls[3].resolve({ items: [], total: 7 })
+  ui.selectHost(topRow())
+  assert.equal(ui.appliedService.value, null)
+  assert.equal(ui.appliedHost.value, 'a.example')
+  assert.equal(ui.activeKey.value, 'a.example')
+  assert.equal(visitCalls[4].params.service, undefined)
+  assert.equal(visitCalls[4].params.host, 'a.example')
+  visitCalls[4].resolve({ items: [], total: 5 })
+
+  // A domain search replaces the service filter instead of AND-ing with it
+  // (a record cannot be both a domain and a service IP).
+  ui.selectHost(serviceRow())
+  visitCalls[5].resolve({ items: [], total: 7 })
+  ui.hostFilter.value = 'b.example'
+  ui.onSearch()
+  assert.equal(ui.appliedService.value, null)
+  assert.equal(ui.activeKey.value, 'b.example')
+  assert.equal(visitCalls[6].params.service, undefined)
+  assert.equal(visitCalls[6].params.host, 'b.example')
+  visitCalls[6].resolve({ items: [], total: 3 })
+
+  // Switching users drops the service filter with the host filter and
+  // discards the stale service-scoped response.
+  ui.selectHost(serviceRow())
+  const staleCall = visitCalls[7]
+  ui.props.userId = 20
+  await tick()
+  assert.equal(ui.activeTab.value, 'top')
+  assert.equal(ui.appliedService.value, null)
+  assert.equal(ui.activeKey.value, '')
+  staleCall.resolve({ items: [{ id: 99, dest_host: '149.154.167.51' }], total: 999 })
+  await tick()
+  assert.equal(ui.items.value.length, 0)
+  assert.equal(visitCalls[8].userId, 20)
+  assert.equal(visitCalls[8].params.service, undefined)
+  visitCalls[8].resolve({ items: [{ id: 2, dest_host: 'b.example' }], total: 3 })
+  await tick()
+  assert.equal(ui.headerCount.value, 3)
+})
+
+test('VisitsPage drills down by service, toggles the active row off and resets with the other filters', async t => {
+  const visitCalls = []
+  // The helper resolves ../src/components/<name>.vue, so ../pages/<Name>
+  // reaches a page the same way the LoginPage and ServersPage tests do.
+  const ui = component(t, '../pages/VisitsPage', {}, {
+    useId: () => 'vp-service',
+    onMounted: () => {},
+    onUnmounted: () => {},
+    errorMessage: err => String(err),
+    isoToLocalInput: () => '',
+    localInputToIso: () => null,
+    formatBytes: v => `${v} B`,
+    formatDateTime: () => '',
+    avatarColor: () => '',
+    nameInitials: () => '',
+    listVisits: params => {
+      const pending = deferred()
+      visitCalls.push({ params, ...pending })
+      return pending.promise
+    },
+    getTopHosts: async () => ({ items: [] }),
+    listUsers: async () => ({ items: [] }),
+    listServers: async () => ({ items: [] }),
+    listNodes: async () => ({ items: [] }),
+    fetchAllPages: async () => ({ items: [] }),
+  }, [
+    'activeTab', 'hostFilter', 'appliedService', 'activeKey', 'hasFilters', 'filterTitle',
+    'emptyText', 'page', 'pickHost', 'clearServiceFilter', 'clearHostFilter', 'onHostSearch',
+    'resetFilters',
+  ])
+
+  // Selecting the merged row applies the service filter and drops the host filter.
+  ui.hostFilter.value = 'a.example'
+  ui.pickHost(serviceRow())
+  assert.equal(ui.appliedService.value.key, 'telegram')
+  assert.equal(ui.hostFilter.value, '')
+  assert.equal(ui.activeKey.value, 'service:telegram')
+  assert.equal(ui.hasFilters.value, true)
+  assert.equal(ui.activeTab.value, 'records')
+  assert.equal(visitCalls[0].params.service, 'telegram')
+  assert.equal(visitCalls[0].params.host, undefined)
+  visitCalls[0].resolve({ items: [], total: 0 })
+  await tick()
+
+  // This page toggles: clicking the applied row again clears the filter.
+  ui.pickHost(serviceRow())
+  assert.equal(ui.appliedService.value, null)
+  assert.equal(ui.activeKey.value, '')
+  assert.equal(visitCalls[1].params.service, undefined)
+  visitCalls[1].resolve({ items: [], total: 0 })
+  await tick()
+
+  // A plain row switches back to the host filter, and toggles the same way.
+  ui.pickHost(serviceRow())
+  visitCalls[2].resolve({ items: [], total: 0 })
+  ui.pickHost(topRow())
+  assert.equal(ui.appliedService.value, null)
+  assert.equal(ui.hostFilter.value, 'a.example')
+  assert.equal(ui.activeKey.value, 'a.example')
+  assert.equal(visitCalls[3].params.service, undefined)
+  assert.equal(visitCalls[3].params.host, 'a.example')
+  visitCalls[3].resolve({ items: [], total: 0 })
+  ui.pickHost(topRow())
+  assert.equal(ui.hostFilter.value, '')
+  assert.equal(ui.activeKey.value, '')
+  visitCalls[4].resolve({ items: [], total: 0 })
+
+  // The service chip, a domain search and 重置 all drop the service filter.
+  ui.pickHost(serviceRow())
+  visitCalls[5].resolve({ items: [], total: 0 })
+  ui.clearServiceFilter()
+  assert.equal(ui.appliedService.value, null)
+  assert.equal(ui.activeKey.value, '')
+  visitCalls[6].resolve({ items: [], total: 0 })
+  ui.pickHost(serviceRow())
+  visitCalls[7].resolve({ items: [], total: 0 })
+  ui.hostFilter.value = 'b.example'
+  ui.onHostSearch()
+  assert.equal(ui.appliedService.value, null)
+  assert.equal(ui.activeKey.value, 'b.example')
+  visitCalls[8].resolve({ items: [], total: 0 })
+  ui.pickHost(serviceRow())
+  visitCalls[9].resolve({ items: [], total: 0 })
+  ui.resetFilters()
+  assert.equal(ui.appliedService.value, null)
+  assert.equal(ui.activeKey.value, '')
+  assert.equal(ui.hasFilters.value, false)
+  assert.equal(visitCalls[10].params.service, undefined)
+  visitCalls[10].resolve({ items: [], total: 0 })
+  await tick()
+  assert.match(ui.emptyText.value, /^没有符合条件的访问记录$/)
+})
+
+test('TopHostsRank labels merged service rows and keeps the placeholder key for identity', t => {
+  const merged = serviceRow({ hosts: Array.from({ length: 25 }, (_, i) => `149.154.167.${i + 1}`) })
+  const plain = topRow()
+  const ui = component(
+    t,
+    'TopHostsRank',
+    { items: [merged, plain], metric: 'traffic', rangeDays: 1, layout: 'list' },
+    { exports: {}, formatBytes: v => `${v} B` },
+    ['displayName', 'memberCount', 'memberTitle', 'hostTooltip', 'isActive'],
+  )
+
+  assert.equal(ui.displayName(merged), 'Telegram')
+  assert.equal(ui.displayName(plain), 'a.example')
+  assert.equal(ui.memberCount(merged), 25)
+  assert.equal(ui.memberCount(plain), 0)
+  assert.equal(ui.memberCount(serviceRow({ hosts: undefined })), 0)
+
+  // The title lists at most 20 member IPs and says how many were left out.
+  const lines = ui.memberTitle(merged).split('\n')
+  assert.equal(lines.length, 22)
+  assert.equal(lines[0], '包含的 IP：')
+  assert.equal(lines[1], '149.154.167.1')
+  assert.equal(lines[20], '149.154.167.20')
+  assert.match(lines[21], /其余 5 个/)
+  const short = ui.memberTitle(serviceRow()).split('\n')
+  assert.deepEqual(short, ['包含的 IP：', '149.154.167.51', '149.154.167.91'])
+
+  // The placeholder key must never surface in the row tooltip.
+  assert.doesNotMatch(ui.hostTooltip(merged), /service:/)
+  assert.match(ui.hostTooltip(merged), /^Telegram · 5 次/)
+  assert.match(ui.hostTooltip(plain), /^a\.example · 5 次/)
+
+  // Highlight still compares against dest_host, so the placeholder key works.
+  ui.props.activeKey = 'service:telegram'
+  assert.equal(ui.isActive(merged), true)
+  assert.equal(ui.isActive(plain), false)
+  ui.props.activeKey = 'a.example'
+  assert.equal(ui.isActive(merged), false)
+  assert.equal(ui.isActive(plain), true)
+
+  // The template has to consume these helpers rather than the raw dest_host.
+  const source = readFileSync(new URL('../src/components/TopHostsRank.vue', import.meta.url), 'utf8')
+  assert.match(source, /activeKey\?: string/)
+  assert.doesNotMatch(source, /activeHost/)
+  assert.match(source, /\(e: 'select', host: TopHost\): void/)
+  assert.match(source, /:key="host\.dest_host"/)
+  assert.match(source, /:aria-pressed="isActive\(host\)"/)
+  assert.match(source, /@click="emit\('select', host\)"/)
+  assert.match(source, /:title="hostTooltip\(host\)"/)
+  assert.match(source, /class="host-name mono">\{\{ displayName\(host\) \}\}/)
+  assert.match(source, /v-if="memberCount\(host\) > 0"\s+class="meta-members mono"\s+:title="memberTitle\(host\)"\s*>\{\{ memberCount\(host\) \}\} 个 IP</)
+})
+
+test('VisitTargetCell renders host:port and labels only rows that carry a service', t => {
+  const cell = (host, port, service) =>
+    component(t, 'VisitTargetCell', { host, port, service }, {}, ['address'])
+  assert.equal(cell('149.154.167.51', 443).address.value, '149.154.167.51:443')
+  assert.equal(cell('2001:b28:f23d::5', 443).address.value, '[2001:b28:f23d::5]:443')
+  assert.equal(cell('a.example', 443).address.value, 'a.example:443')
+  assert.equal(cell('a.example', 0).address.value, 'a.example')
+  assert.equal(cell('2001:db8::1', -1).address.value, '2001:db8::1')
+
+  const source = readFileSync(new URL('../src/components/VisitTargetCell.vue', import.meta.url), 'utf8')
+  assert.match(source, /<span class="mono">\{\{ address \}\}<\/span>/)
+  assert.match(source, /v-if="props\.service"\s+class="service-badge"\s*>\{\{ props\.service \}\}/)
+  assert.doesNotMatch(source, /style="/)
+  // The badge is the component's own scoped work and sticks to the four
+  // semantic tokens it was given; no primitives, hex colours or new tokens.
+  const style = source.match(/<style scoped>([\s\S]*?)<\/style>/)[1]
+  assert.deepEqual(
+    [...new Set([...style.matchAll(/var\((--[a-z0-9-]+)\)/g)].map(m => m[1]))].sort(),
+    ['--color-accent', '--color-accent-border', '--color-accent-soft', '--radius-full'],
+  )
+  assert.doesNotMatch(style, /#[0-9a-fA-F]{3,8}\b|rgba?\(/)
+})
+
+test('visit views share VisitTargetCell and VisitsPage wires the service filter end to end', () => {
+  for (const file of ['pages/VisitsPage.vue', 'components/user/UserVisits.vue', 'components/server-detail/ServerDetailActivity.vue']) {
+    const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
+    assert.match(source, /import VisitTargetCell from '@\/components\/VisitTargetCell\.vue'/, file)
+    assert.match(source, /<VisitTargetCell\s+:host="row\.dest_host"\s+:port="row\.dest_port"\s+:service="row\.service"\s*\/>/, file)
+    assert.doesNotMatch(source, /formatTarget/, file)
+  }
+
+  const visits = readFileSync(new URL('../src/pages/VisitsPage.vue', import.meta.url), 'utf8')
+  // Request parameters carry the applied service key.
+  assert.match(visits, /host: hostFilter\.value\.trim\(\) \|\| undefined,\s+service: appliedService\.value\?\.key,/)
+  assert.match(visits, /function pickHost\(host: TopHost\)/)
+  assert.match(visits, /:active-key="activeKey"/)
+  assert.match(visits, /@select="pickHost"/)
+  // hasFilters / 重置 both account for the service filter (blocks are cut at
+  // their column-0 closer so the assertion cannot be satisfied by later code).
+  assert.match(visits.match(/const hasFilters = computed\([\s\S]*?\n\)\n/)[0], /appliedService\.value/)
+  assert.match(visits.match(/function resetFilters\(\) \{[\s\S]*?\n\}/)[0], /appliedService\.value = null/)
+  // The records toolbar shows a removable 服务 chip built like the 域名 chip.
+  assert.match(visits, /title="清除域名筛选"\s+@click="clearHostFilter"[\s\S]*?<span class="chip-label">域名<\/span>/)
+  assert.match(visits, /class="active-host-chip"\s+title="清除服务筛选"\s+@click="clearServiceFilter"[\s\S]*?<span class="chip-label">服务<\/span>\s+<span class="chip-val">\{\{ appliedService\.name \}\}<\/span>/)
+  // While a service filter is applied, text typed into the search box (not
+  // applied yet) must not surface as a second, unapplied 域名 chip.
+  assert.match(visits, /v-if="hostFilter && !appliedService"\s+type="button"\s+class="active-host-chip"\s+title="清除域名筛选"/)
+
+  const userVisits = readFileSync(new URL('../src/components/user/UserVisits.vue', import.meta.url), 'utf8')
+  assert.match(userVisits, /const service = appliedService\.value\?\.key[\s\S]*?getUserVisits\(props\.userId, \{\s+host,\s+service,/)
+  assert.match(userVisits, /function selectHost\(host: TopHost\)/)
+  assert.match(userVisits, /:active-key="activeKey"/)
+  assert.match(userVisits, /@select="selectHost"/)
+  // Each view keeps its own chip title convention (UserVisits prefixes 点击).
+  assert.match(userVisits, /title="点击清除服务筛选"\s+@click="clearServiceFilter"/)
+  // The user switch resets the service filter together with the host filter.
+  const userSwitch = userVisits.match(/\(\) => props\.userId,[\s\S]*?\n {2}\},\n\)\n/)[0]
+  assert.match(userSwitch, /appliedHost\.value = ''\s+appliedService\.value = null\s+page\.value = 1/)
 })
 
 function nodeFormDialog(t, node, server, mocks = {}) {

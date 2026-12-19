@@ -8,6 +8,7 @@ import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import TablePaginator from '@/components/TablePaginator.vue'
 import TopHostsRank, { type TopHostMetric, type TopHostRange } from '@/components/TopHostsRank.vue'
+import VisitTargetCell from '@/components/VisitTargetCell.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { formatBytes, formatDateTime, formatRelative } from '@/utils/format'
@@ -55,6 +56,8 @@ const page = ref(1)
 const pageSize = ref(20)
 const hostFilter = ref('')
 const appliedHost = ref('')
+// 排行里的合并服务行下钻后生效的服务筛选；与域名筛选互斥。
+const appliedService = ref<{ key: string; name: string } | null>(null)
 const loading = ref(false)
 const error = ref('')
 
@@ -69,12 +72,22 @@ const columns: Column[] = [
 
 const headerCount = computed(() => overallTotal.value ?? total.value)
 
-function formatTarget(row: Visit): string {
-  if (row.dest_port <= 0) return row.dest_host
-  return row.dest_host.includes(':')
-    ? `[${row.dest_host}]:${row.dest_port}`
-    : `${row.dest_host}:${row.dest_port}`
-}
+// 当前生效的排行行键：服务筛选为 "service:<key>"，否则为域名筛选值。
+const activeKey = computed(() =>
+  appliedService.value ? `service:${appliedService.value.key}` : appliedHost.value,
+)
+
+const filterTitle = computed(() =>
+  appliedService.value
+    ? `已按服务 ${appliedService.value.name} 筛选`
+    : `已按域名 ${appliedHost.value} 筛选`,
+)
+
+const emptyText = computed(() => {
+  if (appliedService.value) return `未找到「${appliedService.value.name}」网段内的访问记录`
+  if (appliedHost.value) return `未找到包含「${appliedHost.value}」的访问记录`
+  return '该用户暂无访问记录'
+})
 
 function visitTraffic(row: Visit): string {
   const sum = row.upload + row.download
@@ -112,18 +125,20 @@ async function loadTop() {
 async function loadRecords() {
   const seq = ++loadSeq
   const host = appliedHost.value || undefined
+  const service = appliedService.value?.key
   loading.value = true
   error.value = ''
   try {
     const result = await getUserVisits(props.userId, {
       host,
+      service,
       page: page.value,
       pageSize: pageSize.value,
     })
     if (seq !== loadSeq) return
     items.value = result.items
     total.value = result.total
-    if (!host) {
+    if (!host && !service) {
       overallTotal.value = result.total
     }
     if (result.items.length === 0 && result.total > 0 && page.value > 1) {
@@ -153,15 +168,25 @@ function onTopMetricChange(value: TopHostMetric) {
   void loadTop()
 }
 
-function selectHost(host: string) {
-  hostFilter.value = host
-  appliedHost.value = host
+// 排行行下钻：合并的服务行按服务筛选，普通行按域名筛选；两者互斥。
+function selectHost(host: TopHost) {
+  if (host.service_key) {
+    appliedService.value = { key: host.service_key, name: host.service ?? host.dest_host }
+    hostFilter.value = ''
+    appliedHost.value = ''
+  } else {
+    appliedService.value = null
+    hostFilter.value = host.dest_host
+    appliedHost.value = host.dest_host
+  }
   page.value = 1
   activeTab.value = 'records'
   void loadRecords()
 }
 
 function onSearch() {
+  // 域名与服务筛选互斥：一次域名搜索即替换服务筛选。
+  appliedService.value = null
   appliedHost.value = hostFilter.value.trim()
   page.value = 1
   void loadRecords()
@@ -170,6 +195,12 @@ function onSearch() {
 function clearHostFilter() {
   hostFilter.value = ''
   appliedHost.value = ''
+  page.value = 1
+  void loadRecords()
+}
+
+function clearServiceFilter() {
+  appliedService.value = null
   page.value = 1
   void loadRecords()
 }
@@ -186,6 +217,7 @@ watch(
     activeTab.value = 'top'
     hostFilter.value = ''
     appliedHost.value = ''
+    appliedService.value = null
     page.value = 1
     items.value = []
     topHosts.value = []
@@ -273,9 +305,9 @@ onUnmounted(() => {
         <span>访问明细</span>
         <span class="tab-count">{{ total.toLocaleString() }}</span>
         <i
-          v-if="appliedHost"
+          v-if="activeKey"
           class="status-dot primary"
-          :title="`已按域名 ${appliedHost} 筛选`"
+          :title="filterTitle"
         />
       </button>
     </div>
@@ -318,7 +350,7 @@ onUnmounted(() => {
         :range-days="Number(topRange)"
         :loading="topLoading"
         layout="grid"
-        :active-host="appliedHost"
+        :active-key="activeKey"
         :skeleton-rows="6"
         empty-title="暂无站点聚合数据"
         :empty-hint="`该用户${rangeLabel}内暂无上报的站点统计`"
@@ -362,8 +394,19 @@ onUnmounted(() => {
           <span class="mono chip-val">{{ appliedHost }}</span>
           <X :size="12" />
         </button>
+        <button
+          v-if="appliedService"
+          type="button"
+          class="active-host-chip"
+          title="点击清除服务筛选"
+          @click="clearServiceFilter"
+        >
+          <span class="chip-label">服务</span>
+          <span class="chip-val">{{ appliedService.name }}</span>
+          <X :size="12" />
+        </button>
         <span class="records-meta text-secondary">
-          {{ appliedHost ? `匹配 ${total.toLocaleString()} 条` : `共 ${total.toLocaleString()} 条` }}
+          {{ activeKey ? `匹配 ${total.toLocaleString()} 条` : `共 ${total.toLocaleString()} 条` }}
         </span>
       </div>
 
@@ -380,7 +423,11 @@ onUnmounted(() => {
           <span class="text-secondary">（{{ formatRelative(row.created_at) }}）</span>
         </template>
         <template #cell-target="{ row }">
-          <span class="mono">{{ formatTarget(row) }}</span>
+          <VisitTargetCell
+            :host="row.dest_host"
+            :port="row.dest_port"
+            :service="row.service"
+          />
         </template>
         <template #cell-network="{ row }">
           <span
@@ -417,7 +464,7 @@ onUnmounted(() => {
           >—</span>
         </template>
         <template #empty>
-          {{ appliedHost ? `未找到包含「${appliedHost}」的访问记录` : '该用户暂无访问记录' }}
+          {{ emptyText }}
         </template>
       </DataTable>
 

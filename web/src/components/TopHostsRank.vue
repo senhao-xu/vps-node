@@ -15,7 +15,8 @@ const props = withDefaults(
     rangeDays: number
     loading?: boolean
     layout?: 'list' | 'grid'
-    activeHost?: string
+    /** 当前生效的行键，与行的 dest_host 比较；合并的服务行是占位键 "service:<key>"。 */
+    activeKey?: string
     skeletonRows?: number
     emptyTitle?: string
     emptyHint?: string
@@ -24,7 +25,7 @@ const props = withDefaults(
   {
     loading: false,
     layout: 'list',
-    activeHost: '',
+    activeKey: '',
     skeletonRows: 6,
     emptyTitle: '暂无站点聚合数据',
     emptyHint: undefined,
@@ -33,8 +34,11 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  (e: 'select', host: string): void
+  (e: 'select', host: TopHost): void
 }>()
+
+// 合并的服务行在 title 里最多列出的成员 IP 数。
+const MEMBER_TITLE_LIMIT = 20
 
 const totals = computed(() => {
   let upload = 0
@@ -103,8 +107,25 @@ function shareTooltip(host: TopHost): string {
   return `占前 ${props.items.length} 站点${dim} ${share}`
 }
 
+// 合并的服务行显示服务名；此时 dest_host 是占位键，不能直接给用户看。
+function displayName(host: TopHost): string {
+  return host.service ?? host.dest_host
+}
+
+// 合并的服务行的成员 IP 数；普通行为 0。
+function memberCount(host: TopHost): number {
+  return host.service_key ? host.hosts?.length ?? 0 : 0
+}
+
+function memberTitle(host: TopHost): string {
+  const hosts = host.hosts ?? []
+  const shown = hosts.slice(0, MEMBER_TITLE_LIMIT)
+  if (hosts.length > shown.length) shown.push(`……其余 ${hosts.length - shown.length} 个未列出`)
+  return `包含的 IP：\n${shown.join('\n')}`
+}
+
 function hostTooltip(host: TopHost): string {
-  const parts = [host.dest_host, `${host.hits.toLocaleString()} 次`]
+  const parts = [displayName(host), `${host.hits.toLocaleString()} 次`]
   if (host.total > 0) {
     parts.push(`合计 ${formatBytes(host.total)}（↓ ${formatBytes(host.download)} / ↑ ${formatBytes(host.upload)}）`)
   } else {
@@ -120,7 +141,7 @@ function rankTier(index: number): string {
 }
 
 function isActive(host: TopHost): boolean {
-  return Boolean(props.activeHost && props.activeHost === host.dest_host)
+  return Boolean(props.activeKey && props.activeKey === host.dest_host)
 }
 </script>
 
@@ -330,7 +351,7 @@ function isActive(host: TopHost): boolean {
             :class="[props.layout, { active: isActive(host) }]"
             :aria-pressed="isActive(host)"
             :title="hostTooltip(host)"
-            @click="emit('select', host.dest_host)"
+            @click="emit('select', host)"
           >
             <div class="host-head">
               <span
@@ -338,7 +359,7 @@ function isActive(host: TopHost): boolean {
                 :class="rankTier(index)"
                 aria-hidden="true"
               >{{ String(index + 1).padStart(2, '0') }}</span>
-              <span class="host-name mono">{{ host.dest_host }}</span>
+              <span class="host-name mono">{{ displayName(host) }}</span>
               <span
                 v-if="isActive(host)"
                 class="active-pill"
@@ -417,6 +438,11 @@ function isActive(host: TopHost): boolean {
                   </template>
                 </template>
               </span>
+              <span
+                v-if="memberCount(host) > 0"
+                class="meta-members mono"
+                :title="memberTitle(host)"
+              >{{ memberCount(host) }} 个 IP</span>
               <span
                 v-if="hostShare(host)"
                 class="meta-share mono"
@@ -857,7 +883,18 @@ function isActive(host: TopHost): boolean {
   color: var(--color-text-faint);
 }
 
-.host-btn.active .meta-share {
+/* 合并的服务行：成员 IP 数量，title 列出成员 */
+.meta-members {
+  flex: none;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  cursor: help;
+}
+
+.host-btn.active .meta-share,
+.host-btn.active .meta-members {
   color: var(--color-accent);
 }
 

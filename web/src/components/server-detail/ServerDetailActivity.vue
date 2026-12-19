@@ -3,6 +3,7 @@ import type { Visit } from '@/api/types'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import TablePaginator from '@/components/TablePaginator.vue'
+import VisitTargetCell from '@/components/VisitTargetCell.vue'
 import { formatBytes, formatDateTime } from '@/utils/format'
 
 defineProps<{
@@ -28,13 +29,6 @@ const visitColumns: Column[] = [
   { key: 'node_name', label: '节点', width: '140px' },
   { key: 'client_ip', label: '来源 IP', width: '145px' },
 ]
-
-function formatTarget(row: Visit): string {
-  if (row.dest_port <= 0) return row.dest_host
-  return row.dest_host.includes(':')
-    ? `[${row.dest_host}]:${row.dest_port}`
-    : `${row.dest_host}:${row.dest_port}`
-}
 
 function visitTraffic(row: Visit): string {
   const total = row.upload + row.download
@@ -71,7 +65,11 @@ function onPageChange(nextPage: number, nextSize: number) {
         </RouterLink>
       </template>
       <template #cell-target="{ row }">
-        <span class="mono">{{ formatTarget(row) }}</span>
+        <VisitTargetCell
+          :host="row.dest_host"
+          :port="row.dest_port"
+          :service="row.service"
+        />
       </template>
       <template #cell-network="{ row }">
         <span
