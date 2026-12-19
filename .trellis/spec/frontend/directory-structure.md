@@ -21,7 +21,8 @@ web/src/
 │   └── auth|users|servers|nodes|dashboard|settings.ts  # typed endpoint functions
 ├── components/     # DataTable (typed generic), paginator, badges, dialogs,
 │   │               # OneTimeSecret (secrets shown exactly once), NodeChecklist,
-│   │               # TrafficChart (SVG), user/ detail sections
+│   │               # TrafficChart (SVG), TopHostsRank (ranked visit sites),
+│   │               # VisitTargetCell (visit target + service badge), user/ detail sections
 ├── pages/          # Login, Dashboard, Users, UserDetail (core page), Servers,
 │   │               # ServerDetail, Settings
 ├── stores/         # auth hydration, theme mode, shared dashboard overview polling

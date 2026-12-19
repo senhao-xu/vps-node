@@ -6,7 +6,7 @@
 
 ## Overview
 
-Single Go module at repo root (`module vps-node`), Go 1.25, stdlib `net/http` + `database/sql` + `slog`. SQLite via `modernc.org/sqlite` (pure Go, no cgo). Two binaries: `cmd/panel` (control plane + embedded UI) and `cmd/agent` (node runtime).
+Single Go module at repo root (`module vps-node`), Go 1.26 (the directive is forced up by the embedded sing-box; see "Embedded sing-box upgrade" in `quality-guidelines.md`), stdlib `net/http` + `database/sql` + `slog`. SQLite via `modernc.org/sqlite` (pure Go, no cgo). Two binaries: `cmd/panel` (control plane + embedded UI) and `cmd/agent` (node runtime).
 
 ---
 
@@ -31,6 +31,7 @@ vps-node/
 │   ├── agentstate/          # in-memory agent state (batch seqs; no file IO; agent is stateless)
 │   ├── janitor/             # retention/storage-cap cleanup goroutine
 │   ├── httpx/               # logging middleware, panic recovery, /healthz, JSON helpers
+│   ├── ipsvc/               # embedded IP → service catalog (net/netip only) that labels visit destinations on read
 │   ├── logx/                # slog factory
 │   ├── webui/               # embed of web/dist behind `embed_ui` build tag + SPA fallback
 │   └── e2e/                 # hermetic end-to-end test (real handlers + fake sing-box)
@@ -46,7 +47,7 @@ vps-node/
 - Handlers own request decode/validate; repos own SQL; **never** put SQL in handlers or DTO shaping in repos.
 - Any mutation that affects runtime config MUST go through `internal/repo/mutations.go` helpers so the affected `server_revisions` bump transactionally.
 - New agent payloads: extend `docs/api-contract.md` FIRST, then panel handler + `agentclient` + frontend `web/src/api/types.ts` together (contract is frozen per task; deviations must be reported, not silently fixed).
-- New tables: append `NNNN_name.sql` under `internal/db/migrations/`; the runner is sequential and idempotent (`schema_migrations`).
+- Schema changes: the panel is baseline-only. A blank database is initialized from `internal/db/migrations/0033_baseline.sql` and `SchemaVersion` in `internal/db/migrations.go`; there are no incremental migration files and no automatic upgrade. A schema change means a new baseline plus a backup/restore for existing deployments — read `database-guidelines.md` before adding a column.
 
 ---
 

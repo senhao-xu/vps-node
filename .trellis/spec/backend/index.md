@@ -21,7 +21,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Node Protocol Settings](./node-protocol-settings.md) | Reality generation, protocol validation, settings patch semantics | Filled |
 | [Routing Rulesets](./routing-rulesets.md) | Exit-type enum, projection-table invariants, reject render shape | Filled |
 | [Detection Guidelines](./detection-guidelines.md) | Agent-executed detection framework: run lifecycle, epoch protocol, snapshot upserts | Filled |
-| [Telemetry & Visit Guidelines](./telemetry-visits-guidelines.md) | Visit traffic contract, close-time visit generation, kernel tracker retirement lifecycle | Filled |
+| [Telemetry & Visit Guidelines](./telemetry-visits-guidelines.md) | Visit traffic contract, close-time visit generation, kernel tracker retirement lifecycle, read-time service labels for IP destinations | Filled |
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns, validation commands | Filled |
 | [Deploy Guidelines](./deploy-guidelines.md) | Docker/systemd, first-run administrator setup, upgrades and secrets | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |

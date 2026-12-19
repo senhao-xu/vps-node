@@ -94,6 +94,138 @@ func (t *ConnTracker) release(e *connEntry) {
 
 ---
 
+## Scenario: Read-time service labels for IP destinations
+
+### 1. Scope / Trigger
+- Trigger: any change to visit destination labeling (`service` /
+  `service_key`), the `service` query filter, `/api/visits/top` merging, or
+  the `internal/ipsvc` package.
+
+### 2. Signatures
+- `internal/ipsvc`: `Service{Key, Name}`; `MustNew() *Catalog`;
+  `(*Catalog).Lookup(host string) (Service, bool)`; `Get(key string)
+  (Service, bool)`; `Services() []Service` (sorted by key). Data comes from
+  `//go:embed data/*.txt`; the package does no IO and uses stdlib only.
+- `internal/web/visit_services.go`: `labeledVisits([]repo.VisitRecord)
+  []visitDTO`; `(*Handler).applyVisitService(ctx, f repo.VisitFilter, key
+  string) (repo.VisitFilter, error)`; `mergeTopHosts([]repo.TopHost, limit
+  int, metric repo.VisitTopMetric) []topHostDTO`; constants
+  `serviceHostPrefix = "service:"` and `topMergeFetchLimit = 200`.
+  `visitFilterFromQuery` returns `(repo.VisitFilter, string, error)` where the
+  string is the `service` key.
+- `internal/repo`: `VisitFilter.Hosts []string` and
+  `ListDistinctVisitHosts(ctx, f VisitFilter) ([]string, error)`.
+- DTOs: visit rows gain `service`, `service_key` (both `omitempty`); top rows
+  gain `service`, `service_key`, `hosts` (all `omitempty`).
+- Query: `service=<service_key>` on `GET /api/visits`,
+  `GET /api/users/:id/visits`, `GET /api/servers/:id/visits`.
+
+### 3. Contracts
+- Labels are computed on every read and never stored. The panel is
+  baseline-only (see `database-guidelines.md`), so a stored column would cost
+  every deployment a dump/restore and still need a backfill; computing on read
+  labels historical rows the moment the panel upgrades and re-labels them when
+  the range table changes.
+- Catalog layout: file name is the key; line 1 is
+  `# Source: <url> (fetched YYYY-MM-DD)`; one CIDR per line; `#` and blank
+  lines are ignored. Display names live in `displayNames` and a unit test
+  keeps the map and the files one-to-one. Adding a service means adding both.
+- Refresh: `bash internal/ipsvc/refresh.sh` rewrites every fetched file. It
+  writes nothing unless every download succeeded, matched the expected format
+  and is non-empty. `private.txt` is hand-written and never touched.
+- Matching: longest prefix wins per address family (the catalog indexes
+  masked prefixes by bit length). The address is `Unmap()`-ed, so IPv4-mapped
+  input and `::ffff:a.b.c.d/n` data rows resolve as IPv4. Anything
+  `netip.ParseAddr` rejects (domains, zones, empty) is a miss. The same masked
+  prefix declared by two services makes `MustNew` panic; build-time data, so a
+  unit test is the real guard.
+- Current keys and names: `telegram` (Telegram, official
+  `core.telegram.org/resources/cidr.txt`), `google` (Google), `netflix`
+  (Netflix), `facebook` (Meta (Facebook)), `twitter` (X (Twitter)),
+  `cloudflare` (Cloudflare CDN), `private` (内网). The five MetaCubeX lists are
+  plain-text mirrors of the rule-set sources in `internal/singbox/routing.go`.
+  A CDN or cloud range names the network operator, never a website.
+- `VisitFilter.Hosts`: `nil` adds no condition; a non-nil empty slice emits
+  `1 = 0`; a non-empty slice emits `vr.dest_host IN (?, ...)`. The nil/empty
+  distinction is what makes "no record of this service in scope" an empty page
+  instead of an unfiltered list.
+- `applyVisitService` copies the filter, clears `Host` and `Hosts`, keeps
+  every other scope condition (user, server, node, `client_ip`, `from`/`to`),
+  asks `ListDistinctVisitHosts` (a `SELECT DISTINCT dest_host` over
+  `visit_records`), classifies each host in Go and fills `Hosts` with the
+  matches. `host` and `service` are ANDed by the SQL.
+- `/api/visits/top` always fetches `topMergeFetchLimit` rows (the repository
+  cap), folds rows whose `dest_host` resolves to the same service into one row
+  and truncates to `limit`. A merged row has `dest_host = "service:<key>"`,
+  `service`, `service_key`, and `hosts` in rank order; `hits`, `upload`,
+  `download`, `total` are sums. Plain rows are unchanged. Order is metric
+  descending, then `dest_host` ascending, so merged and plain rows compete on
+  the same rule.
+- The merge is approximate by contract: it only sees the top 200 aggregated
+  rows. Do not describe it as exact.
+- Cost ceiling (accepted): a `service` request runs one `DISTINCT` scan sized
+  to the scope and re-binds every matching IP. SQLite allows 32766 bound
+  parameters per statement; a service with more distinct in-scope IPs than
+  that fails the query. Drill-down is user-triggered, not polled, so there is
+  no cache in front of it.
+
+### 4. Validation & Error Matrix
+- `service` is not a catalog key -> `400 invalid_request` on the three list
+  endpoints and on `/api/visits/top` (same helper as `metric`, not `422`).
+- `service` names a key but the scope holds no record of it -> `200` with
+  `items: []`, `total: 0`.
+- `/api/visits/top` with a known `service` key -> no effect on the ranking.
+- Malformed or conflicting embedded data -> `MustNew` panics at first use;
+  `catalog_test.go` must fail first.
+
+### 5. Good/Base/Bad Cases
+- Good: `dest_host` `149.154.167.51` -> `service: "Telegram"` on all three
+  list endpoints; `service=telegram` returns only Telegram ranges even when
+  combined with `user_id` and `from`/`to`.
+- Base: a domain or an unlisted IP carries neither field and keeps one row in
+  the ranking.
+- Bad: writing `service` into `visit_records` at ingest time; calling
+  `ipsvc` from `internal/repo` (the repository must stay label-agnostic — it
+  only knows `Hosts`); replacing a record's `dest_host` with the service name
+  (the API would lose the IP).
+- Known data caveat: `google.txt` contains `172.68.158.0/24`, which sits
+  inside Cloudflare's `172.64.0.0/13`. Longest prefix labels those 256
+  addresses as Google. It is the only cross-service nesting in the table and
+  is left as-is so `refresh.sh` stays a faithful mirror of upstream.
+
+### 6. Tests Required
+- `internal/ipsvc/catalog_test.go`: embedded catalog loads and `Services()`
+  matches `displayNames`; every prefix's first and last address resolves to
+  its service (no hard-coded third-party IPs except Telegram's official
+  ranges); private ranges; misses for domains, look-alike hostnames and
+  documentation ranges; longest-prefix and duplicate-declaration behaviour on
+  inline data.
+- `internal/repo/visits_test.go`: `Hosts` nil / empty / non-empty and
+  `ListDistinctVisitHosts` scope handling.
+- `internal/web/visits_test.go`: labels on all three endpoints (IPv4 and
+  IPv6), `service` combined with `user_id`, `server_id`, `node_id`, `host`,
+  `from`/`to`, unknown key -> 400, empty page, top merging under both metrics,
+  tie-break, `limit` truncation.
+- `web/tests/regressions.test.mjs`: drill-down by service for `VisitsPage`
+  and `user/UserVisits`, `TopHostsRank` service rows, and source-level
+  assertions that the three visit tables use `VisitTargetCell`.
+
+### 7. Wrong vs Correct
+#### Wrong
+```go
+// repo must not know about services, and labels must not be persisted
+func (r *Repo) ListVisits(ctx context.Context, f VisitFilter, cat *ipsvc.Catalog) ([]VisitRecord, int64, error)
+```
+#### Correct
+```go
+// web computes labels on read; repo only receives an IN-list
+filter, err := h.applyVisitService(ctx, filter, service) // fills filter.Hosts
+visits, total, err := h.repo.ListVisits(ctx, filter)
+writePage(w, labeledVisits(visits), total, page)
+```
+
+---
+
 ## Gotcha: sing-box closes tracked connections asynchronously
 
 > **Warning**: `box.Box.Close()` (used by `Runtime.Start` swaps and `Stop`)
@@ -132,3 +264,10 @@ Visit traffic display reuses `formatBytes` from `@/utils/format` (0 → `—`,
 tooltip shows `↑ up · ↓ down`). The `visitTraffic()` helper currently exists
 in 3 Vue files (VisitsPage / UserVisits / ServerDetailPage); if it spreads
 further, promote it to `utils/format.ts`.
+
+The visit **target** cell is shared: `web/src/components/VisitTargetCell.vue`
+renders `host:port` (bracketed IPv6, port omitted when `<= 0`) and, when the
+row carries `service`, a service badge on a second line. The three visit
+tables (`VisitsPage`, `user/UserVisits`, `server-detail/ServerDetailActivity`)
+must use it instead of formatting `dest_host` locally — a local `formatTarget`
+copy was removed when the component landed.
