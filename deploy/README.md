@@ -1,9 +1,64 @@
 # Deploy
 
 - `panel.service` / `panel-agent.service` — hardened systemd units (non-root users, `ProtectSystem=strict`). The agent unit grants `CAP_NET_BIND_SERVICE` so embedded sing-box can listen on ports ≤1024 and `CAP_NET_RAW` so the bundled `mtr` back-route probe can open raw sockets.
+- `install-panel.sh` — one-line panel installer for binary deployments (release download with checksum verification, systemd service, config bootstrap, health check with automatic rollback, `uninstall`). Usage below.
 - `install-agent.sh` — idempotent agent installer (arch detection, release tarball download, config bootstrap, systemd enable). Usage below.
-- `release-agent` Makefile target builds linux amd64/arm64/386 tarballs containing `panel-agent`, `panel-agent.service` and `install-agent.sh`.
+- `release` Makefile target builds the Linux release archives for both binaries, copies both installers next to them and writes one `SHA256SUMS`: `panel-<version>-linux-{amd64,arm64}.tar.gz` (with the web UI embedded) and `panel-agent-<version>-linux-{amd64,arm64,386}.tar.gz`. `release-panel` and `release-agent` build only their own.
 - `rebuild-dev.sh` — local dev helper (not a compose file) that rebuilds both panel and agent images and restarts both containers while preserving the `panel-data` volume.
+
+## install-panel.sh
+
+Installs the panel binary as a systemd service on a Linux host with systemd (Debian, Ubuntu, RHEL-family, ...; amd64 or arm64). Run as root; the only requirements are `curl` or `wget` plus the base system tools:
+
+```sh
+curl -fsSL https://github.com/senhao-xu/vps-node/releases/latest/download/install-panel.sh | sh
+```
+
+Options are environment variables placed in front of `sh`:
+
+```sh
+# custom port, administrator created at first start (no web setup form)
+curl -fsSL https://github.com/senhao-xu/vps-node/releases/latest/download/install-panel.sh | \
+  PANEL_PORT=8443 PANEL_ADMIN_PASSWORD='<strong password>' sh
+```
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PANEL_PORT` | `8080` | Listen port written to a fresh `/etc/panel/panel.yaml`. An existing config is never rewritten. |
+| `PANEL_ADMIN_PASSWORD` | unset | Unattended first-run setup: the administrator is created at first start and the web form is skipped. Same rules as the form (8–72 bytes, nonblank). Fresh installs only. |
+| `PANEL_ADMIN_USER` | `admin` | Username for the unattended setup. |
+| `PANEL_SECURE_COOKIES` | `false` | Set `true` when a reverse proxy terminates HTTPS in front of the panel. |
+| `PANEL_VERSION` | `latest` | Release tag to download: `latest` fetches `panel-latest-linux-<arch>.tar.gz` from the latest GitHub Release; `1.2.3` uses tag `v1.2.3`. |
+| `PANEL_DOWNLOAD_BASE` | GitHub | Override the asset directory (e.g. a mirror). The script URL in the one-liner can be swapped the same way. |
+| `PANEL_SHA256` | `SHA256SUMS` | Expected SHA-256 of the tarball; otherwise the installer verifies against `SHA256SUMS` from the same release. |
+
+What one run does:
+
+1. Downloads `panel-<version>-linux-<arch>.tar.gz` and verifies its SHA-256 against `SHA256SUMS` (or `PANEL_SHA256`). Nothing is changed before this succeeds.
+2. Creates the system user `panel`, `/etc/panel` and `/var/lib/panel` (both `0700`, owned by `panel`), installs `/usr/local/bin/panel` and `/etc/systemd/system/panel.service`, writes `/etc/panel/panel.yaml` if absent, then enables and starts the service.
+3. Waits up to 30 seconds for `GET http://127.0.0.1:<port>/healthz`. If the new release does not become healthy, the previous binary, unit and database are restored and the service is started again, and the installer only exits after the restored release answers the same health check. A failed first installation on a clean machine removes what it created, so a failed run never leaves a half-installed service.
+
+To review the script before running it, download it first — the result is the same:
+
+```sh
+curl -fsSL https://github.com/senhao-xu/vps-node/releases/latest/download/install-panel.sh -o install-panel.sh
+less install-panel.sh
+PANEL_PORT=8080 sh install-panel.sh
+```
+
+**Upgrades** are the same command. The service is stopped first, the previous binary, unit and SQLite database (plus `-wal`/`-shm`) are copied to `/var/backups/panel/`, then the new release is installed and started. Config (`/etc/panel/panel.yaml`) and data (`/var/lib/panel`) are kept. Only the current database schema (0033) is opened; if a version refuses the database, the rollback brings the previous release back.
+
+**Uninstall** keeps configuration and data so a reinstall cannot lose the `app_key` and the database:
+
+```sh
+curl -fsSL https://github.com/senhao-xu/vps-node/releases/latest/download/install-panel.sh | sh -s -- uninstall
+# also remove /etc/panel, /var/lib/panel, /var/backups/panel and the panel user:
+curl -fsSL https://github.com/senhao-xu/vps-node/releases/latest/download/install-panel.sh | sh -s -- uninstall --purge
+```
+
+Files: binary `/usr/local/bin/panel`, config `/etc/panel/panel.yaml`, data `/var/lib/panel` (database, backups written by **Settings → Data backup**), pre-upgrade copies `/var/backups/panel/`. Logs: `journalctl -u panel -f`. Put a reverse proxy with HTTPS in front for production use and set `PANEL_SECURE_COOKIES=true`.
+
+Binary panel installations do not include the signed Agent update bundles of the Docker image (`/agent-updates`), so **Update Agent** on the Servers page has nothing to distribute; upgrade Agents by re-running their install command.
 
 ## Panel setup and upgrades
 
@@ -31,6 +86,7 @@ Use **Settings → Data backup** over HTTPS. Run a single panel process against 
 
 **For operators**: deploy Panel and Agent images from the same trusted publisher. Check that the publisher enabled signing. Old Agents still serve traffic but cannot receive this command. Recreate each once with the new image, retaining the existing `AGENT_PANEL_URL`, `AGENT_SERVER_ID`, `AGENT_KEY`, networking and capabilities. Use the new Docker command on the Agent tab, or add `init: true`, `restart: unless-stopped` and an exclusive named volume at `/data` to your own Compose file before recreating it. Use one volume per Agent, writable and executable, never shared with Panel or other containers. Allow room for the active, rollback and temporary programs (about 150 MiB for current builds). No Docker socket, SSH credentials or extra listener is needed.
 
+
 After the first heartbeat, select an eligible server on **Servers** and confirm the exact target. It is the running panel's build, **not necessarily newer**: main builds display a commit hash, release builds a tag. Try one server first. Only explicitly queued tasks run. The panel distributes its own signed gzip bundles over the existing authenticated API; use HTTPS in production and allow streamed downloads (roughly 16 MiB per server, with a three-minute client deadline). Each wave has up to five servers. On failure, other already-dispatched upgrades continue, unsent tasks in that batch are cancelled. Retry manually after checking connectivity, disk space and signing keys. Restarting Panel drops its queue and display history; already staged Agents recover independently. Wait for a new heartbeat and check actual versions before resubmitting.
 
 Switching restarts the container and interrupts active connections. A failed download leaves the active process running. A crash or unconfirmed startup restores the last working binary on the next boot; a temporary watchdog terminates a hung trial after 120 seconds. The volume stores only signed executables and update bookkeeping. A confirmed volume version takes precedence even after replacing the Docker image. For emergency recovery or to change the signing key, recreate the Agent using a known-good image and a **fresh** update volume, keeping the original settings and old volume for recovery. Base dependencies, the image launcher and systemd installations still require a normal upgrade.
@@ -52,16 +108,14 @@ done
 
 ## install-agent.sh
 
-Binary install on a node server (run as root; get `SERVER_ID` and `AGENT_KEY` from the panel's Server detail page):
+Binary install on a node server (root, Linux with systemd). In the panel, open the Server detail page, generate the Agent Key and copy the **Binary install** command. It is a single line that pipes the installer the panel itself serves into a root shell; the credentials travel as environment variables in front of `sh`, so they never show up in process arguments:
 
 ```sh
-PANEL_URL=https://panel.example.com \
-SERVER_ID=1 \
-AGENT_KEY=<agent key> \
-sh install-agent.sh
+curl -fsSL https://panel.example.com/install-agent.sh | \
+  PANEL_URL=https://panel.example.com SERVER_ID=1 AGENT_KEY=<agent key> sh
 ```
 
-The panel itself serves the installer at `GET /install-agent.sh`, which the UI's binary install command downloads and runs the same way. Fresh installs require `PANEL_URL`, `SERVER_ID` and `AGENT_KEY`; an existing `/etc/panel-agent/agent.yaml` is preserved, so re-runs are idempotent.
+The panel serves the installer at `GET /install-agent.sh`, so the node only needs to reach the panel. To review the script first, download it and run it the same way (`curl -fsSL .../install-agent.sh -o install-agent.sh`, then the same variables in front of `sh install-agent.sh`). Fresh installs require `PANEL_URL`, `SERVER_ID` and `AGENT_KEY`; an existing `/etc/panel-agent/agent.yaml` is preserved, so the same command reinstalls, repairs or upgrades and re-runs are idempotent. The uninstall commands are listed below the install command in the panel.
 
 Installer environment variables:
 
@@ -71,7 +125,7 @@ Installer environment variables:
 - `PANEL_VERSION` — release tag to download: `latest` (default) fetches `panel-agent-latest-linux-<arch>.tar.gz` from the project's latest GitHub Release; a pinned version such as `1.2.3` uses tag `v1.2.3`.
 - `PANEL_DOWNLOAD_BASE` — override the asset directory (e.g. a mirror).
 
-`.github/workflows/release.yml` publishes versioned and `latest` aliases for Linux amd64/arm64/386 when a `v*` tag is pushed. Binary installation requires these published assets. `make release-agent VERSION=1.2.3` builds the versioned archives locally with the correct target architecture.
+`.github/workflows/release.yml` publishes versioned archives and `latest` aliases for Linux amd64/arm64/386 Agents and amd64/arm64 Panels, both standalone installers and a `SHA256SUMS` whenever a `v*` tag is pushed. Binary installation requires these published assets; the scripts in a release always match the archives next to them. `make release VERSION=1.2.3` builds the same archives locally (`AGENT_RELEASE_ARCHES` / `PANEL_RELEASE_ARCHES` narrow the matrix); to install from such a directory instead of GitHub, point the one-line command at it and pin the version: `curl -fsSL <mirror>/install-panel.sh | PANEL_DOWNLOAD_BASE=<mirror> PANEL_VERSION=1.2.3 sh`.
 
 `.github/workflows/docker.yml` publishes multi-arch Docker images (`linux/amd64` and `linux/arm64`) for both `vps-node-panel` and `vps-node-agent` to GHCR on `main` pushes and `v*` tags, so ARM64 hosts pull the default image tags automatically. For local cross-arch builds, pass `DOCKER_PLATFORM=linux/arm64` to `make docker-panel` or `make docker-agent` (cross-building the agent image requires QEMU `arm64` binfmt support for the target-platform `mtr` stage).
 

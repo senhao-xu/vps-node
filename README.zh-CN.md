@@ -49,9 +49,17 @@ volumes:
 docker compose up -d
 ```
 
+不用 Docker 时，可在任意带 systemd 的 Linux 主机（amd64/arm64，root 执行）上用一行命令把面板安装为 systemd 服务：
+
+```sh
+curl -fsSL https://github.com/senhao-xu/vps-node/releases/latest/download/install-panel.sh | sh
+```
+
+脚本会下载最新 release、校验 SHA-256、把服务安装在 `/var/lib/panel` 下并等待健康检查通过。端口、无人值守创建管理员等选项写在 `sh` 前面（例如 `... | PANEL_PORT=8443 PANEL_ADMIN_PASSWORD='...' sh`）；同一条命令即可升级，`... | sh -s -- uninstall` 用于卸载。详见 [install-panel.sh](deploy/README.md#install-panelsh)。
+
 1. 在本机打开 `http://localhost:8080` 或访问面板的 HTTPS 地址，填写管理员用户名、密码并确认密码。创建成功后自动登录控制台。
 2. 点击 **添加服务器**，创建后自动生成 **Agent Key** 并跳转至 **Agent** 标签页。
-3. 复制生成的 `docker run` 或二进制一键安装命令，在目标 VPS 上执行即可上线。
+3. 复制生成的 `docker run` 或二进制一键安装命令，在目标 VPS 上执行即可上线。二进制安装命令只有一行：`curl -fsSL https://<面板地址>/install-agent.sh | PANEL_URL=https://<面板地址> SERVER_ID=1 AGENT_KEY=<key> sh`。
 4. 在服务器下添加协议节点并为用户分配授权。
 
 ## 从面板更新 Docker Agent
@@ -72,6 +80,7 @@ docker compose up -d
 make build              # vet + test + 构建 panel 与 panel-agent
 make ui                 # 构建 Vue 前端（web/dist）
 make build-embed        # 将前端静态资源内嵌进 panel 二进制
+make release             # 构建 panel 与 panel-agent 的 Linux release 包（dist/）
 make test               # 运行 Go 单元测试
 ```
 

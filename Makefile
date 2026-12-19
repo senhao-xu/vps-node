@@ -10,8 +10,10 @@ AGENT_IMAGE ?= vps-node-agent:latest
 DOCKER_PLATFORM ?=
 AGENT_TAGS ?= with_quic,with_utls,with_wireguard,with_gvisor
 UPDATE_LDFLAGS = -X vps-node/internal/agentupdate.publicKey=$(AGENT_UPDATE_PUBLIC_KEY)
+AGENT_RELEASE_ARCHES ?= amd64 arm64 386
+PANEL_RELEASE_ARCHES ?= amd64 arm64
 
-.PHONY: all build agent panel ui build-embed test test-race vet test-integration release-agent agent-updates docker-panel docker-agent clean
+.PHONY: all build agent panel ui embed-assets build-embed test test-race vet test-integration release release-agent release-panel agent-updates docker-panel docker-agent clean
 
 all: build
 
@@ -26,9 +28,12 @@ panel:
 ui:
 	cd web && npm ci && npm run build
 
-build-embed: ui
+# embed-assets refreshes the UI copy compiled into panel builds tagged embed_ui.
+embed-assets: ui
 	rm -rf internal/webui/dist
 	cp -r web/dist internal/webui/dist
+
+build-embed: embed-assets
 	$(GO) build -trimpath -tags embed_ui -ldflags "$(PANEL_LDFLAGS)" -o $(BINARY_PANEL) ./cmd/panel
 
 test:
@@ -43,8 +48,17 @@ vet:
 test-integration:
 	$(GO) test ./... -tags integration,$(AGENT_TAGS)
 
+# Linux release archives. VERSION is the tag without its "v" (e.g. 1.2.3):
+#   dist/panel-agent-$(VERSION)-linux-{amd64,arm64,386}.tar.gz
+#   dist/panel-$(VERSION)-linux-{amd64,arm64}.tar.gz
+# plus the standalone installers and a SHA256SUMS covering every archive.
+release: release-agent release-panel
+	cp deploy/install-agent.sh deploy/install-panel.sh dist/
+	set -e; cd dist; sha256sum panel-*.tar.gz > SHA256SUMS
+
 release-agent:
-	set -e; for arch in amd64 arm64 386; do \
+	rm -f dist/panel-agent-[0-9]*.tar.gz
+	set -e; for arch in $(AGENT_RELEASE_ARCHES); do \
 		mkdir -p dist/panel-agent-linux-$$arch; \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" \
 			-o dist/panel-agent-linux-$$arch/panel-agent ./cmd/agent; \
@@ -54,6 +68,18 @@ release-agent:
 	done
 	(cd dist && sha256sum panel-agent-$(VERSION)-linux-*.tar.gz > SHA256SUMS)
 	@echo "release tarballs in dist/ (set DOWNLOAD_BASE/VERSION when installing)"
+
+# The panel archive embeds the web UI, so it always rebuilds web/dist first.
+release-panel: embed-assets
+	rm -f dist/panel-[0-9]*.tar.gz
+	set -e; for arch in $(PANEL_RELEASE_ARCHES); do \
+		mkdir -p dist/panel-linux-$$arch; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -tags embed_ui -trimpath -ldflags "$(PANEL_LDFLAGS)" \
+			-o dist/panel-linux-$$arch/panel ./cmd/panel; \
+		cp deploy/panel.service deploy/panel.example.yaml deploy/install-panel.sh dist/panel-linux-$$arch/; \
+		tar -czf dist/panel-$(VERSION)-linux-$$arch.tar.gz -C dist/panel-linux-$$arch \
+			panel panel.service panel.example.yaml install-panel.sh; \
+	done
 
 agent-updates:
 	@test -n "$(AGENT_UPDATE_PUBLIC_KEY)" || (echo 'Missing AGENT_UPDATE_PUBLIC_KEY' >&2; exit 1)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { readFileSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -553,21 +553,30 @@ test('binary installation passes literal credentials to the installer shell', t 
   const dir = mkdtempSync(join(tmpdir(), 'vps-install-command-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const script = '#!/bin/sh\nprintf "%s\\n" "$PANEL_URL" "$SERVER_ID" "$AGENT_KEY"\n'
-  writeFileSync(join(dir, 'curl'), `#!/bin/sh\n[ "$1" = -fsSL ] || exit 10\n[ "$3" = -o ] || exit 11\nprintf '%s' '${script}' > "$4"\n`, { mode: 0o700 })
+  // 脚本由 curl 写到标准输出再交给 sh，与面板展示的一行命令一致
+  writeFileSync(join(dir, 'curl'), `#!/bin/sh\n[ "$1" = -fsSL ] || exit 10\ncase "$2" in */install-agent.sh) ;; *) exit 11 ;; esac\nprintf '%s' '${script}'\n`, { mode: 0o700 })
   const origin = "https://panel.example/path with 'quote'"
   const key = "abc' $(exit 99) `exit 98` \"xyz\""
   const command = installCommands().binaryInstallCommand(origin, 23, key)
+  assert.equal(command, `curl -fsSL 'https://panel.example/path with '\\''quote'\\''/install-agent.sh' | PANEL_URL='https://panel.example/path with '\\''quote'\\''' SERVER_ID='23' AGENT_KEY='abc'\\'' $(exit 99) \`exit 98\` "xyz"' sh`)
+  assert.equal(command.split('\n').length, 1, '安装命令必须是单行')
   const output = execFileSync('/bin/sh', ['-c', command], { env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8' })
   assert.equal(output, `${origin}\n23\n${key}\n`)
 })
 
-test('a failed installer download never executes the shell', t => {
+test('a failed installer download never runs an installer command', t => {
   const dir = mkdtempSync(join(tmpdir(), 'vps-install-fail-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  writeFileSync(join(dir, 'curl'), '#!/bin/sh\nexit 42\n', { mode: 0o700 })
-  assert.throws(() => execFileSync('/bin/sh', ['-c', installCommands().binaryInstallCommand('https://panel.example', 1, 'key')], {
-    env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8',
-  }), err => err.status === 42)
+  // curl 失败时只输出错误；安装脚本会用到的命令全部记录调用，断言一个都没执行
+  writeFileSync(join(dir, 'curl'), '#!/bin/sh\necho "curl: (22) The requested URL returned error: 404" >&2\nexit 42\n', { mode: 0o700 })
+  for (const name of ['systemctl', 'useradd', 'install', 'tar', 'chown', 'userdel']) {
+    writeFileSync(join(dir, name), `#!/bin/sh\necho ${name} >> '${dir}/calls.log'\nexit 1\n`, { mode: 0o700 })
+  }
+  const output = execFileSync('/bin/sh', ['-c', installCommands().binaryInstallCommand('https://panel.example', 1, 'key')], {
+    env: { PATH: `${dir}:/usr/bin:/bin` }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  assert.equal(output, '', 'nothing may be printed by an installer that never arrived')
+  assert.equal(existsSync(join(dir, 'calls.log')), false, 'no installer command may run')
 })
 
 test('docker uninstall stops and removes the container then the image', () => {
@@ -613,11 +622,12 @@ test('binary uninstall removes the systemd unit, binary and config dir', () => {
     assert.ok(uninstall.includes(fragment), `uninstall must contain ${fragment}`)
   }
   assert.ok(uninstall.indexOf('rm -f /etc/systemd/system/panel-agent.service') < uninstall.indexOf('systemctl daemon-reload'), 'unit file must be removed before daemon-reload')
+  // 安装命令保持单行；卸载命令单独展示，不得混入安装命令
   const install = cmds.binaryInstallCommand('https://panel.example', 1, 'key')
   for (const line of uninstall.split('\n')) {
-    assert.ok(install.includes(`\n# ${line}`), `install command must embed the commented step: ${line}`)
-    assert.ok(!install.includes(`\n${line}`), `no executable uninstall line may leak: ${line}`)
+    assert.ok(!install.includes(line), `no uninstall step may leak into the one-line install command: ${line}`)
   }
+  execFileSync('/bin/sh', ['-n', '-c', install], { encoding: 'utf8' })
 })
 
 // TopHostsRank 的 select 事件携带整行 TopHost，不再只是域名字符串。

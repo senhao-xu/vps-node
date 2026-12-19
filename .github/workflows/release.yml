@@ -1,37 +1,84 @@
-name: agent release
+name: release
 
+# Publishes the Linux release archives of a `v*` tag: the panel (web UI
+# embedded) and panel-agent for every architecture, both standalone
+# installers and one SHA256SUMS. The one-line commands in the README download
+# from releases/latest/download, which resolves to the newest non-prerelease.
 on:
   push:
     tags: ['v*']
+  # Rebuild an existing tag without moving it, e.g. after fixing this file.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build and publish (e.g. v1.2.3)
+        required: true
+        type: string
 
 permissions:
   contents: write
 
+# A rerun for the same tag replaces an older run instead of racing it.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
-  agent:
+  binaries:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Build agent archives
+
+      # The panel archive embeds the Vue UI, which `make release` builds.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build release archives
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+            echo "not a release tag: $RELEASE_TAG" >&2
+            exit 1
+          }
           version=${RELEASE_TAG#v}
-          make release-agent VERSION="$version"
+          make release VERSION="$version"
+          # `latest` aliases are what the installers download by default.
           for arch in amd64 arm64 386; do
             cp "dist/panel-agent-$version-linux-$arch.tar.gz" "dist/panel-agent-latest-linux-$arch.tar.gz"
           done
-          (cd dist && sha256sum panel-agent-*.tar.gz > SHA256SUMS)
+          for arch in amd64 arm64; do
+            cp "dist/panel-$version-linux-$arch.tar.gz" "dist/panel-latest-linux-$arch.tar.gz"
+          done
+          (cd dist && sha256sum panel-*.tar.gz > SHA256SUMS)
+          ls -l dist
+
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        # The standalone installers back the one-line commands in the README:
+        #   releases/latest/download/install-panel.sh
+        #   releases/latest/download/install-agent.sh
+        # A pre-release tag becomes a pre-release, so releases/latest/download
+        # keeps resolving to the newest full release for the installers.
         run: |
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --verify-tag --generate-notes
+          flags=()
+          if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]- ]]; then
+            flags+=(--prerelease)
           fi
-          gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/SHA256SUMS --clobber
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --generate-notes "${flags[@]}"
+          fi
+          gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/SHA256SUMS dist/install-agent.sh dist/install-panel.sh --clobber

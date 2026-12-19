@@ -1108,7 +1108,13 @@ stay unique.
 
 ## GET /install-agent.sh
 
-Public static shell-script endpoint, embedded in both panel build variants; content type is `text/x-shellscript; charset=utf-8`. It contains no credentials. The generated install command downloads it successfully before execution and passes `PANEL_URL`, `SERVER_ID` and `AGENT_KEY` to the installer shell. Fresh installations require these values. Existing configurations are preserved during upgrades. Default binaries come from the project’s GitHub Release assets; custom mirrors can override `PANEL_DOWNLOAD_BASE`.
+Public static shell-script endpoint, embedded in both panel build variants; content type is `text/x-shellscript; charset=utf-8`. It contains no credentials. The one-line command shown by the UI pipes it straight into a shell and passes `PANEL_URL`, `SERVER_ID` and `AGENT_KEY` as environment variables in front of `sh`, so the credentials never appear in process arguments:
+
+```sh
+curl -fsSL https://panel.example.com/install-agent.sh | PANEL_URL=https://panel.example.com SERVER_ID=1 AGENT_KEY=<agent key> sh
+```
+
+Fresh installations require these values. Existing configurations are preserved during upgrades, so the same command reinstalls or upgrades an Agent. The whole program sits in a function that is only called on the last line of the script, so a download that is cut short runs nothing instead of part of the installer. Default binaries come from the project's GitHub Release assets; `PANEL_DOWNLOAD_BASE` overrides the asset directory and `PANEL_VERSION` selects a pinned release.
 
 ---
 

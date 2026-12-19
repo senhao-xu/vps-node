@@ -10,10 +10,6 @@ function shellQuote(value: string): string {
   return "'" + value.replaceAll("'", "'\\''") + "'"
 }
 
-function commented(lines: string[]): string[] {
-  return lines.map(line => `# ${line}`)
-}
-
 export function binaryUninstallCommand(): string {
   return [
     'systemctl stop panel-agent.service',
@@ -35,18 +31,10 @@ export function dockerUninstallCommand(): string {
 
 export function binaryInstallCommand(origin: string, serverId: number, key: string): string {
   const resolved = keyOrPlaceholder(key)
-  return [
-    '(',
-    '  set -eu',
-    '  installer=$(mktemp)',
-    `  trap 'rm -f "$installer"' EXIT`,
-    `  curl -fsSL ${shellQuote(`${origin}/install-agent.sh`)} -o "$installer"`,
-    `  PANEL_URL=${shellQuote(origin)} SERVER_ID=${shellQuote(String(serverId))} AGENT_KEY=${shellQuote(resolved)} sh "$installer"`,
-    ')',
-    '',
-    '# 卸载：取消注释后逐行执行（停止并移除服务、二进制与配置目录）',
-    ...commented(binaryUninstallCommand().split('\n')),
-  ].join('\n')
+  // 一行命令：面板自带安装脚本，凭据以环境变量传给安装脚本（不进入进程参数）。
+  // 面板地址写两次是有意的：脚本来源与 Agent 回连地址可以不同。
+  const credentials = `PANEL_URL=${shellQuote(origin)} SERVER_ID=${shellQuote(String(serverId))} AGENT_KEY=${shellQuote(resolved)}`
+  return `curl -fsSL ${shellQuote(`${origin}/install-agent.sh`)} | ${credentials} sh`
 }
 
 export function dockerInstallCommand(origin: string, serverId: number, key: string): string {

@@ -49,9 +49,17 @@ Run this in the same directory:
 docker compose up -d
 ```
 
+Without Docker, install the panel binary as a systemd service with one command on any Linux host with systemd (amd64/arm64, run as root):
+
+```sh
+curl -fsSL https://github.com/senhao-xu/vps-node/releases/latest/download/install-panel.sh | sh
+```
+
+It downloads the latest release, verifies its checksum, installs the service under `/var/lib/panel` and waits until the panel answers its health check. Options such as a different port or an unattended administrator go in front of `sh` (for example `... | PANEL_PORT=8443 PANEL_ADMIN_PASSWORD='...' sh`); the same command upgrades, and `... | sh -s -- uninstall` removes it. See [install-panel.sh](deploy/README.md#install-panelsh).
+
 1. Open `http://localhost:8080` locally or your panel's HTTPS URL. Choose an administrator username and confirm your password. The panel signs you in automatically.
 2. Click **Add Server** — the panel generates an **Agent Key** and takes you to the **Agent** tab.
-3. Copy the ready-to-run `docker run` or binary install command and execute it on your VPS.
+3. Copy the ready-to-run `docker run` or binary install command and execute it on your VPS. The binary install command is a single line: `curl -fsSL https://<panel>/install-agent.sh | PANEL_URL=https://<panel> SERVER_ID=1 AGENT_KEY=<key> sh`.
 4. Add protocol nodes to the server and authorize users.
 
 For [signed Docker Agent updates](deploy/README.md#docker-agent-self-update), select servers and confirm **Update Agent** on the Servers page. Existing containers need a one-time rebuild with a signing-enabled image, `--init --restart unless-stopped` and a private `panel-agent-data:/data` volume. Updates change the Agent program, not the base image, and interrupt existing connections during restart.
@@ -66,6 +74,7 @@ Use **Settings → Data backup** to export an encrypted `.vnbak` with a separate
 make build              # vet + test + build panel & panel-agent
 make ui                 # build Vue frontend (web/dist)
 make build-embed        # build panel binary with embedded UI
+make release             # Linux release archives for panel & panel-agent (dist/)
 make test               # run Go unit tests
 ```
 

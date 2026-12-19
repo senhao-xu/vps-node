@@ -37,7 +37,7 @@ const installTabItems: Array<{ value: InstallTab; label: string }> = [
 
 const panelOrigin = window.location.origin
 const installNotes: Record<InstallTab, string> = {
-  binary: 'install 脚本随 release tarball 分发，脚本地址可按实际发布渠道替换；末尾注释为卸载命令。更新时重新执行安装命令即可覆盖升级。',
+  binary: '一行命令：由面板直接提供安装脚本，在目标 VPS 上下载并校验 Agent 二进制、注册为 systemd 服务并启动；凭据通过环境变量传给安装脚本。更新时重新执行同一命令即可覆盖升级，已有的 /etc/panel-agent/agent.yaml 会保留。',
   docker: '从 ghcr.io 拉取镜像，使用 host 网络和 NET_RAW 回程探测权限。旧容器首次接入面板更新时需重建，执行前请保留自定义启动参数。命令会清理旧容器与镜像，并挂载 panel-agent-data 卷保存更新版本。后续可在服务器列表更新 Agent。',
 }
 const uninstallNotes: Record<InstallTab, string> = {
