@@ -1,5 +1,0 @@
-{"file":".trellis/tasks/12-15-panel-baseline-backup/research/current-panel.md","reason":"Test restored HMAC identities, traffic triggers and re-export across different keys."}
-{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Build, end-to-end, race and secret sweep gates."}
-{"file":".trellis/spec/backend/error-handling.md","reason":"Check negative cases and prevent secret disclosure."}
-{"file":".trellis/spec/backend/routing-rulesets.md","reason":"Check restored routing projections and custom entry selections."}
-{"file":".trellis/spec/frontend/type-safety.md","reason":"Verify shared DTOs, error handling and binary API boundaries."}

@@ -1,9 +1,0 @@
-{"file":".trellis/spec/backend/index.md","reason":"Review affected backend scope."}
-{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Run build, tests and full regression checks."}
-{"file":".trellis/spec/backend/database-guidelines.md","reason":"Check race safety and rollback with multiple SQLite connections."}
-{"file":".trellis/spec/backend/error-handling.md","reason":"Check anonymous endpoints, session cookies and secret handling."}
-{"file":".trellis/spec/backend/deploy-guidelines.md","reason":"Check upgrade behavior, health probes, Agent and volume preservation."}
-{"file":".trellis/spec/frontend/index.md","reason":"Review affected frontend scope."}
-{"file":".trellis/spec/frontend/directory-structure.md","reason":"Check authentication navigation, public shell and theme reuse."}
-{"file":".trellis/spec/frontend/type-safety.md","reason":"Verify response typing, errors and API boundaries."}
-{"file":".trellis/tasks/12-15-panel-first-run/research/deploy-cleanup.md","reason":"Check deleted template references and legacy override behavior in both Compose files."}

@@ -1,9 +1,4 @@
 .git
-.agents
-.claude
-.codex
-.opencode
-.trellis
 dist
 docs
 web/node_modules

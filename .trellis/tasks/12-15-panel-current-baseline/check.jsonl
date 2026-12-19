@@ -1,4 +1,0 @@
-{"file":".trellis/tasks/12-15-panel-baseline-backup/research/current-panel.md","reason":"Check 0033 parity, rejection of partial installations and retained protocol formats."}
-{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Build, test, contract and security gates."}
-{"file":".trellis/spec/backend/telemetry-visits-guidelines.md","reason":"Verify historical traffic, trigger and retention behavior."}
-{"file":".trellis/spec/backend/routing-rulesets.md","reason":"Preserve routing constraints, including reject projection exceptions."}

@@ -1,4 +1,0 @@
-{"file":".trellis/tasks/12-15-panel-baseline-backup/research/current-panel.md","reason":"Original SQL inventory, current caller and compatibility findings."}
-{"file":".trellis/spec/backend/database-guidelines.md","reason":"Preserve FK, revision and batch invariants when replacing the migration chain."}
-{"file":".trellis/spec/backend/deploy-guidelines.md","reason":"Keep first-run setup closed for initialized panels."}
-{"file":".trellis/spec/backend/error-handling.md","reason":"Preserve response envelopes and secret validation on current contracts."}

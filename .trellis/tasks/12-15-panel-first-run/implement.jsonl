@@ -1,9 +1,0 @@
-{"file":".trellis/spec/backend/index.md","reason":"Locate panel-layer rules for first-run setup."}
-{"file":".trellis/spec/backend/database-guidelines.md","reason":"Use SQLite transactions for first admin, setup state and session."}
-{"file":".trellis/spec/backend/error-handling.md","reason":"Respect existing authentication, errors and secret handling."}
-{"file":".trellis/spec/backend/deploy-guidelines.md","reason":"Retain image defaults, volume and supported deployment paths."}
-{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Contract-first behavior and regression gates."}
-{"file":".trellis/spec/frontend/index.md","reason":"Locate Vue panel conventions."}
-{"file":".trellis/spec/frontend/directory-structure.md","reason":"Reuse public login layout, theme, router and Pinia auth store."}
-{"file":".trellis/spec/frontend/type-safety.md","reason":"Keep setup requests and API types in the typed client."}
-{"file":".trellis/tasks/12-15-panel-first-run/research/deploy-cleanup.md","reason":"Identify files to remove and protect optional legacy overrides."}
