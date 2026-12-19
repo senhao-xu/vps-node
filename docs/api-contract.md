@@ -348,7 +348,7 @@ Response `200`:
 
 ### GET /api/users/:id/visits
 
-Paginated visited-sites records for one user. Query: `node_id`, `host`, `from`, `to`, `page`, `page_size`. Response `200`: pagination envelope `{ items, total, page, page_size }` of visit DTOs (see [Visits](#visits)). `404 not_found` when the user does not exist.
+Paginated visited-sites records for one user. Query: `node_id`, `host`, `service`, `from`, `to`, `page`, `page_size`. `service` filters by built-in service key exactly as on [GET /api/visits](#get-apivisits). Response `200`: pagination envelope `{ items, total, page, page_size }` of visit DTOs (see [Visits](#visits)). `404 not_found` when the user does not exist.
 
 ## Visits
 
@@ -375,13 +375,41 @@ transferred over that connection's lifetime. Connections recorded before this
 field existed (or pre-upgrade agents) report `0`, which UIs display as no
 traffic.
 
+`service` / `service_key` are optional and present only when `dest_host` is an
+IP inside a range of the panel's built-in service table; domains and every
+other IP omit both fields:
+
+```json
+{ "dest_host": "149.154.167.51", "service": "Telegram", "service_key": "telegram" }
+```
+
+`service` is the display name, `service_key` the stable key. Keys and names:
+`telegram` (Telegram), `google` (Google), `netflix` (Netflix), `facebook`
+(Meta (Facebook)), `twitter` (X (Twitter)), `cloudflare` (Cloudflare CDN) and
+`private` (内网: private, loopback, link-local, ULA and CGNAT ranges). The
+label names the network that announces the IP, not a website — a CDN or cloud
+IP is attributed to the network operator. The table is embedded in the panel
+binary, never fetched at runtime, and an IP is matched by its longest prefix.
+
 ### GET /api/visits
 
-Global visited-sites list. Query: `user_id`, `server_id`, `node_id`, `host` (case-insensitive substring), `client_ip` (substring), `from`, `to`, `page`, `page_size`. Response `200`: pagination envelope of visit DTOs, newest first.
+Global visited-sites list. Query: `user_id`, `server_id`, `node_id`, `host` (case-insensitive substring), `client_ip` (substring), `service`, `from`, `to`, `page`, `page_size`. Response `200`: pagination envelope of visit DTOs, newest first.
+
+`service=<service_key>` keeps only the records whose `dest_host` lies inside that service's ranges (see the Visit DTO above). It is ANDed with every other filter, an unknown key → `400 invalid_request`, and a scope that holds no record of the service returns an empty page (`items: []`, `total: 0`) rather than the unfiltered list. All three visit list endpoints — this one, `GET /api/users/:id/visits` and `GET /api/servers/:id/visits` — apply it identically.
 
 ### GET /api/visits/top
 
 Most-visited hosts aggregated per UTC day over the last `days` (default `7`, clamped to `1..365`), for `user_id`/`server_id`/`node_id`/`host` filters. `limit` (default `20`, clamped to `1..200`) caps the rows. `metric` selects the ranking: `hits` (default) orders by connection count, `traffic` orders by `upload + download` bytes; any other value → `400 invalid_request`. Response `200`: pagination envelope whose `items` are `{ "dest_host": "example.com", "hits": 12, "upload": 1024, "download": 4096, "total": 5120 }` ordered by the selected metric descending then host ascending; `total` (`upload + download`) is always present regardless of the metric.
+
+Rows whose `dest_host` is an IP inside a built-in service range (see the Visit DTO) are merged into one row per service, alongside the unlisted IPs and domains that keep one row each:
+
+```json
+{ "dest_host": "service:telegram", "service": "Telegram", "service_key": "telegram", "hosts": ["149.154.167.51", "91.108.16.1", "2001:b28:f23d::5"], "hits": 30, "upload": 2048, "download": 8192, "total": 10240 }
+```
+
+`dest_host` of a merged row is the placeholder `service:<service_key>`, a stable key distinct from any hostname or IP — display `service` instead. `hosts` lists the member IPs in rank order (by the selected metric descending, ties by `dest_host` ascending); `hits`, `upload`, `download` and `total` are the sums over the members. Merged and plain rows are ranked together by the selected metric descending, ties broken by `dest_host` ascending, and `limit` caps the result.
+
+The merge is approximate: it only combines the top 200 aggregated rows (the repository limit) before `limit` is applied, so an IP of the service that ranks below that cut-off is not folded into the merged row. This endpoint does not filter by `service`: a known key has no effect on the ranking, and an unknown key → `400 invalid_request`.
 
 ## Servers
 
@@ -457,7 +485,7 @@ Response `200`: server DTO plus `revision`, `agent: { id, version, last_seen_at,
 
 ### GET /api/servers/:id/visits
 
-Paginated visited-sites records for all nodes of one server. Query: `user_id`, `node_id`, `host`, `from`, `to`, `page`, `page_size`. Response `200`: pagination envelope of visit DTOs. `404 not_found` when the server does not exist.
+Paginated visited-sites records for all nodes of one server. Query: `user_id`, `node_id`, `host`, `service`, `from`, `to`, `page`, `page_size`. `service` filters by built-in service key exactly as on [GET /api/visits](#get-apivisits). Response `200`: pagination envelope of visit DTOs. `404 not_found` when the server does not exist.
 
 ### GET /api/servers/:id/traffic
 

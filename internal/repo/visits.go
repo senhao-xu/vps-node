@@ -43,6 +43,7 @@ type VisitFilter struct {
 	ServerID int64
 	NodeID   int64
 	Host     string
+	Hosts    []string
 	ClientIP string
 	From     *time.Time
 	To       *time.Time
@@ -235,6 +236,16 @@ func visitWhere(f VisitFilter) (string, []any) {
 		where = append(where, "vr.created_at < ?")
 		args = append(args, f.To.Unix())
 	}
+	if f.Hosts != nil {
+		if len(f.Hosts) == 0 {
+			where = append(where, "1 = 0")
+		} else {
+			where = append(where, "vr.dest_host IN ("+inPlaceholders(len(f.Hosts))+")")
+			for _, host := range f.Hosts {
+				args = append(args, host)
+			}
+		}
+	}
 	return strings.Join(where, " AND "), args
 }
 
@@ -274,6 +285,26 @@ func (r *Repo) ListVisits(ctx context.Context, f VisitFilter) ([]VisitRecord, in
 		visits = append(visits, v)
 	}
 	return visits, total, rows.Err()
+}
+
+func (r *Repo) ListDistinctVisitHosts(ctx context.Context, f VisitFilter) ([]string, error) {
+	whereSQL, args := visitWhere(f)
+	rows, err := r.DB.QueryContext(ctx,
+		`SELECT DISTINCT vr.dest_host FROM visit_records vr WHERE `+whereSQL, args...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	hosts := []string{}
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, mapErr(err)
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, rows.Err()
 }
 
 // TopVisitHosts aggregates per-host hits and bytes over the daily table.

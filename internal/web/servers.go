@@ -224,7 +224,7 @@ func (h *Handler) handleServerVisits(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	filter, err := visitFilterFromQuery(r)
+	filter, service, err := visitFilterFromQuery(r)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -232,13 +232,19 @@ func (h *Handler) handleServerVisits(w http.ResponseWriter, r *http.Request) {
 	filter.ServerID = id
 	filter.Page = page.Page
 	filter.PageSize = page.PageSize
+	if service != "" {
+		if filter, err = h.applyVisitService(r.Context(), filter, service); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
 
 	visits, total, err := h.repo.ListVisits(r.Context(), filter)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writePage(w, visitDTOs(visits), total, page)
+	writePage(w, labeledVisits(visits), total, page)
 }
 
 func (h *Handler) handleServerTraffic(w http.ResponseWriter, r *http.Request) {

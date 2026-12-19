@@ -20,26 +20,32 @@ func queryID(r *http.Request, name string) (int64, error) {
 	return id, nil
 }
 
-func visitFilterFromQuery(r *http.Request) (repo.VisitFilter, error) {
+func visitFilterFromQuery(r *http.Request) (repo.VisitFilter, string, error) {
 	userID, err := queryID(r, "user_id")
 	if err != nil {
-		return repo.VisitFilter{}, err
+		return repo.VisitFilter{}, "", err
 	}
 	serverID, err := queryID(r, "server_id")
 	if err != nil {
-		return repo.VisitFilter{}, err
+		return repo.VisitFilter{}, "", err
 	}
 	nodeID, err := queryID(r, "node_id")
 	if err != nil {
-		return repo.VisitFilter{}, err
+		return repo.VisitFilter{}, "", err
 	}
 	from, err := parseTimeParam(r, "from")
 	if err != nil {
-		return repo.VisitFilter{}, err
+		return repo.VisitFilter{}, "", err
 	}
 	to, err := parseTimeParam(r, "to")
 	if err != nil {
-		return repo.VisitFilter{}, err
+		return repo.VisitFilter{}, "", err
+	}
+	service := r.URL.Query().Get("service")
+	if service != "" {
+		if _, ok := visitServices().Get(service); !ok {
+			return repo.VisitFilter{}, "", errInvalid("invalid service")
+		}
 	}
 	return repo.VisitFilter{
 		UserID:   userID,
@@ -49,15 +55,7 @@ func visitFilterFromQuery(r *http.Request) (repo.VisitFilter, error) {
 		ClientIP: r.URL.Query().Get("client_ip"),
 		From:     from,
 		To:       to,
-	}, nil
-}
-
-func visitDTOs(visits []repo.VisitRecord) []visitDTO {
-	items := make([]visitDTO, 0, len(visits))
-	for _, v := range visits {
-		items = append(items, toVisitDTO(v))
-	}
-	return items
+	}, service, nil
 }
 
 func (h *Handler) handleVisitList(w http.ResponseWriter, r *http.Request) {
@@ -66,24 +64,30 @@ func (h *Handler) handleVisitList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	filter, err := visitFilterFromQuery(r)
+	filter, service, err := visitFilterFromQuery(r)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	filter.Page = page.Page
 	filter.PageSize = page.PageSize
+	if service != "" {
+		if filter, err = h.applyVisitService(r.Context(), filter, service); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
 
 	visits, total, err := h.repo.ListVisits(r.Context(), filter)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writePage(w, visitDTOs(visits), total, page)
+	writePage(w, labeledVisits(visits), total, page)
 }
 
 func (h *Handler) handleVisitTop(w http.ResponseWriter, r *http.Request) {
-	filter, err := visitFilterFromQuery(r)
+	filter, _, err := visitFilterFromQuery(r)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -126,20 +130,11 @@ func (h *Handler) handleVisitTop(w http.ResponseWriter, r *http.Request) {
 	}
 
 	since := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -(days - 1))
-	hosts, err := h.repo.TopVisitHosts(r.Context(), filter, since.Unix(), limit, metric)
+	hosts, err := h.repo.TopVisitHosts(r.Context(), filter, since.Unix(), topMergeFetchLimit, metric)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	items := make([]topHostDTO, 0, len(hosts))
-	for _, host := range hosts {
-		items = append(items, topHostDTO{
-			DestHost: host.DestHost,
-			Hits:     host.Hits,
-			Upload:   host.Upload,
-			Download: host.Download,
-			Total:    host.Upload + host.Download,
-		})
-	}
+	items := mergeTopHosts(hosts, limit, metric)
 	writePage(w, items, int64(len(items)), pageQuery{Page: 1, PageSize: limit})
 }

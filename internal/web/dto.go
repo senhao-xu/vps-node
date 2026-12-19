@@ -382,6 +382,8 @@ type visitDTO struct {
 	Upload     int64  `json:"upload"`
 	Download   int64  `json:"download"`
 	CreatedAt  string `json:"created_at"`
+	Service    string `json:"service,omitempty"`
+	ServiceKey string `json:"service_key,omitempty"`
 }
 
 func toVisitDTO(v repo.VisitRecord) visitDTO {
@@ -411,6 +413,11 @@ type topHostDTO struct {
 	// Total is upload+download bytes and is always present; the metric query
 	// parameter only changes the ranking.
 	Total int64 `json:"total"`
+	// Service, ServiceKey and Hosts are set only on a row that merges the IPs
+	// of one known service; DestHost is then the placeholder "service:<key>".
+	Service    string   `json:"service,omitempty"`
+	ServiceKey string   `json:"service_key,omitempty"`
+	Hosts      []string `json:"hosts,omitempty"`
 }
 
 type settingsDTO struct {

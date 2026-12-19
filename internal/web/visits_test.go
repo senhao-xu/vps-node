@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -140,5 +141,269 @@ func TestVisitQueriesAndSettings(t *testing.T) {
 	resp, body = e.do(t, "GET", fmt.Sprintf("/api/servers/%d/visits?node_id=%d", serverID, nodeID), nil, cookie)
 	if resp.StatusCode != http.StatusOK || jsonMap(t, body)["total"].(float64) != 2 {
 		t.Fatalf("server visits node filter: %d %s", resp.StatusCode, body)
+	}
+}
+
+func visitItems(t *testing.T, e *testEnv, cookie *http.Cookie, path string) ([]map[string]any, map[string]any) {
+	t.Helper()
+	resp, body := e.do(t, "GET", path, nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s: %d %s", path, resp.StatusCode, body)
+	}
+	m := jsonMap(t, body)
+	raw := m["items"].([]any)
+	items := make([]map[string]any, 0, len(raw))
+	for _, it := range raw {
+		items = append(items, it.(map[string]any))
+	}
+	return items, m
+}
+
+func assertVisitService(t *testing.T, item map[string]any, name, key string) {
+	t.Helper()
+	if item["service"] != name || item["service_key"] != key {
+		t.Fatalf("dest_host %v carries service=%v service_key=%v, want %q/%q", item["dest_host"], item["service"], item["service_key"], name, key)
+	}
+}
+
+func assertVisitNoService(t *testing.T, item map[string]any) {
+	t.Helper()
+	if _, ok := item["service"]; ok {
+		t.Fatalf("dest_host %v must stay unlabeled: %v", item["dest_host"], item)
+	}
+	if _, ok := item["service_key"]; ok {
+		t.Fatalf("dest_host %v must stay unlabeled: %v", item["dest_host"], item)
+	}
+}
+
+func TestVisitServiceLabelsAndFilter(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+
+	serverID := e.seedServer(t, "s1")
+	nodeID := e.seedNode(t, serverID, "n1", 443)
+	userID := e.seedUser(t, "v1")
+	otherID := e.seedUser(t, "v2")
+	agentID, err := e.repo.CreateAgent(ctx, serverID, "agent-hash", "1.0.0")
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	at := time.Now().UTC().Truncate(time.Second)
+	record := func(user int64, host string, offset int) repo.NewVisitRecord {
+		return repo.NewVisitRecord{UserID: user, NodeID: nodeID, ServerID: serverID, DestHost: host, DestPort: 443, Network: "tcp", ClientIP: "1.1.1.1", CreatedAt: at.Add(time.Duration(offset) * time.Second)}
+	}
+	records := []repo.NewVisitRecord{
+		record(userID, "149.154.167.51", 0),
+		record(userID, "2001:b28:f23d::5", 1),
+		record(userID, "10.0.0.1", 2),
+		record(userID, "a.example.com", 3),
+		record(userID, "2001:db8::1", 4),
+		record(otherID, "149.154.167.51", 5),
+		record(otherID, "b.example.com", 6),
+	}
+	if _, _, err := e.repo.IngestVisitBatch(ctx, agentID, 1, serverID, records); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+
+	labels := map[string][2]string{
+		"149.154.167.51":   {"Telegram", "telegram"},
+		"2001:b28:f23d::5": {"Telegram", "telegram"},
+		"10.0.0.1":         {"内网", "private"},
+	}
+	for _, tc := range []struct {
+		path    string
+		total   float64
+		labeled int
+	}{
+		{path: "/api/visits?page_size=50", total: 7, labeled: 4},
+		{path: fmt.Sprintf("/api/users/%d/visits?page_size=50", userID), total: 5, labeled: 3},
+		{path: fmt.Sprintf("/api/servers/%d/visits?page_size=50", serverID), total: 7, labeled: 4},
+	} {
+		items, m := visitItems(t, e, cookie, tc.path)
+		if m["total"] != tc.total || len(items) != int(tc.total) {
+			t.Fatalf("%s: total=%v len=%d, want %v rows", tc.path, m["total"], len(items), tc.total)
+		}
+		labeled := 0
+		for _, item := range items {
+			if label, ok := labels[item["dest_host"].(string)]; ok {
+				assertVisitService(t, item, label[0], label[1])
+				labeled++
+			} else {
+				assertVisitNoService(t, item)
+			}
+		}
+		if labeled != tc.labeled {
+			t.Fatalf("%s: %d labeled rows, want %d", tc.path, labeled, tc.labeled)
+		}
+	}
+
+	userPath := fmt.Sprintf("/api/users/%d/visits", userID)
+	serverPath := fmt.Sprintf("/api/servers/%d/visits", serverID)
+
+	assertRows := func(path string, wantTotal, wantRows int) []map[string]any {
+		t.Helper()
+		items, m := visitItems(t, e, cookie, path)
+		if m["total"] != float64(wantTotal) || len(items) != wantRows {
+			t.Fatalf("%s: total=%v len=%d, want total %d and %d rows", path, m["total"], len(items), wantTotal, wantRows)
+		}
+		return items
+	}
+
+	for _, item := range assertRows("/api/visits?service=telegram&page_size=50", 3, 3) {
+		assertVisitService(t, item, "Telegram", "telegram")
+	}
+	for _, item := range assertRows(userPath+"?service=telegram", 2, 2) {
+		assertVisitService(t, item, "Telegram", "telegram")
+	}
+	assertVisitService(t, assertRows(userPath+"?service=private", 1, 1)[0], "内网", "private")
+	assertRows(fmt.Sprintf("/api/users/%d/visits?service=private", otherID), 0, 0)
+	for _, item := range assertRows(serverPath+"?service=telegram", 3, 3) {
+		assertVisitService(t, item, "Telegram", "telegram")
+	}
+
+	// The service filter is ANDed with the other scope conditions.
+	items := assertRows(fmt.Sprintf("/api/visits?service=telegram&user_id=%d", otherID), 1, 1)
+	if items[0]["user_id"] != float64(otherID) || items[0]["dest_host"] != "149.154.167.51" {
+		t.Fatalf("service must stack with user_id, got %v", items[0])
+	}
+	from := at.Add(time.Second).Format(time.RFC3339)
+	to := at.Add(5 * time.Second).Format(time.RFC3339)
+	items = assertRows("/api/visits?service=telegram&from="+from+"&to="+to, 1, 1)
+	if items[0]["dest_host"] != "2001:b28:f23d::5" {
+		t.Fatalf("service must stack with from/to, got %v", items[0])
+	}
+	assertRows("/api/visits?from="+from+"&to="+to, 4, 4)
+	items = assertRows("/api/visits?service=telegram&host=2001", 1, 1)
+	if items[0]["dest_host"] != "2001:b28:f23d::5" {
+		t.Fatalf("service must be ANDed with host, got %v", items[0])
+	}
+
+	// server_id and node_id narrow the scope the service IPs are collected from.
+	assertRows(fmt.Sprintf("/api/visits?service=telegram&server_id=%d&node_id=%d", serverID, nodeID), 3, 3)
+	assertRows(fmt.Sprintf("/api/visits?service=telegram&server_id=%d", serverID+99), 0, 0)
+	assertRows(fmt.Sprintf("/api/visits?service=telegram&node_id=%d", nodeID+99), 0, 0)
+	assertRows(fmt.Sprintf(userPath+"?service=telegram&node_id=%d", nodeID), 2, 2)
+	assertRows(fmt.Sprintf(userPath+"?service=telegram&node_id=%d", nodeID+99), 0, 0)
+	assertRows(fmt.Sprintf(serverPath+"?service=telegram&node_id=%d", nodeID), 3, 3)
+	assertRows(fmt.Sprintf(serverPath+"?service=telegram&node_id=%d", nodeID+99), 0, 0)
+
+	assertRows("/api/visits?service=telegram&page_size=2", 3, 2)
+	assertRows("/api/visits?service=telegram&page_size=2&page=2", 3, 1)
+
+	// A service without records in range yields an empty page, not the unfiltered list.
+	assertRows("/api/visits?service=netflix", 0, 0)
+
+	for _, path := range []string{"/api/visits?service=nope", userPath + "?service=nope", serverPath + "?service=nope"} {
+		resp, body := e.do(t, "GET", path, nil, cookie)
+		if resp.StatusCode != http.StatusBadRequest || errorCode(t, body) != "invalid_request" {
+			t.Fatalf("unknown service must be 400 invalid_request, got %d %s", resp.StatusCode, body)
+		}
+	}
+}
+
+func TestVisitTopMergesServiceHosts(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+
+	serverID := e.seedServer(t, "s1")
+	nodeID := e.seedNode(t, serverID, "n1", 443)
+	userID := e.seedUser(t, "v1")
+	agentID, err := e.repo.CreateAgent(ctx, serverID, "agent-hash", "1.0.0")
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	at := time.Now().UTC().Truncate(time.Second)
+	var records []repo.NewVisitRecord
+	add := func(host string, hits int, upload, download int64) {
+		for range hits {
+			records = append(records, repo.NewVisitRecord{
+				UserID: userID, NodeID: nodeID, ServerID: serverID, DestHost: host, DestPort: 443, Network: "tcp", ClientIP: "1.1.1.1",
+				Upload: upload, Download: download, CreatedAt: at.Add(time.Duration(len(records)) * time.Second),
+			})
+		}
+	}
+	add("149.154.167.51", 2, 100, 200)
+	add("91.108.16.1", 2, 5000, 6000)
+	add("2001:b28:f23d::5", 1, 10, 20)
+	add("203.0.113.10", 5, 1000, 2000)
+	add("a.example.com", 4, 10, 20)
+	if _, _, err := e.repo.IngestVisitBatch(ctx, agentID, 1, serverID, records); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+
+	type row struct {
+		host             string
+		hits             int64
+		upload, download int64
+		service, key     string
+		hosts            []string
+	}
+	telegram := row{host: "service:telegram", hits: 5, upload: 10210, download: 12420, service: "Telegram", key: "telegram", hosts: []string{"149.154.167.51", "91.108.16.1", "2001:b28:f23d::5"}}
+	telegramByTraffic := telegram
+	telegramByTraffic.hosts = []string{"91.108.16.1", "149.154.167.51", "2001:b28:f23d::5"}
+	unlistedIP := row{host: "203.0.113.10", hits: 5, upload: 5000, download: 10000}
+	unlistedDomain := row{host: "a.example.com", hits: 4, upload: 40, download: 80}
+	byHits := []row{unlistedIP, telegram, unlistedDomain}
+	byTraffic := []row{telegramByTraffic, unlistedIP, unlistedDomain}
+
+	top := func(query string) []map[string]any {
+		t.Helper()
+		items, m := visitItems(t, e, cookie, "/api/visits/top?days=7"+query)
+		if m["total"] != float64(len(items)) {
+			t.Fatalf("top total=%v must equal the merged row count %d", m["total"], len(items))
+		}
+		return items
+	}
+	assertRows := func(got []map[string]any, want []row) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("got %d rows, want %d: %v", len(got), len(want), got)
+		}
+		for i, w := range want {
+			item := got[i]
+			number := func(key string) float64 {
+				v, _ := item[key].(float64)
+				return v
+			}
+			if item["dest_host"] != w.host || number("hits") != float64(w.hits) || number("upload") != float64(w.upload) || number("download") != float64(w.download) || number("total") != float64(w.upload+w.download) {
+				t.Fatalf("row %d = %v, want %+v", i, item, w)
+			}
+			var hosts []string
+			if raw, ok := item["hosts"].([]any); ok {
+				for _, h := range raw {
+					hosts = append(hosts, h.(string))
+				}
+			}
+			if !slices.Equal(hosts, w.hosts) {
+				t.Fatalf("row %d hosts = %v, want %v", i, hosts, w.hosts)
+			}
+			if w.key == "" {
+				assertVisitNoService(t, item)
+				continue
+			}
+			assertVisitService(t, item, w.service, w.key)
+		}
+	}
+
+	assertRows(top(""), byHits)
+	assertRows(top("&metric=hits"), byHits)
+	assertRows(top("&metric=traffic"), byTraffic)
+
+	// Rows merge before the limit applies: without merging, the top 2 by hits
+	// would be 203.0.113.10 and a.example.com.
+	assertRows(top("&limit=2"), byHits[:2])
+	assertRows(top("&limit=2&metric=traffic"), byTraffic[:2])
+	assertRows(top("&limit=1&metric=traffic"), byTraffic[:1])
+
+	// The ranking does not filter by service; an unknown key is still rejected
+	// by the shared query parser.
+	assertRows(top("&service=telegram"), byHits)
+	resp, body := e.do(t, "GET", "/api/visits/top?service=nope", nil, cookie)
+	if resp.StatusCode != http.StatusBadRequest || errorCode(t, body) != "invalid_request" {
+		t.Fatalf("unknown service must be 400 invalid_request, got %d %s", resp.StatusCode, body)
 	}
 }

@@ -2,6 +2,7 @@ package repo_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -215,4 +216,71 @@ func TestIngestVisitBatchPreAggregatesAndPreservesFirstServerID(t *testing.T) {
 	if storedServerID != s1 || hits != 51 || up != 505 || down != 1015 {
 		t.Fatalf("unexpected daily rollup: server_id=%d hits=%d up=%d down=%d", storedServerID, hits, up, down)
 	}
+}
+
+func TestVisitHostsFilterAndDistinctHosts(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	serverID := mustCreateServer(t, r, "s1")
+	nodeID := mustCreateNode(t, r, serverID, "n1", 443)
+	userA := mustCreateUser(t, r, "uuid-visit-hosts-a")
+	userB := mustCreateUser(t, r, "uuid-visit-hosts-b")
+	agentID, err := r.CreateAgent(ctx, serverID, "agent-hash", "")
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	at := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
+	record := func(user int64, host string, offset int) repo.NewVisitRecord {
+		return repo.NewVisitRecord{UserID: user, NodeID: nodeID, ServerID: serverID, DestHost: host, DestPort: 443, Network: "tcp", ClientIP: "1.1.1.1", CreatedAt: at.Add(time.Duration(offset) * time.Second)}
+	}
+	records := []repo.NewVisitRecord{
+		record(userA, "a.example.com", 0),
+		record(userA, "149.154.167.51", 1),
+		record(userA, "149.154.167.51", 2),
+		record(userB, "149.154.167.51", 3),
+		record(userB, "b.example.com", 4),
+	}
+	if _, dup, err := r.IngestVisitBatch(ctx, agentID, 1, serverID, records); err != nil || dup {
+		t.Fatalf("ingest: dup=%v err=%v", dup, err)
+	}
+	from := at.Add(time.Second)
+
+	assertHosts := func(want []string, f repo.VisitFilter) {
+		t.Helper()
+		hosts, err := r.ListDistinctVisitHosts(ctx, f)
+		if err != nil {
+			t.Fatalf("list distinct hosts: %v", err)
+		}
+		if hosts == nil {
+			t.Fatal("ListDistinctVisitHosts must return a non-nil slice")
+		}
+		slices.Sort(hosts)
+		if !slices.Equal(hosts, want) {
+			t.Fatalf("distinct hosts = %v, want %v", hosts, want)
+		}
+	}
+	assertHosts([]string{"149.154.167.51", "a.example.com", "b.example.com"}, repo.VisitFilter{})
+	assertHosts([]string{"149.154.167.51", "a.example.com"}, repo.VisitFilter{UserID: userA})
+	assertHosts([]string{"149.154.167.51"}, repo.VisitFilter{UserID: userA, From: &from})
+	assertHosts([]string{"a.example.com", "b.example.com"}, repo.VisitFilter{Host: "example"})
+	assertHosts([]string{"a.example.com", "b.example.com"}, repo.VisitFilter{Hosts: []string{"a.example.com", "b.example.com", "zzz"}})
+	assertHosts([]string{}, repo.VisitFilter{UserID: userB + 99})
+	assertHosts([]string{}, repo.VisitFilter{Hosts: []string{}})
+
+	assertTotal := func(want int64, f repo.VisitFilter) {
+		t.Helper()
+		if _, total, err := r.ListVisits(ctx, f); err != nil || total != want {
+			t.Fatalf("ListVisits total=%d err=%v, want %d", total, err, want)
+		}
+	}
+	assertTotal(5, repo.VisitFilter{})
+	assertTotal(4, repo.VisitFilter{Hosts: []string{"149.154.167.51", "a.example.com"}})
+	assertTotal(1, repo.VisitFilter{Hosts: []string{"b.example.com"}})
+	assertTotal(0, repo.VisitFilter{Hosts: []string{"zzz"}})
+	assertTotal(1, repo.VisitFilter{Hosts: []string{"149.154.167.51"}, UserID: userB})
+	assertTotal(1, repo.VisitFilter{Hosts: []string{"149.154.167.51", "a.example.com"}, Host: "example"})
+	assertTotal(1, repo.VisitFilter{Hosts: []string{"a.example.com", "b.example.com"}, From: &from})
+	assertTotal(0, repo.VisitFilter{Hosts: []string{}})
 }
