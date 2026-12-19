@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"sync"
 	"time"
@@ -19,6 +20,10 @@ const (
 	updateWaveSize    = 5
 	updateWaveTimeout = 10 * time.Minute
 )
+
+// agentDigestPattern accepts the SHA-256 hex digest of deploy/agent-digest.sh
+// as reported by an Agent; anything else counts as not reported.
+var agentDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type agentUpdateDTO struct {
 	Eligible bool   `json:"eligible"`
@@ -47,14 +52,22 @@ type updateTask struct {
 }
 
 type agentUpdates struct {
-	mu       sync.Mutex
-	bundles  map[string]updateBundle
-	arch     map[int64]string
+	mu      sync.Mutex
+	bundles map[string]updateBundle
+	arch    map[int64]string
+	// digests holds the Agent code digest of the last heartbeat per server;
+	// presence in the map means the server reported in this process.
+	digests  map[int64]string
 	latest   map[int64]*updateTask
 	batch    int64
 	waiting  []*updateTask
 	active   map[int64]*updateTask
 	deadline time.Time
+	// version and expectedDigest identify the Agent code of this panel
+	// build: the build version and the Agent code digest
+	// (deploy/agent-digest.sh; empty when the build did not provide one).
+	version        string
+	expectedDigest string
 }
 
 func newAgentUpdates(options Options) *agentUpdates {
@@ -63,10 +76,13 @@ func newAgentUpdates(options Options) *agentUpdates {
 		load = agentupdate.LoadBundle
 	}
 	updates := &agentUpdates{
-		bundles: make(map[string]updateBundle),
-		arch:    make(map[int64]string),
-		latest:  make(map[int64]*updateTask),
-		active:  make(map[int64]*updateTask),
+		bundles:        make(map[string]updateBundle),
+		arch:           make(map[int64]string),
+		digests:        make(map[int64]string),
+		latest:         make(map[int64]*updateTask),
+		active:         make(map[int64]*updateTask),
+		version:        options.PanelVersion,
+		expectedDigest: options.AgentDigest,
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
 		manifest, path, err := load(options.PanelVersion, arch)
@@ -77,13 +93,38 @@ func newAgentUpdates(options Options) *agentUpdates {
 	return updates
 }
 
+// codeCurrent reports whether an Agent that reported digest and version
+// already runs the Agent code of this panel build. Digests decide whenever
+// both sides know them; an Agent without a digest, or a panel without one, is
+// compared by build version as before.
+func (updates *agentUpdates) codeCurrent(digest, version string) bool {
+	if digest != "" && updates.expectedDigest != "" {
+		return digest == updates.expectedDigest
+	}
+	return version == updates.version
+}
+
+// outdated reports whether the server's Agent runs other Agent code than
+// this panel build. A panel without a build version cannot tell, and neither
+// can it before the server's first heartbeat in this process; both are never
+// outdated.
+func (updates *agentUpdates) outdated(server serverDTO) bool {
+	if updates.version == "" || updates.version == "dev" {
+		return false
+	}
+	updates.mu.Lock()
+	digest, reported := updates.digests[server.ID]
+	updates.mu.Unlock()
+	return reported && !updates.codeCurrent(digest, server.AgentVersion)
+}
+
 func (updates *agentUpdates) availability(serverID int64, status, version string) agentUpdateDTO {
 	var result agentUpdateDTO
 	if task := updates.latest[serverID]; task != nil {
 		result.State, result.Error = task.state, task.failure
 	}
 	arch := updates.arch[serverID]
-	bundle, available := updates.bundles[arch]
+	_, available := updates.bundles[arch]
 	switch {
 	case result.State == "queued" || result.State == "downloading" || result.State == "restarting":
 		result.Reason = "已有更新任务"
@@ -95,8 +136,8 @@ func (updates *agentUpdates) availability(serverID int64, status, version string
 		result.Reason = "尚未收到支持自更新的 Docker Agent 心跳"
 	case !available:
 		result.Reason = "面板缺少对应架构的签名更新包"
-	case version == bundle.manifest.Version:
-		result.Reason = "版本已一致"
+	case updates.codeCurrent(updates.digests[serverID], version):
+		result.Reason = "Agent 代码已与面板一致"
 	default:
 		result.Eligible = true
 	}
@@ -107,6 +148,7 @@ func (updates *agentUpdates) reset() {
 	updates.mu.Lock()
 	defer updates.mu.Unlock()
 	clear(updates.arch)
+	clear(updates.digests)
 	clear(updates.latest)
 	clear(updates.active)
 	updates.waiting = nil
@@ -202,6 +244,7 @@ func (updates *agentUpdates) forget(serverID int64) {
 	}
 	delete(updates.latest, serverID)
 	delete(updates.arch, serverID)
+	delete(updates.digests, serverID)
 	updates.advance(time.Now())
 }
 
@@ -215,6 +258,11 @@ func (updates *agentUpdates) heartbeat(serverID int64, active bool, request hear
 		arch = ""
 	}
 	updates.arch[serverID] = arch
+	digest := request.Digest
+	if !agentDigestPattern.MatchString(digest) {
+		digest = ""
+	}
+	updates.digests[serverID] = digest
 	task := updates.active[serverID]
 	if task == nil {
 		latest := updates.latest[serverID]
@@ -247,8 +295,8 @@ func (updates *agentUpdates) heartbeat(serverID int64, active bool, request hear
 	if task.state != "queued" {
 		return nil
 	}
-	if request.Version == task.command.Manifest.Version {
-		task.state, task.failure = "cancelled", "版本已一致，已取消"
+	if updates.codeCurrent(digest, request.Version) {
+		task.state, task.failure = "cancelled", "Agent 代码已与面板一致，已取消"
 		delete(updates.active, serverID)
 		updates.advance(now)
 		return nil

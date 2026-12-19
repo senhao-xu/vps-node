@@ -4,7 +4,19 @@
 - `install-panel.sh` — one-line panel installer for binary deployments (release download with checksum verification, systemd service, config bootstrap, health check with automatic rollback, `uninstall`). Usage below.
 - `install-agent.sh` — idempotent agent installer (arch detection, release tarball download, config bootstrap, systemd enable). Usage below.
 - `release` Makefile target builds the Linux release archives for both binaries, copies both installers next to them and writes one `SHA256SUMS`: `panel-<version>-linux-{amd64,arm64}.tar.gz` (with the web UI embedded) and `panel-agent-<version>-linux-{amd64,arm64,386}.tar.gz`. `release-panel` and `release-agent` build only their own.
+- `agent-digest.sh` — prints the digest of everything compiled into panel-agent (its import graph plus `go.mod`/`go.sum`). Both binaries embed it: the panel reports an Agent as outdated — and only offers it a signed update — when its digest differs from the panel's, never merely because the version strings differ.
 - `rebuild-dev.sh` — local dev helper (not a compose file) that rebuilds both panel and agent images and restarts both containers while preserving the `panel-data` volume.
+
+## Docker images
+
+Two workflows publish to GHCR and can be run by hand with **Run workflow**:
+
+| Workflow | Image | Rebuilt when |
+| --- | --- | --- |
+| `docker.yml` (docker panel) | `vps-node-panel` | Every push to `main`, every `v*` tag. |
+| `docker-agent.yml` (docker agent) | `vps-node-agent` | Only when the Agent code changes: `cmd/agent`, the packages compiled into it (`internal/agentclient`, `agentruntime`, `agentstate`, `agentupdate`, `config`, `kernel`, `logx`), `go.mod`/`go.sum`, `Dockerfile.agent` or the digest script. Test files do not count. Every `v*` tag still builds, so both images of a release carry the release version. |
+
+So a panel-only release publishes no new agent image and never asks running Agents to update. The agent workflow's path list is exactly the input set of `deploy/agent-digest.sh`; `go test ./deploy` fails when the two drift apart. The agent image also bundles `mtr` and the Go toolchain of its base images, which change without a source change: run **docker agent** manually after such an update (or bump `GO_VERSION` in `Dockerfile.agent`) to pick them up.
 
 ## install-panel.sh
 
@@ -86,6 +98,7 @@ Use **Settings → Data backup** over HTTPS. Run a single panel process against 
 
 **For operators**: deploy Panel and Agent images from the same trusted publisher. Check that the publisher enabled signing. Old Agents still serve traffic but cannot receive this command. Recreate each once with the new image, retaining the existing `AGENT_PANEL_URL`, `AGENT_SERVER_ID`, `AGENT_KEY`, networking and capabilities. Use the new Docker command on the Agent tab, or add `init: true`, `restart: unless-stopped` and an exclusive named volume at `/data` to your own Compose file before recreating it. Use one volume per Agent, writable and executable, never shared with Panel or other containers. Allow room for the active, rollback and temporary programs (about 150 MiB for current builds). No Docker socket, SSH credentials or extra listener is needed.
 
+Whether an Agent needs this is decided by Agent code, not by version strings: both binaries embed the digest printed by `deploy/agent-digest.sh`, the Agent reports it with every heartbeat, and only a difference makes the server show **版本不一致** and the Agent eligible for an update. After a panel release whose Agent code did not change, Agents keep their own (older) version string, show no warning and are left alone; the same digest keeps the agent image workflow from publishing a new image for such a release.
 
 After the first heartbeat, select an eligible server on **Servers** and confirm the exact target. It is the running panel's build, **not necessarily newer**: main builds display a commit hash, release builds a tag. Try one server first. Only explicitly queued tasks run. The panel distributes its own signed gzip bundles over the existing authenticated API; use HTTPS in production and allow streamed downloads (roughly 16 MiB per server, with a three-minute client deadline). Each wave has up to five servers. On failure, other already-dispatched upgrades continue, unsent tasks in that batch are cancelled. Retry manually after checking connectivity, disk space and signing keys. Restarting Panel drops its queue and display history; already staged Agents recover independently. Wait for a new heartbeat and check actual versions before resubmitting.
 
@@ -127,7 +140,7 @@ Installer environment variables:
 
 `.github/workflows/release.yml` publishes versioned archives and `latest` aliases for Linux amd64/arm64/386 Agents and amd64/arm64 Panels, both standalone installers and a `SHA256SUMS` whenever a `v*` tag is pushed. Binary installation requires these published assets; the scripts in a release always match the archives next to them. `make release VERSION=1.2.3` builds the same archives locally (`AGENT_RELEASE_ARCHES` / `PANEL_RELEASE_ARCHES` narrow the matrix); to install from such a directory instead of GitHub, point the one-line command at it and pin the version: `curl -fsSL <mirror>/install-panel.sh | PANEL_DOWNLOAD_BASE=<mirror> PANEL_VERSION=1.2.3 sh`.
 
-`.github/workflows/docker.yml` publishes multi-arch Docker images (`linux/amd64` and `linux/arm64`) for both `vps-node-panel` and `vps-node-agent` to GHCR on `main` pushes and `v*` tags, so ARM64 hosts pull the default image tags automatically. For local cross-arch builds, pass `DOCKER_PLATFORM=linux/arm64` to `make docker-panel` or `make docker-agent` (cross-building the agent image requires QEMU `arm64` binfmt support for the target-platform `mtr` stage).
+`.github/workflows/docker.yml` (panel) and `.github/workflows/docker-agent.yml` (agent) publish multi-arch Docker images (`linux/amd64` and `linux/arm64`) to GHCR (see [Docker images](#docker-images) for when each one runs), so ARM64 hosts pull the default image tags automatically. For local cross-arch builds, pass `DOCKER_PLATFORM=linux/arm64` to `make docker-panel` or `make docker-agent` (cross-building the agent image requires QEMU `arm64` binfmt support for the target-platform `mtr` stage).
 
 ## Environment variables
 

@@ -75,16 +75,19 @@ func (e *APIError) Retryable() bool {
 }
 
 type HeartbeatRequest struct {
-	UpdateArch     string              `json:"update_arch,omitempty"`
-	UpdateStatus   *agentupdate.Status `json:"update_status,omitempty"`
-	Version        string              `json:"version"`
-	CPUPercent     float64             `json:"cpu_percent"`
-	MemoryPercent  float64             `json:"memory_percent"`
-	DiskPercent    float64             `json:"disk_percent"`
-	UptimeSeconds  int64               `json:"uptime_seconds"`
-	LastApplyError string              `json:"last_apply_error,omitempty"`
-	PublicIP       string              `json:"public_ip,omitempty"`
-	PublicIPv6     string              `json:"public_ipv6,omitempty"`
+	UpdateArch   string              `json:"update_arch,omitempty"`
+	UpdateStatus *agentupdate.Status `json:"update_status,omitempty"`
+	Version      string              `json:"version"`
+	// Digest identifies the Agent code (deploy/agent-digest.sh); omitted by
+	// builds without one.
+	Digest         string  `json:"digest,omitempty"`
+	CPUPercent     float64 `json:"cpu_percent"`
+	MemoryPercent  float64 `json:"memory_percent"`
+	DiskPercent    float64 `json:"disk_percent"`
+	UptimeSeconds  int64   `json:"uptime_seconds"`
+	LastApplyError string  `json:"last_apply_error,omitempty"`
+	PublicIP       string  `json:"public_ip,omitempty"`
+	PublicIPv6     string  `json:"public_ipv6,omitempty"`
 	// PublicIPv6ProbeFailed marks an inconclusive IPv6 lookup: the host has an
 	// IPv6 route but the probe could not confirm an address. It must not be
 	// read as "no IPv6".
@@ -109,6 +112,10 @@ type HeartbeatResponse struct {
 	// empty or "dev" on builds without injection means unknown). Agents use
 	// it to warn about agent/panel version drift.
 	PanelVersion string `json:"panel_version,omitempty"`
+	// ExpectedAgentDigest is the Agent code digest of the panel build
+	// (optional extension field; omitted by builds without one). Agents that
+	// know their own digest warn about code drift only when the two differ.
+	ExpectedAgentDigest string `json:"expected_agent_digest,omitempty"`
 	// RefreshPublicIP asks the agent to drop its cached public IP probe
 	// results, re-probe both address families and report them back.
 	RefreshPublicIP bool `json:"refresh_public_ip,omitempty"`

@@ -62,7 +62,7 @@ It downloads the latest release, verifies its checksum, installs the service und
 3. Copy the ready-to-run `docker run` or binary install command and execute it on your VPS. The binary install command is a single line: `curl -fsSL https://<panel>/install-agent.sh | PANEL_URL=https://<panel> SERVER_ID=1 AGENT_KEY=<key> sh`.
 4. Add protocol nodes to the server and authorize users.
 
-For [signed Docker Agent updates](deploy/README.md#docker-agent-self-update), select servers and confirm **Update Agent** on the Servers page. Existing containers need a one-time rebuild with a signing-enabled image, `--init --restart unless-stopped` and a private `panel-agent-data:/data` volume. Updates change the Agent program, not the base image, and interrupt existing connections during restart.
+For [signed Docker Agent updates](deploy/README.md#docker-agent-self-update), select servers and confirm **Update Agent** on the Servers page. Existing containers need a one-time rebuild with a signing-enabled image, `--init --restart unless-stopped` and a private `panel-agent-data:/data` volume. Updates change the Agent program, not the base image, and interrupt existing connections during restart. An Agent only counts as outdated when its code differs from the panel's (compared by Agent code digest), so a panel release without Agent changes neither flags nor updates running Agents, and the agent image is published only when the Agent code changes.
 
 ## Full backup and restore
 

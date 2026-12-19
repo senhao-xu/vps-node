@@ -61,7 +61,7 @@ func (h *Handler) handleServerList(w http.ResponseWriter, r *http.Request) {
 		dto.MonthlyDownloadBytes = usage[s.ID].DownloadBytes
 		dto.MonthlyUsedBytes = usage[s.ID].UsedBytes
 		dto.Status = effectiveServerStatus(s, offlineAfter, now)
-		dto.PanelVersion = h.panelVersion
+		h.applyPanelBuild(&dto)
 		dto.AgentUpdate = h.agentUpdates.describe(dto)
 		items = append(items, dto)
 	}
@@ -130,8 +130,15 @@ func (h *Handler) handleServerCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	createDTO := serverCreateDTO{serverDTO: toServerDTO(s, 0, 0), AgentKey: key}
-	createDTO.PanelVersion = h.panelVersion
+	h.applyPanelBuild(&createDTO.serverDTO)
 	httpx.WriteJSON(w, http.StatusCreated, createDTO)
+}
+
+// applyPanelBuild adds the panel build identity to a server DTO: its version
+// and whether the server's Agent runs other Agent code than this build.
+func (h *Handler) applyPanelBuild(dto *serverDTO) {
+	dto.PanelVersion = h.panelVersion
+	dto.AgentOutdated = h.agentUpdates.outdated(*dto)
 }
 
 func validateServerName(name string) error {
@@ -194,7 +201,7 @@ func (h *Handler) handleServerGet(w http.ResponseWriter, r *http.Request) {
 		Agent:     agent,
 		Nodes:     h.toNodeDTOs(r.Context(), nodes),
 	}
-	dto.PanelVersion = h.panelVersion
+	h.applyPanelBuild(&dto.serverDTO)
 	if at, ok := h.publicIPRefresh.refreshedAt(id); ok {
 		refreshedAt := at.UTC().Format(time.RFC3339Nano)
 		dto.PublicIPRefreshedAt = &refreshedAt
@@ -405,7 +412,7 @@ func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto.Status = effectiveServerStatus(s, h.offlineAfter(r.Context()), time.Now())
-	dto.PanelVersion = h.panelVersion
+	h.applyPanelBuild(&dto)
 	dto.AgentUpdate = h.agentUpdates.describe(dto)
 	httpx.WriteJSON(w, http.StatusOK, dto)
 }

@@ -1,5 +1,9 @@
-name: docker
+name: docker panel
 
+# The panel image follows every push and every release tag: the web UI and
+# most packages belong to it. The agent image has its own workflow that only
+# rebuilds when the Agent code changes (.github/workflows/docker-agent.yml),
+# so a panel-only release publishes no new agent image.
 on:
   push:
     branches: [main]
@@ -13,21 +17,8 @@ permissions:
 jobs:
   image:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - name: panel
-            dockerfile: deploy/Dockerfile.panel
-          - name: agent
-            dockerfile: deploy/Dockerfile.agent
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        if: matrix.name == 'agent'
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -43,7 +34,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/vps-node-${{ matrix.name }}
+          images: ghcr.io/${{ github.repository_owner }}/vps-node-panel
           tags: |
             type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
             type=semver,pattern={{version}}
@@ -64,6 +55,8 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # The panel image carries the signed agent builds it hands to Docker
+      # Agents through "Update Agent" on the Servers page.
       - name: Prepare signed Docker Agent updates
         id: updates
         env:
@@ -76,26 +69,24 @@ jobs:
           fi
           public_key=$(go run ./cmd/sign-agent-update public)
           echo "public_key=$public_key" >> "$GITHUB_OUTPUT"
-          if [ '${{ matrix.name }}' = panel ]; then
-            make agent-updates VERSION="$APP_VERSION" AGENT_UPDATE_PUBLIC_KEY="$public_key"
-          fi
+          make agent-updates VERSION="$APP_VERSION" AGENT_UPDATE_PUBLIC_KEY="$public_key"
 
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ${{ matrix.dockerfile }}
+          file: deploy/Dockerfile.panel
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # APP_VERSION feeds the panel UI build, the panel's panel_version
+          # APP_VERSION feeds the panel UI build and the panel's panel_version
           # (injected via -X main.panelVersion in Dockerfile.panel; it flows
-          # into server DTOs and agent heartbeat responses) and the agent's
-          # heartbeat version (injected via -X main.agentVersion in
-          # Dockerfile.agent).
+          # into server DTOs and agent heartbeat responses). The Dockerfile
+          # also embeds the Agent code digest of this commit, so the panel
+          # only reports an Agent as outdated when its code really differs.
           build-args: |
             APP_VERSION=${{ steps.app_version.outputs.value }}
             AGENT_UPDATE_PUBLIC_KEY=${{ steps.updates.outputs.public_key }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          cache-from: type=gha,scope=panel
+          cache-to: type=gha,mode=max,scope=panel

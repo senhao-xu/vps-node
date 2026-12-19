@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { AgentUpdateState, Server } from '@/api/types'
 import StatusBadge from '@/components/StatusBadge.vue'
-import { agentPanelVersionMismatch, type StatusInfo } from '@/utils/labels'
+import type { StatusInfo } from '@/utils/labels'
 
 const props = defineProps<{ server: Server }>()
 defineEmits<{ (event: 'update'): void }>()
@@ -41,7 +41,7 @@ const action = computed(() => ['failed', 'rolled_back', 'cancelled'].includes(up
       {{ action }}
     </button>
     <small
-      v-if="update?.error || (!update?.state && update?.reason && agentPanelVersionMismatch(server.agent_version, server.panel_version))"
+      v-if="update?.error || (!update?.state && update?.reason && server.agent_outdated)"
       class="text-secondary"
     >{{ update?.error || update?.reason }}</small>
   </div>

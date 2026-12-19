@@ -290,6 +290,8 @@ export type Server = {
   agent_update?: AgentUpdate
   /** Serving panel's build version; "dev" or empty means unknown (mismatch check skips it). */
   panel_version: string
+  /** True when the Agent runs other Agent code than this panel build (compared by Agent code digest, not version string). */
+  agent_outdated: boolean
   /** Last config-apply error reported via Agent heartbeat; empty string = no error. */
   last_apply_error: string
   last_seen_at: string | null

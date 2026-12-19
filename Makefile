@@ -2,18 +2,26 @@ BINARY_PANEL ?= panel
 BINARY_AGENT ?= panel-agent
 GO ?= go
 VERSION ?= $(shell git describe --tags --always 2>/dev/null || date -u +%Y%m%d)
-AGENT_LDFLAGS = -s -w -X main.agentVersion=$(VERSION)
-PANEL_LDFLAGS = -s -w -X main.panelVersion=$(VERSION)
+AGENT_LDFLAGS = -s -w -X main.agentVersion=$(VERSION) $(AGENT_DIGEST_LDFLAGS)
+PANEL_LDFLAGS = -s -w -X main.panelVersion=$(VERSION) $(PANEL_DIGEST_LDFLAGS)
 DOWNLOAD_BASE ?= https://github.com/senhao-xu/vps-node/releases/latest/download
 PANEL_IMAGE ?= vps-node-panel:latest
 AGENT_IMAGE ?= vps-node-agent:latest
 DOCKER_PLATFORM ?=
 AGENT_TAGS ?= with_quic,with_utls,with_wireguard,with_gvisor
 UPDATE_LDFLAGS = -X vps-node/internal/agentupdate.publicKey=$(AGENT_UPDATE_PUBLIC_KEY)
+# AGENT_DIGEST identifies the Agent code (deploy/agent-digest.sh). Both
+# binaries embed it so the panel can tell whether an Agent runs the Agent code
+# of this build without comparing version strings. It is evaluated lazily
+# and only where a recipe uses it; an empty value (no toolchain, no modules)
+# leaves the comparison on the build versions.
+AGENT_DIGEST = $(shell GO="$(GO)" sh deploy/agent-digest.sh 2>/dev/null)
+AGENT_DIGEST_LDFLAGS = -X main.agentDigest=$(AGENT_DIGEST)
+PANEL_DIGEST_LDFLAGS = -X main.panelAgentDigest=$(AGENT_DIGEST)
 AGENT_RELEASE_ARCHES ?= amd64 arm64 386
 PANEL_RELEASE_ARCHES ?= amd64 arm64
 
-.PHONY: all build agent panel ui embed-assets build-embed test test-race vet test-integration release release-agent release-panel agent-updates docker-panel docker-agent clean
+.PHONY: all build agent panel ui embed-assets build-embed test test-race vet test-integration require-agent-digest release release-agent release-panel agent-updates docker-panel docker-agent clean
 
 all: build
 
@@ -48,11 +56,16 @@ vet:
 test-integration:
 	$(GO) test ./... -tags integration,$(AGENT_TAGS)
 
+# Release builds must carry the Agent code digest; a failed digest would
+# silently fall back to comparing version strings on every installed Agent.
+require-agent-digest:
+	@test -n "$(AGENT_DIGEST)" || { echo 'deploy/agent-digest.sh returned no digest' >&2; exit 1; }
+
 # Linux release archives. VERSION is the tag without its "v" (e.g. 1.2.3):
 #   dist/panel-agent-$(VERSION)-linux-{amd64,arm64,386}.tar.gz
 #   dist/panel-$(VERSION)-linux-{amd64,arm64}.tar.gz
 # plus the standalone installers and a SHA256SUMS covering every archive.
-release: release-agent release-panel
+release: require-agent-digest release-agent release-panel
 	cp deploy/install-agent.sh deploy/install-panel.sh dist/
 	set -e; cd dist; sha256sum panel-*.tar.gz > SHA256SUMS
 
@@ -81,7 +94,7 @@ release-panel: embed-assets
 			panel panel.service panel.example.yaml install-panel.sh; \
 	done
 
-agent-updates:
+agent-updates: require-agent-digest
 	@test -n "$(AGENT_UPDATE_PUBLIC_KEY)" || (echo 'Missing AGENT_UPDATE_PUBLIC_KEY' >&2; exit 1)
 	mkdir -p dist
 	$(GO) build -ldflags "$(UPDATE_LDFLAGS)" -o dist/sign-agent-update ./cmd/sign-agent-update

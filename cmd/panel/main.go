@@ -31,6 +31,11 @@ import (
 // "dev" only applies to bare `go build` with neither.
 var panelVersion = "dev"
 
+// panelAgentDigest is the digest of the Agent code (deploy/agent-digest.sh)
+// this panel build was made from, injected the same way; empty when the build
+// did not provide one.
+var panelAgentDigest = ""
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "panel:", err)
@@ -122,6 +127,7 @@ func run() error {
 		AdminUsername:  cfg.Admin.Username,
 		AdminPassword:  cfg.Admin.Password,
 		PanelVersion:   panelVersion,
+		AgentDigest:    panelAgentDigest,
 		TrustedProxies: cfg.TrustedProxies,
 		ShutdownCtx:    ctx,
 	})
@@ -170,7 +176,7 @@ func run() error {
 	}()
 
 	logger.Info("panel started", "addr", cfg.Listen, "db", cfg.DBPath,
-		"retention_aggregate_days", cfg.Retention.AggregateDays)
+		"retention_aggregate_days", cfg.Retention.AggregateDays, "agent_digest", panelAgentDigest)
 
 	select {
 	case err := <-errCh:

@@ -24,12 +24,20 @@ const (
 
 func newUpdatePanel(test *testing.T) (*testEnv, *http.Cookie) {
 	test.Helper()
+	return newAgentBuildPanel(test, "")
+}
+
+// newAgentBuildPanel is an update-capable panel whose build carries the given
+// Agent code digest ("" for a build without one).
+func newAgentBuildPanel(test *testing.T, agentDigest string) (*testEnv, *http.Cookie) {
+	test.Helper()
 	path := filepath.Join(test.TempDir(), "signed.gz")
 	if err := os.WriteFile(path, []byte(updateBody), 0600); err != nil {
 		test.Fatal(err)
 	}
 	panel := newTestEnvWithOptions(test, func(options *web.Options) {
 		options.PanelVersion = updateVersion
+		options.AgentDigest = agentDigest
 		options.BackupDir = test.TempDir()
 		options.LoadAgentBundle = func(version, arch string) (agentupdate.Manifest, string, error) {
 			if arch != "amd64" {

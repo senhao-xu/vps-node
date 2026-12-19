@@ -1,0 +1,122 @@
+name: docker agent
+
+# The agent image is rebuilt only when the Agent code changes. The paths below
+# are exactly the inputs of deploy/agent-digest.sh — the packages compiled
+# into panel-agent plus go.mod and go.sum — so a panel-only push leaves the
+# published agent image untouched, and running Agents are neither reported as
+# outdated nor offered an update: the panel compares Agent code digests, not
+# version strings. deploy/agent_digest_test.go fails when this list drifts
+# from the real import graph.
+#
+# Release tags always build (GitHub does not evaluate path filters for tag
+# pushes), so both images of a release carry the release version.
+# workflow_dispatch forces a rebuild, e.g. after the base image, the bundled
+# mtr or the Go toolchain moved without a source change.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'cmd/agent/**'
+      - 'internal/agentclient/**'
+      - 'internal/agentruntime/**'
+      - 'internal/agentstate/**'
+      - 'internal/agentupdate/**'
+      - 'internal/config/**'
+      - 'internal/kernel/**'
+      - 'internal/logx/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'deploy/Dockerfile.agent'
+      - 'deploy/agent-digest.sh'
+      - '.github/workflows/docker-agent.yml'
+      # Test files change no Agent code.
+      - '!**/*_test.go'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The mtr stage installs packages for the target platform.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/vps-node-agent
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+            type=semver,pattern={{version}}
+            type=sha,prefix=
+
+      # Heartbeat version: the git tag name on tag pushes, the short SHA of
+      # the last commit that changed the Agent code on branch pushes.
+      - name: Compute APP_VERSION
+        id: app_version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+            echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=$(git rev-parse --short "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The agent verifies the signed updates the panel hands out, so it needs
+      # the public key that belongs to the publisher's AGENT_UPDATE_SEED.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Derive the update verification key
+        id: updates
+        env:
+          AGENT_UPDATE_SEED: ${{ secrets.AGENT_UPDATE_SEED }}
+        run: |
+          public_key=""
+          if [ -n "$AGENT_UPDATE_SEED" ]; then
+            public_key=$(go run ./cmd/sign-agent-update public)
+          else
+            echo '::warning::AGENT_UPDATE_SEED not configured; this agent cannot verify panel-issued updates'
+          fi
+          echo "public_key=$public_key" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.agent
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # APP_VERSION feeds the agent's heartbeat version (injected via
+          # -X main.agentVersion in Dockerfile.agent). The Dockerfile also
+          # embeds the Agent code digest of this commit, which the panel
+          # compares with its own: an image that was not rebuilt for a
+          # panel-only release is not reported as outdated.
+          build-args: |
+            APP_VERSION=${{ steps.app_version.outputs.value }}
+            AGENT_UPDATE_PUBLIC_KEY=${{ steps.updates.outputs.public_key }}
+          cache-from: type=gha,scope=agent
+          cache-to: type=gha,mode=max,scope=agent

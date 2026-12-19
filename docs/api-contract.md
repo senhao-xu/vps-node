@@ -445,8 +445,9 @@ Response `200`: paginated list of:
   "memory_percent": 52.1,
   "disk_percent": 41.0,
   "uptime_seconds": 123456,
-  "agent_version": "1.0.0",
+  "agent_version": "v1.2.2",
   "panel_version": "v1.2.3",
+  "agent_outdated": false,
   "last_seen_at": "...",
   "last_apply_error": "",
   "node_count": 4,
@@ -455,9 +456,11 @@ Response `200`: paginated list of:
 }
 ```
 
-`panel_version` is the serving panel's build version (injected at build time); `"dev"` or an empty string means the version is unknown. It is present on every server DTO (list, detail, create, update) so clients can flag agent/panel version drift.
+`panel_version` is the serving panel's build version (injected at build time); `"dev"` or an empty string means the version is unknown. It is present on every server DTO (list, detail, create, update).
 
-List/detail `agent_update` (optional): `{ "eligible": false, "reason": "已有更新任务", "state": "downloading" }`. `reason`, `state` and `error` are optional; states are `queued`, `downloading`, `restarting`, `success`, `failed`, `rolled_back`, `cancelled`. `eligible` requires a live, enabled server with a capable Agent, a different version, an available signed bundle for its architecture, and no pending task. This compares exact build identifiers, not version order.
+`agent_outdated` is true when the server's Agent runs other Agent code than this panel build. Both binaries embed a digest of the Agent code (`deploy/agent-digest.sh`: everything compiled into panel-agent plus `go.mod`/`go.sum`) and the Agent reports it as heartbeat `digest`; the panel compares the two instead of the version strings, so an Agent image that was not rebuilt for a panel-only release is not outdated although its `agent_version` differs from `panel_version`. Agents that do not report a digest are compared by build version, as before. The flag is `false` for a panel with an unknown build version (`"dev"`/empty) and until the Agent's first heartbeat in the current panel process.
+
+List/detail `agent_update` (optional): `{ "eligible": false, "reason": "已有更新任务", "state": "downloading" }`. `reason`, `state` and `error` are optional; states are `queued`, `downloading`, `restarting`, `success`, `failed`, `rolled_back`, `cancelled`. `eligible` requires a live, enabled server with a capable Agent that runs other Agent code than the panel (same rule as `agent_outdated`), an available signed bundle for its architecture, and no pending task. Build identifiers are compared exactly, not by version order.
 
 ### POST /api/servers/agent-updates
 
@@ -1127,8 +1130,10 @@ Production traffic must use HTTPS with certificate verification.
 ## POST /api/agent/heartbeat
 
 ```json
-{ "version": "1.0.0", "cpu_percent": 23, "memory_percent": 52, "disk_percent": 41, "uptime_seconds": 123456, "last_apply_error": "", "public_ip": "", "public_ipv6": "", "public_ipv6_probe_failed": false, "public_ip_refreshed": false }
+{ "version": "1.0.0", "digest": "<64 hex characters>", "cpu_percent": 23, "memory_percent": 52, "disk_percent": 41, "uptime_seconds": 123456, "last_apply_error": "", "public_ip": "", "public_ipv6": "", "public_ipv6_probe_failed": false, "public_ip_refreshed": false }
 ```
+
+`digest` is an optional extension field: the SHA-256 digest of the Agent code the binary was built from (`deploy/agent-digest.sh`, injected at build time). It identifies Agent code independently of the version string, so the panel can tell an Agent that merely carries another build version from one that runs other code. Missing, malformed or non-hex values count as not reported and fall back to comparing `version` with the panel build version; older panels ignore the field.
 
 `last_apply_error` is an optional extension field: when non-empty it carries the most recent config-apply failure message (see Config below). The panel stores it on the server row (truncated to 1024 bytes) and exposes it as `last_apply_error` on the server DTO; a later heartbeat with an empty value clears it.
 
@@ -1143,8 +1148,10 @@ An empty `public_ipv6` without `public_ipv6_probe_failed` is a definitive report
 Response `200`:
 
 ```json
-{ "ok": true, "server_id": 1, "server_revision": 1024, "heartbeat_interval_seconds": 30, "traffic_seq": 12, "device_seq": 4, "visit_seq": 30, "detection_epoch": 7, "panel_version": "v1.2.3", "refresh_public_ip": true }
+{ "ok": true, "server_id": 1, "server_revision": 1024, "heartbeat_interval_seconds": 30, "traffic_seq": 12, "device_seq": 4, "visit_seq": 30, "detection_epoch": 7, "panel_version": "v1.2.3", "expected_agent_digest": "<64 hex characters>", "refresh_public_ip": true }
 ```
+
+`expected_agent_digest` is an optional extension field with the Agent code digest of the panel build (empty on builds without one). Agents that know their own `digest` log a warning only when the two differ — not merely because `panel_version` differs from their version, which is the normal state of an Agent image that was not rebuilt for a panel-only release. Without it, or without their own digest, they fall back to comparing versions. Older agents ignore the field.
 
 `server_id` is the credential-derived server id: the agent asserts it equals its configured `server_id` and refuses to bind on mismatch. `traffic_seq` / `device_seq` / `visit_seq` are the panel's `MAX(seq)` per batch stream for this agent; the agent adopts `max(local, resume)` so a restarted (memory-only) agent resumes above every sequence already recorded and idempotency is preserved.
 
@@ -1152,7 +1159,7 @@ Response `200`:
 
 `detection_epoch` is the per-server detection request counter (bumped whenever a detection run is queued for this server). It is an optional extension field: agents without detection capability ignore it (a missing value means `0`), and older panels simply omit it. When the reported epoch exceeds the agent's applied detection epoch, the agent pulls `GET /api/agent/detections/pending` within one heartbeat cycle.
 
-`panel_version` is an optional extension field carrying the panel's build version (`"dev"`/empty means unknown). Agents compare it with their own version and log a single warning whenever it differs and has changed since the previous heartbeat; the field is informational and never gates any behavior.
+`panel_version` is an optional extension field carrying the panel's build version (`"dev"`/empty means unknown). Agents use it for the version-based drift warning only when `expected_agent_digest` or their own digest is missing, and then log a single warning whenever it differs and has changed since the previous heartbeat; the field is informational and never gates any behavior.
 
 Panel stores `last_seen_at`, metrics and version, and marks the server online. A server is `offline` when `now - last_seen_at > server_offline_after_seconds` (configurable, default 60s).
 

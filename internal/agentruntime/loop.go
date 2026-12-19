@@ -58,6 +58,7 @@ type Loop struct {
 	metrics  MetricsSource
 	logger   *slog.Logger
 	version  string
+	digest   string
 	updates  *agentupdate.Manager
 	publicIP *PublicIPProvider
 
@@ -85,6 +86,7 @@ type Loop struct {
 	nudgeDetect        func()
 
 	lastPanelVersion string
+	lastPanelDigest  string
 
 	publicIPRefreshPending    bool
 	publicIPRefreshAckPending bool
@@ -98,13 +100,16 @@ type MetricsSource interface {
 }
 
 type LoopOptions struct {
-	Config     *config.Agent
-	Client     *agentclient.Client
-	State      *agentstate.State
-	Kernel     Kernel
-	Metrics    MetricsSource
-	Logger     *slog.Logger
-	Version    string
+	Config  *config.Agent
+	Client  *agentclient.Client
+	State   *agentstate.State
+	Kernel  Kernel
+	Metrics MetricsSource
+	Logger  *slog.Logger
+	Version string
+	// Digest identifies the Agent code (deploy/agent-digest.sh); empty when
+	// the build did not provide one.
+	Digest     string
 	Updates    *agentupdate.Manager
 	PublicIP   *PublicIPProvider
 	Detections *DetectorRegistry
@@ -128,6 +133,7 @@ func NewLoop(o LoopOptions) *Loop {
 		metrics:     o.Metrics,
 		logger:      o.Logger,
 		version:     o.Version,
+		digest:      o.Digest,
 		updates:     o.Updates,
 		publicIP:    o.PublicIP,
 		detections:  o.Detections,
@@ -367,6 +373,7 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 
 	req := agentclient.HeartbeatRequest{
 		Version:        l.version,
+		Digest:         l.digest,
 		CPUPercent:     m.CPUPercent,
 		MemoryPercent:  m.MemoryPercent,
 		DiskPercent:    m.DiskPercent,
@@ -394,7 +401,7 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	}
 	l.reconcileSeq(resp)
 	l.observeDetectionEpoch(resp.DetectionEpoch)
-	l.observePanelVersion(resp.PanelVersion)
+	l.observePanelBuild(resp.PanelVersion, resp.ExpectedAgentDigest)
 	if l.updates != nil && resp.OK {
 		if lastErr == "" && l.updates.Heartbeat(resp.ServerRevision) && l.nudgeHeartbeat != nil {
 			l.nudgeHeartbeat()
@@ -424,12 +431,24 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	return 0, nil
 }
 
-// observePanelVersion warns once whenever the panel reports a build version
-// that differs from the agent's own: the warning repeats only when the panel
-// version value changes, so steady heartbeats stay quiet. Empty reports and
-// unknown "dev" panels are ignored, matching the admin UI's
-// agentPanelVersionMismatch.
-func (l *Loop) observePanelVersion(panelVersion string) {
+// observePanelBuild warns once when the panel expects other Agent code than
+// this agent runs. Digests decide whenever both sides know them, so an agent
+// image that was not rebuilt for a panel-only release stays quiet although
+// its version string differs; otherwise the build versions are compared.
+// Either way the warning repeats only when the panel's expectation changes,
+// so steady heartbeats stay quiet, and unknown "dev" panels are ignored.
+func (l *Loop) observePanelBuild(panelVersion, expectedDigest string) {
+	if expectedDigest != "" && l.digest != "" {
+		l.mu.Lock()
+		changed := expectedDigest != l.lastPanelDigest && expectedDigest != l.digest
+		l.lastPanelDigest = expectedDigest
+		l.mu.Unlock()
+		if changed {
+			l.logger.Warn("agent code differs from the code expected by the panel",
+				"agent_version", l.version, "panel_version", panelVersion)
+		}
+		return
+	}
 	if panelVersion == "" || panelVersion == "dev" || panelVersion == l.version {
 		return
 	}

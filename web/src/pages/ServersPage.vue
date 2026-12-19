@@ -33,7 +33,7 @@ import { useToastStore } from '@/stores/toast'
 import { regionCode } from '@/utils/avatar'
 import { copyText } from '@/utils/clipboard'
 import { formatBytes, formatDate, formatRelative } from '@/utils/format'
-import { serverStatusInfo, agentPanelVersionMismatch, VERSION_MISMATCH_HINT } from '@/utils/labels'
+import { serverStatusInfo, VERSION_MISMATCH_HINT } from '@/utils/labels'
 
 const router = useRouter()
 const overview = useOverviewStore()
@@ -104,8 +104,9 @@ function statusCount(key: 'all' | ServerStatus): number {
   return items.value.filter((s) => s.status === key).length
 }
 
+// 是否需要更新由面板按 Agent 代码摘要判定：面板更新而 Agent 代码没变时，版本号不同也不算
 function versionMismatch(row: ServerItem): boolean {
-  return agentPanelVersionMismatch(row.agent_version, row.panel_version)
+  return row.agent_outdated
 }
 
 const versionMismatchCount = computed(() => items.value.filter((s) => versionMismatch(s)).length)

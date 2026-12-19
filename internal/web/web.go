@@ -53,7 +53,13 @@ type Options struct {
 	// PanelVersion is the panel build version ("dev" when unknown); it is
 	// echoed on server DTOs and in agent heartbeat responses so version
 	// drift between agent and panel can be detected.
-	PanelVersion    string
+	PanelVersion string
+	// AgentDigest is the digest of the Agent code (deploy/agent-digest.sh)
+	// this panel build was made from. Agents report their own digest with
+	// each heartbeat; an Agent counts as outdated — and as eligible for a
+	// signed self-update — only when the two differ. Empty means unknown:
+	// Agents are then compared by build version, as before.
+	AgentDigest     string
 	LoadAgentBundle func(version, arch string) (agentupdate.Manifest, string, error)
 
 	AgentHeartbeatInterval time.Duration
@@ -106,6 +112,7 @@ type Handler struct {
 	agentSyncIntervalSeconds      int
 	agentTrafficIntervalSeconds   int
 	panelVersion                  string
+	agentDigest                   string
 
 	publicIPRefresh    publicIPRefreshTracker
 	agentUpdates       *agentUpdates
@@ -171,6 +178,7 @@ func New(o Options) (http.Handler, error) {
 		agentSyncIntervalSeconds:      intervalSeconds(o.AgentSyncInterval, defaultSyncIntervalSeconds),
 		agentTrafficIntervalSeconds:   intervalSeconds(o.AgentTrafficInterval, defaultTrafficIntervalSeconds),
 		panelVersion:                  o.PanelVersion,
+		agentDigest:                   o.AgentDigest,
 		agentUpdates:                  newAgentUpdates(o),
 	}
 	if err := h.ensureAdmin(context.Background(), o.AdminUsername, o.AdminPassword); err != nil {

@@ -55,15 +55,22 @@ export function serverStatusInfo(status: ServerStatus): StatusInfo {
   }
 }
 
-export const VERSION_MISMATCH_HINT = 'Agent 版本与面板不一致，建议重装/升级 Agent'
+export const VERSION_MISMATCH_HINT = 'Agent 代码与面板不一致，建议重装/升级 Agent；仅版本号不同但代码一致时不算'
 
-/** True when the reported agent build differs from the panel build; unknown versions (empty agent, or panel "dev"/empty) never count as a mismatch. */
-export function agentPanelVersionMismatch(
-  agentVersion: string | null | undefined,
-  panelVersion: string | null | undefined,
-): boolean {
-  if (!agentVersion || !panelVersion || panelVersion === 'dev') return false
-  return agentVersion !== panelVersion
+/** True when the agent version string differs from the panel's while the panel confirmed the Agent code is the same. */
+export function sameAgentCodeDifferentVersion(server: {
+  agent_version: string | null | undefined
+  panel_version: string | null | undefined
+  agent_outdated: boolean
+}): boolean {
+  // 代码是否一致由面板按 Agent 代码摘要判定（agent_outdated）；版本号不同只说明镜像不是同一次构建
+  return (
+    !server.agent_outdated &&
+    !!server.agent_version &&
+    !!server.panel_version &&
+    server.panel_version !== 'dev' &&
+    server.agent_version !== server.panel_version
+  )
 }
 
 export function nodeStatusInfo(status: NodeStatus): StatusInfo {

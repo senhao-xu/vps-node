@@ -10,7 +10,7 @@ import type { InstallTab } from '@/components/server-detail/types'
 import { useCopyFeedback } from '@/utils/clipboard'
 import { formatDateTime, formatRelative } from '@/utils/format'
 import { binaryInstallCommand, binaryUninstallCommand, dockerInstallCommand, dockerUninstallCommand } from '@/utils/installCommands'
-import { agentPanelVersionMismatch, serverStatusInfo, VERSION_MISMATCH_HINT } from '@/utils/labels'
+import { sameAgentCodeDifferentVersion, serverStatusInfo, VERSION_MISMATCH_HINT } from '@/utils/labels'
 
 const props = defineProps<{
   server: ServerDetail
@@ -59,9 +59,9 @@ const activeUninstallCommand = computed(() =>
   installTab.value === 'docker' ? dockerUninstallCommand() : binaryUninstallCommand(),
 )
 
-const agentVersionMismatch = computed(() =>
-  agentPanelVersionMismatch(props.server.agent_version, props.server.panel_version),
-)
+// 由面板按 Agent 代码摘要判定；版本号不同但代码一致（Agent 镜像未随面板重建）时不算
+const agentVersionMismatch = computed(() => props.server.agent_outdated)
+const sameCodeOtherBuild = computed(() => sameAgentCodeDifferentVersion(props.server))
 
 async function copyInstallCommand() {
   await copyCmd(activeInstallCommand.value)
@@ -109,6 +109,17 @@ async function copyAgentKey() {
                 variant="tag"
                 tone="warning"
                 label="版本不一致"
+              />
+            </span>
+            <span
+              v-else-if="sameCodeOtherBuild"
+              class="ver-warn-wrap"
+              title="Agent 代码与面板一致，只是构建版本号不同，无需更新"
+            >
+              <StatusBadge
+                variant="tag"
+                tone="success"
+                label="代码一致"
               />
             </span>
           </span>

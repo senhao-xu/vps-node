@@ -1,6 +1,7 @@
 package web
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -120,5 +121,59 @@ func TestAgentUpdateVersionMatchDoesNotCancelBatch(test *testing.T) {
 	}
 	if cmd := updates.heartbeat(6, true, heartbeat); cmd == nil {
 		test.Fatal("second wave server in same batch was wrongly cancelled")
+	}
+}
+
+func TestAgentUpdateCodeCurrent(test *testing.T) {
+	for _, tc := range []struct {
+		name, panelDigest, agentDigest, panelVersion, agentVersion string
+		current                                                    bool
+	}{
+		{name: "same code, other build version", panelDigest: "aaaa", agentDigest: "aaaa", panelVersion: "v2.1.0", agentVersion: "image-build", current: true},
+		{name: "other code, same version string", panelDigest: "aaaa", agentDigest: "bbbb", panelVersion: "v2.1.0", agentVersion: "v2.1.0", current: false},
+		{name: "agent without digest is compared by version", panelDigest: "aaaa", agentVersion: "v2.1.0", panelVersion: "v2.1.0", current: true},
+		{name: "agent without digest and other version", panelDigest: "aaaa", agentVersion: "v1.0.0", panelVersion: "v2.1.0", current: false},
+		{name: "panel without digest is compared by version", agentDigest: "bbbb", panelVersion: "v2.1.0", agentVersion: "v2.1.0", current: true},
+		{name: "panel without digest and other version", agentDigest: "aaaa", panelVersion: "v2.1.0", agentVersion: "v1.0.0", current: false},
+	} {
+		test.Run(tc.name, func(test *testing.T) {
+			updates := newAgentUpdates(Options{PanelVersion: tc.panelVersion, AgentDigest: tc.panelDigest})
+			if got := updates.codeCurrent(tc.agentDigest, tc.agentVersion); got != tc.current {
+				test.Fatalf("codeCurrent=%v, want %v", got, tc.current)
+			}
+		})
+	}
+}
+
+func TestAgentUpdateOutdatedNeedsAHeartbeatAndABuildVersion(test *testing.T) {
+	panelCode, otherCode := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	updates := newAgentUpdates(Options{PanelVersion: "v2.1.0", AgentDigest: panelCode})
+	server := serverDTO{ID: 7, AgentVersion: "v1.0.0"}
+	if updates.outdated(server) {
+		test.Fatal("nothing is known before the first heartbeat in this process")
+	}
+	updates.heartbeat(7, true, heartbeatRequest{Version: "v1.0.0", Digest: otherCode})
+	if !updates.outdated(server) {
+		test.Fatal("other Agent code must be outdated")
+	}
+	updates.heartbeat(7, true, heartbeatRequest{Version: "image-build", Digest: panelCode})
+	if updates.outdated(serverDTO{ID: 7, AgentVersion: "image-build"}) {
+		test.Fatal("same Agent code must not be outdated because of the version string")
+	}
+	// Only a well-formed digest is trusted to identify Agent code.
+	updates.heartbeat(7, true, heartbeatRequest{Version: "v1.0.0", Digest: "not a digest"})
+	if !updates.outdated(server) {
+		test.Fatal("a malformed digest falls back to the build version")
+	}
+	updates.forget(7)
+	if updates.outdated(serverDTO{ID: 7, AgentVersion: "v1.0.0"}) {
+		test.Fatal("a forgotten server has no reported Agent")
+	}
+	for _, version := range []string{"", "dev"} {
+		unknown := newAgentUpdates(Options{PanelVersion: version, AgentDigest: panelCode})
+		unknown.heartbeat(1, true, heartbeatRequest{Version: "v1.0.0", Digest: otherCode})
+		if unknown.outdated(serverDTO{ID: 1, AgentVersion: "v1.0.0"}) {
+			test.Fatalf("panel build %q cannot tell Agent code", version)
+		}
 	}
 }

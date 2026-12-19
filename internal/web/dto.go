@@ -232,7 +232,12 @@ type serverDTO struct {
 	UptimeSeconds        int64   `json:"uptime_seconds"`
 	AgentVersion         string  `json:"agent_version"`
 	// PanelVersion is the serving panel's build version; "dev"/empty means unknown.
-	PanelVersion      string  `json:"panel_version"`
+	PanelVersion string `json:"panel_version"`
+	// AgentOutdated is true when the Agent runs other Agent code than this
+	// panel build (by Agent code digest; Agents without one are compared by
+	// build version). It is false for a panel without a build version and
+	// until the Agent's first heartbeat in this panel process.
+	AgentOutdated     bool    `json:"agent_outdated"`
 	LastSeenAt        *string `json:"last_seen_at"`
 	LastApplyError    string  `json:"last_apply_error"`
 	NodeCount         int64   `json:"node_count"`

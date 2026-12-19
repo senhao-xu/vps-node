@@ -21,6 +21,11 @@ import (
 // the fallback only applies to bare `go build` without injection.
 var agentVersion = "0.1.0"
 
+// agentDigest identifies the Agent code (deploy/agent-digest.sh) and is
+// overridden the same way. Empty means the build did not provide one, in
+// which case the panel falls back to comparing build versions.
+var agentDigest = ""
+
 func main() {
 	if agentupdate.RunWatchdog() {
 		return
@@ -86,6 +91,7 @@ func run() error {
 
 	logger.Info("agent starting",
 		"panel_url", cfg.PanelURL,
+		"agent_digest", agentDigest,
 		"heartbeat_interval", cfg.HeartbeatInterval.String(),
 		"sync_interval", cfg.SyncInterval.String(),
 		"traffic_interval", cfg.TrafficInterval.String(),
@@ -101,6 +107,7 @@ func run() error {
 		Metrics:    agentruntime.NewMetricsCollector(),
 		Logger:     logger,
 		Version:    agentVersion,
+		Digest:     agentDigest,
 		Updates:    updates,
 		PublicIP:   agentruntime.NewPublicIPProvider(cfg.PublicIP, cfg.PublicIPv6, cfg.PublicIPURL, cfg.PublicIPv6URL),
 		Detections: detections,

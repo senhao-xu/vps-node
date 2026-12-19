@@ -2564,7 +2564,12 @@ test('template and guard regression invariants stay intact', () => {
   const servers = readFileSync(new URL('../src/pages/ServersPage.vue', import.meta.url), 'utf8')
   assert.match(servers, /class="drag-handle"\s+draggable="true"/)
   const agentUpdateStatus = readFileSync(new URL('../src/components/AgentUpdateStatus.vue', import.meta.url), 'utf8')
-  assert.match(agentUpdateStatus, /agentPanelVersionMismatch\(server\.agent_version, server\.panel_version\)/)
+  // 是否需要更新 Agent 由面板按代码摘要判定（agent_outdated），前端不再比较版本号字符串
+  assert.match(agentUpdateStatus, /update\?\.reason && server\.agent_outdated/)
+  assert.doesNotMatch(agentUpdateStatus, /agentPanelVersionMismatch|panel_version/)
+  const serversPage = readFileSync(new URL('../src/pages/ServersPage.vue', import.meta.url), 'utf8')
+  assert.match(serversPage, /return row\.agent_outdated/)
+  assert.doesNotMatch(serversPage, /agentPanelVersionMismatch/)
 
   const userCreate = readFileSync(new URL('../src/components/UserCreateDialog.vue', import.meta.url), 'utf8')
   assert.match(userCreate, /v-if="!followGroupTemplate"\s+class="field"\s*>\s*<label>流量重置<\/label>/)

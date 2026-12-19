@@ -76,8 +76,11 @@ func agentServerIDFrom(ctx context.Context) int64 {
 }
 
 type heartbeatRequest struct {
-	Version        string   `json:"version"`
-	CPUPercent     *float64 `json:"cpu_percent"`
+	Version    string   `json:"version"`
+	CPUPercent *float64 `json:"cpu_percent"`
+	// Digest identifies the Agent code (deploy/agent-digest.sh); empty for
+	// Agents built without one.
+	Digest         string   `json:"digest"`
 	MemoryPercent  *float64 `json:"memory_percent"`
 	DiskPercent    *float64 `json:"disk_percent"`
 	UptimeSeconds  *int64   `json:"uptime_seconds"`
@@ -190,6 +193,7 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"visit_seq":                  visitSeq,
 		"detection_epoch":            detectionEpoch,
 		"panel_version":              h.panelVersion,
+		"expected_agent_digest":      h.agentDigest,
 	}
 	if h.publicIPRefresh.deliver(serverID) {
 		resp["refresh_public_ip"] = true
