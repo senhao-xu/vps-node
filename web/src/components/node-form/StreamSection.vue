@@ -75,6 +75,7 @@ const transports = computed(() => {
         <input
           id="stream-path"
           v-model="path"
+          type="text"
           placeholder="/"
         >
       </div>
@@ -83,6 +84,7 @@ const transports = computed(() => {
         <input
           id="stream-host"
           v-model="host"
+          type="text"
           placeholder="example.com"
           maxlength="253"
         >
@@ -96,6 +98,7 @@ const transports = computed(() => {
       <input
         id="stream-service"
         v-model="serviceName"
+        type="text"
         placeholder="例如 grpc"
         maxlength="128"
       >
@@ -104,7 +107,7 @@ const transports = computed(() => {
       v-if="protocol === 'vmess'"
       class="toggle-row"
     >
-      <span>启用 TLS</span>
+      <span class="toggle-row-label">启用 TLS</span>
       <ToggleSwitch
         v-model="vmessTls"
         label="启用 TLS"
@@ -114,7 +117,7 @@ const transports = computed(() => {
       v-if="protocol === 'vless' && network === 'tcp' && vlessMode === 1"
       class="toggle-row"
     >
-      <span>XTLS Vision</span>
+      <span class="toggle-row-label">XTLS Vision</span>
       <ToggleSwitch
         v-model="vision"
         label="XTLS Vision"
@@ -138,6 +141,7 @@ const transports = computed(() => {
         <input
           id="stream-sni"
           v-model="serverName"
+          type="text"
           placeholder="与证书匹配的域名"
         >
       </div>
@@ -163,7 +167,7 @@ const transports = computed(() => {
         v-if="protocol !== 'naive'"
         class="toggle-row"
       >
-        <span>客户端跳过证书验证</span>
+        <span class="toggle-row-label">客户端跳过证书验证</span>
         <ToggleSwitch
           v-model="allowInsecure"
           label="客户端跳过证书验证"

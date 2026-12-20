@@ -97,7 +97,7 @@ func TestRenderClashProxiesAreSingleFlowLines(t *testing.T) {
 	if block[0] != wantHy2 {
 		t.Fatalf("hysteria2 line = %q, want %q", block[0], wantHy2)
 	}
-	if !strings.HasPrefix(block[1], "  - { name: us-vless, type: vless, server: us.example.com, port: 443, uuid: user-uuid, network: tcp, flow: xtls-rprx-vision, tls: true, servername: example.com, client-fingerprint: chrome, reality-opts: {public-key: ") ||
+	if !strings.HasPrefix(block[1], "  - { name: us-vless, type: vless, server: us.example.com, port: 443, uuid: user-uuid, udp: true, network: tcp, flow: xtls-rprx-vision, tls: true, servername: example.com, client-fingerprint: chrome, reality-opts: {public-key: ") ||
 		!strings.HasSuffix(strings.TrimRight(block[1], "\n"), ", short-id: 0123abcd} }") {
 		t.Fatalf("vless line = %q", block[1])
 	}

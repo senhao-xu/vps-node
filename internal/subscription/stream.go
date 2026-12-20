@@ -27,9 +27,7 @@ func renderStreamProxy(p map[string]any, user User, n Node) (map[string]any, err
 	default:
 		return nil, fmt.Errorf("unknown transport %q", network)
 	}
-	if n.Protocol != singbox.ProtocolVLESS {
-		p["udp"] = true
-	}
+	p["udp"] = true
 	serverKey := "servername"
 	switch n.Protocol {
 	case singbox.ProtocolTrojan:

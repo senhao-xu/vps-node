@@ -593,6 +593,7 @@ textarea:focus-visible {
   color: var(--color-text-faint);
 }
 
+input:not([type]),
 input[type='text'],
 input[type='password'],
 input[type='number'],
@@ -611,6 +612,7 @@ textarea {
   transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
 }
 
+input:not([type]):hover:not(:disabled):not(:focus),
 input[type='text']:hover:not(:disabled):not(:focus),
 input[type='password']:hover:not(:disabled):not(:focus),
 input[type='number']:hover:not(:disabled):not(:focus),
