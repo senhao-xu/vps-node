@@ -631,13 +631,15 @@ export type CustomNodeResult = CustomNode & { warnings?: string[] }
 export type CustomNodeEntry = {
   /** Stable per-entry identifier (HMAC-SHA256 hex over the connection params). */
   key: string
+  /** Earlier share-link key when it uniquely identifies this entry in its source. */
+  previous_key?: string
   name: string
   original_name: string
   type: string
   server: string
   original_server: string
   port: number
-  /** False when the entry type has no sing-box outbound converter. */
+  /** Whether sing-box can use this entry with its current connection options. */
   chain_supported: boolean
   has_override: boolean
 }

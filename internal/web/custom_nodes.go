@@ -16,7 +16,6 @@ import (
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 	"vps-node/internal/secrets"
-	"vps-node/internal/singbox"
 	"vps-node/internal/subscription"
 )
 
@@ -110,14 +109,14 @@ func toCustomNodeDTOs(nodes []repo.CustomNode) []customNodeDTO {
 
 type customNodeEntryDTO struct {
 	Key            string `json:"key"`
+	PreviousKey    string `json:"previous_key,omitempty"`
 	Name           string `json:"name"`
 	OriginalName   string `json:"original_name"`
 	Type           string `json:"type"`
 	Server         string `json:"server"`
 	OriginalServer string `json:"original_server"`
 	Port           int    `json:"port"`
-	// ChainSupported reports whether this entry's type can be converted into a
-	// sing-box chain outbound; the node form greys out the rest.
+	// ChainSupported includes the entry's transport and TLS options.
 	ChainSupported bool `json:"chain_supported"`
 	HasOverride    bool `json:"has_override"`
 }
@@ -144,13 +143,14 @@ func buildCustomNodeEntryDTO(s subscription.EntrySummary, ov repo.CustomNodeEntr
 	}
 	return customNodeEntryDTO{
 		Key:            s.Key,
+		PreviousKey:    s.PreviousKey,
 		Name:           name,
 		OriginalName:   s.Name,
 		Type:           s.Type,
 		Server:         server,
 		OriginalServer: s.Server,
 		Port:           s.Port,
-		ChainSupported: singbox.OutboundSupported(s.Type),
+		ChainSupported: s.ChainSupported,
 		HasOverride:    ov.NameOverride != "" || ov.ServerOverride != "",
 	}
 }
@@ -158,7 +158,8 @@ func buildCustomNodeEntryDTO(s subscription.EntrySummary, ov repo.CustomNodeEntr
 func toCustomNodeEntryDTOs(summaries []subscription.EntrySummary, overrides map[string]repo.CustomNodeEntryOverride) []customNodeEntryDTO {
 	out := make([]customNodeEntryDTO, 0, len(summaries))
 	for _, s := range summaries {
-		out = append(out, buildCustomNodeEntryDTO(s, overrides[s.Key]))
+		ov, _ := subscription.LookupEntry(overrides, s.EntryKeys)
+		out = append(out, buildCustomNodeEntryDTO(s, ov))
 	}
 	return out
 }
@@ -216,7 +217,7 @@ func (h *Handler) resolveCustomNodeEntries(cn repo.CustomNode, overrides map[str
 		return resolved, nil
 	}
 	for i, entry := range resolved {
-		ov, ok := overrides[entry.Key]
+		ov, ok := subscription.LookupEntry(overrides, entry.EntryKeys)
 		if !ok || (ov.NameOverride == "" && ov.ServerOverride == "") {
 			continue
 		}
@@ -371,6 +372,20 @@ func validateDNSHostname(host string) error {
 	return nil
 }
 
+func (h *Handler) customEntrySummary(cn repo.CustomNode, key string) (subscription.EntrySummary, error) {
+	links, proxies, err := h.customNodeSourceContent(cn)
+	if err != nil {
+		return subscription.EntrySummary{}, err
+	}
+	summaries, _ := subscription.SummarizeEntries(h.identityKey, links, proxies)
+	for _, entry := range summaries {
+		if entry.Matches(key) {
+			return entry, nil
+		}
+	}
+	return subscription.EntrySummary{}, repo.ErrNotFound
+}
+
 func (h *Handler) handleCustomNodeEntryOverridePut(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -402,23 +417,13 @@ func (h *Handler) handleCustomNodeEntryOverridePut(w http.ResponseWriter, r *htt
 		writeErr(w, err)
 		return
 	}
-	links, proxies, err := h.customNodeSourceContent(cn)
-	if err != nil {
-		writeErr(w, err)
+	target, err := h.customEntrySummary(cn, key)
+	if errors.Is(err, repo.ErrNotFound) {
+		writeErr(w, errNotFound("custom node entry not found"))
 		return
 	}
-	summaries, _ := subscription.SummarizeEntries(h.identityKey, links, proxies)
-	var target subscription.EntrySummary
-	found := false
-	for _, s := range summaries {
-		if s.Key == key {
-			target = s
-			found = true
-			break
-		}
-	}
-	if !found {
-		writeErr(w, errNotFound("custom node entry not found"))
+	if err != nil {
+		writeErr(w, err)
 		return
 	}
 
@@ -432,13 +437,13 @@ func (h *Handler) handleCustomNodeEntryOverridePut(w http.ResponseWriter, r *htt
 	}
 	// Write + chained-server revision bump share one transaction; a parent
 	// custom node deleted concurrently maps to 404 not_found, never 500.
-	if err := h.repo.UpsertCustomNodeEntryOverrideAndBump(r.Context(), cn.ID, key, nameOverride, serverOverride); err != nil {
+	if err := h.repo.SaveCustomNodeEntryOverrideAndBump(r.Context(), cn.ID, target.Key, target.PreviousKey, nameOverride, serverOverride); err != nil {
 		writeErr(w, err)
 		return
 	}
 	dto := buildCustomNodeEntryDTO(target, repo.CustomNodeEntryOverride{
 		CustomNodeID:   cn.ID,
-		EntryKey:       key,
+		EntryKey:       target.Key,
 		NameOverride:   nameOverride,
 		ServerOverride: serverOverride,
 	})
@@ -456,12 +461,20 @@ func (h *Handler) handleCustomNodeEntryOverrideDelete(w http.ResponseWriter, r *
 		writeErr(w, errValidation("entry key must be a 64-character lowercase hexadecimal string"))
 		return
 	}
-	if _, err := h.repo.GetCustomNode(r.Context(), id); err != nil {
+	cn, err := h.repo.GetCustomNode(r.Context(), id)
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	// Delete + chained-server revision bump share one transaction.
-	if err := h.repo.DeleteCustomNodeEntryOverrideAndBump(r.Context(), id, key); err != nil {
+	target, err := h.customEntrySummary(cn, key)
+	if errors.Is(err, repo.ErrNotFound) {
+		// Removed lines can still have stale overrides.
+		target.Key = key
+	} else if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := h.repo.SaveCustomNodeEntryOverrideAndBump(r.Context(), id, target.Key, target.PreviousKey, "", ""); err != nil {
 		writeErr(w, err)
 		return
 	}

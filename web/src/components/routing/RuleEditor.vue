@@ -143,7 +143,7 @@ function setDefaultSourceID(id: number): void {
 
 function defaultEntryKey(): string {
   const exit = defaultExit.value
-  return exit.type === 'custom' ? exit.entry_key : ''
+  return exit.type === 'custom' ? currentEntryKey(exit.custom_node_id, exit.entry_key) : ''
 }
 
 function setDefaultEntryKey(key: string): void {
@@ -160,11 +160,12 @@ function firstSourceID(): number {
 }
 
 function firstEntryKey(): string {
-  const entries = entriesFor(firstSourceID())
-  for (const entry of entries) {
-    if (entry.chain_supported) return entry.key
-  }
-  return entries.length > 0 ? entries[0].key : ''
+  return entriesFor(firstSourceID()).find(entry => entry.chain_supported)?.key ?? ''
+}
+
+function currentEntryKey(sourceID: number, key: string): string {
+  if (!key) return ''
+  return entriesFor(sourceID).find(entry => entry.previous_key === key)?.key ?? key
 }
 
 function entriesFor(sourceID: number) {
@@ -278,7 +279,7 @@ function setCustomSourceID(rule: RoutingRule, id: number): void {
 
 function customEntryKey(rule: RoutingRule): string {
   const exit = rule?.exit
-  return exit && typeof exit === 'object' && exit.type === 'custom' ? exit.entry_key : ''
+  return exit?.type === 'custom' ? currentEntryKey(exit.custom_node_id, exit.entry_key) : ''
 }
 
 function setCustomEntryKey(rule: RoutingRule, key: string): void {

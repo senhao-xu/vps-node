@@ -1,8 +1,13 @@
 package subscription
 
 import (
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"reflect"
 	"testing"
+
+	"vps-node/internal/singbox"
 )
 
 func mustParseProxy(t *testing.T, link string) map[string]any {
@@ -35,6 +40,128 @@ func TestEntryKeyIgnoresName(t *testing.T) {
 	}
 	if key != renamedKey {
 		t.Fatalf("key must not depend on the name: %q != %q", key, renamedKey)
+	}
+}
+
+func TestEntryKeysPreviousShareLinkKey(t *testing.T) {
+	appKey := []byte("0123456789abcdef0123456789abcdef")
+	vmessDoc := map[string]any{
+		"v": "2", "add": "node.example", "port": "443", "id": "old-vmess",
+		"net": "tcp", "tls": "tls", "allowInsecure": true,
+	}
+	encoded, err := json.Marshal(vmessDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := []string{
+		"vless://32d38d6a-66b7-42ba-8620-3e0d3196a838@node.example:443?security=tls&allowInsecure=1#VLESS",
+		"vmess://" + base64.StdEncoding.EncodeToString(encoded),
+		"vless://32d38d6a-66b7-42ba-8620-3e0d3196a838@node.example:443?security=tls&type=httpupgrade&path=/vless#VLESS-Upgrade",
+		"trojan://tpass@node.example:443?type=httpupgrade&path=/trojan#Trojan-Upgrade",
+	}
+	for _, link := range links {
+		proxy, err := ParseShareURI(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		previous := withoutName(proxy)
+		delete(previous, "skip-cert-verify")
+		if proxy["type"] == "vmess" && proxy["tls"] != true {
+			delete(previous, "servername")
+		}
+		if ws, ok := previous["ws-opts"].(map[string]any); ok && ws["v2ray-http-upgrade"] == true {
+			previous["network"] = "httpupgrade"
+			delete(previous, "ws-opts")
+		}
+		want, err := EntryKey(appKey, previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := ResolveEntries(appKey, []string{link}, nil)
+		if err != nil || len(resolved) != 1 {
+			t.Fatalf("resolve %s: %v", link, err)
+		}
+		if resolved[0].PreviousKey != want || resolved[0].PreviousKey == resolved[0].Key {
+			t.Fatalf("previous key mismatch for %s: got %q want %q", link, resolved[0].PreviousKey, want)
+		}
+		if _, err := singbox.ProxyToOutbound(proxy); err != nil {
+			t.Fatalf("valid current entry should convert: %v", err)
+		}
+	}
+
+	plain := mustParseProxy(t, "vless://32d38d6a-66b7-42ba-8620-3e0d3196a838@node.example:443?security=tls#Plain")
+	plainKey, err := EntryKey(appKey, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := ResolveEntries(appKey, []string{
+		"vless://32d38d6a-66b7-42ba-8620-3e0d3196a838@node.example:443?security=tls#Plain",
+		"vless://32d38d6a-66b7-42ba-8620-3e0d3196a838@node.example:443?security=tls&allowInsecure=1#Insecure",
+	}, nil)
+	if err != nil || len(resolved) != 2 {
+		t.Fatalf("resolve exact collision: %v", err)
+	}
+	if resolved[0].Key != plainKey || resolved[0].PreviousKey != "" || resolved[1].PreviousKey != "" {
+		t.Fatalf("exact key must take precedence: %+v", resolved)
+	}
+}
+
+func TestEntryKeysDisambiguateHTTPUpgrade(t *testing.T) {
+	appKey := []byte("0123456789abcdef0123456789abcdef")
+	base := "vless://32d38d6a-66b7-42ba-8620-3e0d3196a838@node.example:443?security=tls&type=httpupgrade&path="
+	links := []string{base + "/one#One", base + "/two#Two", base + "/one#Duplicate"}
+	resolved, err := ResolveEntries(appKey, links, nil)
+	if err != nil || len(resolved) != 3 {
+		t.Fatalf("resolve: %v", err)
+	}
+	if resolved[0].Key != resolved[2].Key || resolved[0].Key == resolved[1].Key {
+		t.Fatalf("unexpected key collision: %+v", resolved)
+	}
+	for _, entry := range resolved {
+		if entry.PreviousKey != "" || entry.AmbiguousKey == "" {
+			t.Fatalf("shared previous key must be ambiguous: %+v", entry)
+		}
+	}
+	overrides := map[string]EntryOverride{}
+	for _, entry := range resolved {
+		overrides[entry.AmbiguousKey] = EntryOverride{Name: "wrong", Server: "192.0.2.1"}
+	}
+	if _, ok := LookupEntry(overrides, resolved[0].EntryKeys); ok {
+		t.Fatal("ambiguous key must not match an override")
+	}
+	outLinks, _ := SelectEntries(appKey, links, nil, nil, overrides)
+	if !reflect.DeepEqual(outLinks, links) {
+		t.Fatalf("ambiguous key must not rewrite links: %v", outLinks)
+	}
+}
+
+func TestSelectEntriesPreviousKeyAuthorizationAndOverride(t *testing.T) {
+	appKey := []byte("0123456789abcdef0123456789abcdef")
+	link := "vless://32d38d6a-66b7-42ba-8620-3e0d3196a838@node.example:443?security=tls&allowInsecure=1#Entry"
+	other := "vless://32d38d6a-66b7-42ba-8620-3e0d3196a838@node.example:443?security=tls&allowInsecure=1#Other"
+	resolved, err := ResolveEntries(appKey, []string{link, other}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousKey := resolved[0].PreviousKey
+	if previousKey == "" {
+		t.Fatal("expected previous key")
+	}
+	allowed := map[string]struct{}{previousKey: {}}
+	outLinks, _ := SelectEntries(appKey, []string{link, "ss://aes-128-gcm:secret@other.example:8388#Denied"}, nil, allowed, nil)
+	if !reflect.DeepEqual(outLinks, []string{link}) {
+		t.Fatalf("previous key whitelist: %v", outLinks)
+	}
+	overrides := map[string]EntryOverride{previousKey: {Name: "Renamed", Server: "192.0.2.8"}}
+	outLinks, outProxies := SelectEntries(appKey, []string{link, other}, nil, nil, overrides)
+	if len(outLinks) != 2 || len(outProxies) != 0 {
+		t.Fatalf("override output lengths: %v %v", outLinks, outProxies)
+	}
+	for _, rewritten := range outLinks {
+		proxy, err := ParseShareURI(rewritten)
+		if err != nil || proxy["name"] != "Renamed" || proxy["server"] != "192.0.2.8" {
+			t.Fatalf("previous key override not applied: %s %v", rewritten, err)
+		}
 	}
 }
 

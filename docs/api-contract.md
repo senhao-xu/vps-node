@@ -643,7 +643,7 @@ Response `200`: `{}`. Removes `user_nodes` for this node (routing ruleset bindin
 
 ## Routing Rulesets
 
-Standalone ordered traffic-split policies (分流规则). Each ruleset binds inbound nodes and routes their traffic through ordered rules; a node's **effective policy** is the first enabled ruleset in position order containing it, and unbound nodes route directly (`route.final = direct`). Rule exits resolve to five target kinds: `direct`, a `managed` node (relay-credentialed protocol-client outbound), a `custom` line (pre-built outbound from a custom node source's stored content — no network IO), the server's own `warp` tunnel (the account bound to the traffic's server via `/api/warp-accounts`; no per-exit account parameter), or `reject` (rule-level only: the node refuses matching connections; the rule renders `action: reject` and no outbound or endpoint, so a reject rule is never an exit target — it does not enter the exit projection, cycle detection, reference protection, or the exit-node revision bump surface). `default_exit` accepts the four egress kinds only, never `reject`. WARP unavailability (no bound account, paused, revoked, corrupt) fail-closes WARP-targeted rules with `action: reject` — never a direct fallback — while direct rules stay active. Unresolvable managed/custom targets skip their rules so the next rule, the default exit, or `direct` takes over. Ordering is unchanged: rules are evaluated top-down and the first matching rule wins, so a reject rule placed after a broader rule that already matches the same traffic never takes effect. Rendered configs keep the standard sing-box shape; the renderer contract version is `singbox-render-v4`.
+Standalone ordered traffic-split policies (分流规则). Each ruleset binds inbound nodes and routes their traffic through ordered rules; a node's **effective policy** is the first enabled ruleset in position order containing it, and unbound nodes route directly (`route.final = direct`). Rule exits resolve to five target kinds: `direct`, a `managed` node (relay-credentialed protocol-client outbound), a `custom` line (pre-built outbound from a custom node source's stored content — no network IO), the server's own `warp` tunnel (the account bound to the traffic's server via `/api/warp-accounts`; no per-exit account parameter), or `reject` (rule-level only: the node refuses matching connections; the rule renders `action: reject` and no outbound or endpoint, so a reject rule is never an exit target — it does not enter the exit projection, cycle detection, reference protection, or the exit-node revision bump surface). `default_exit` accepts the four egress kinds only, never `reject`. WARP unavailability (no bound account, paused, revoked, corrupt) fail-closes WARP-targeted rules with `action: reject` — never a direct fallback — while direct rules stay active. Unresolvable managed/custom targets skip their rules so the next rule, the default exit, or `direct` takes over. A stored custom line that is present but cannot be converted (for example NaiveProxy with certificate verification disabled) fail-closes its matching rules and default route with `action: reject`. Ordering is unchanged: rules are evaluated top-down and the first matching rule wins, so a reject rule placed after a broader rule that already matches the same traffic never takes effect. Rendered configs keep the standard sing-box shape; the renderer contract version is `singbox-render-v4`.
 
 ### GET /api/routing-rulesets
 
@@ -791,8 +791,7 @@ list with `has_cache=false` and `traffic=null` rather than fetching upstream. Un
 ```
 
 `type` is the parsed proxy type (`ss`/`vless`/`hysteria2`/`anytls`/`http`/`trojan`/`vmess`/`naive`/`snell`). `chain_supported`
-reports whether the type can be converted into a sing-box outbound (`ss`/`vless`/`trojan`/
-`vmess`/`naive`/`hysteria2`/`anytls`/`snell`/`socks5`/`http`); unsupported entries are still renderable in subscriptions
+reports whether the complete entry can be converted into a sing-box outbound, including its transport and TLS options; unsupported entries are still renderable in subscriptions
 but cannot be chosen as a routing custom exit and are greyed out by the ruleset form. `name` and
 `server` report the effective values after any admin override, while `original_name` and
 `original_server` carry the un-overridden source values and `has_override` reports whether an
@@ -807,6 +806,20 @@ link line, or the proxy name / `proxy #i`) without affecting the others. For `li
 display `name` removed, so authorizations, chain bindings, and overrides survive upstream renames and local edits. Unparseable entries have
 no `key` and cannot be authorized or overridden individually; two entries with identical connection
 parameters (only `name` differs) share one `key`.
+
+For share links whose parser gained TLS verification or HTTPUpgrade options, `previous_key` may
+contain the former identifier when it uniquely identifies this line within the source. The same
+key is accepted by user and group entry grants, entry overrides, and ruleset custom exits.
+`PUT` and `DELETE` on the override path and ruleset saves normalize it to the current `key`.
+An identifier shared by multiple HTTPUpgrade paths is ambiguous and cannot be saved or used to
+apply grants or overrides. Matching routes for such an identifier render `action: reject` until
+the administrator selects the intended line.
+
+Saving a default exit or rule that references a known custom entry with `chain_supported=false`
+returns `422 validation`, including NaiveProxy links that disable certificate verification or
+use an unsupported transport. An already-stored custom exit that is known to be unconvertible
+renders `action: reject` for its matching rules and default route. Missing or uncached entries
+retain the existing fallback behavior.
 
 ### PUT /api/custom-nodes/:id/nodes/:key
 

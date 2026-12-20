@@ -231,9 +231,14 @@ func Render(appKey []byte, nodes []Node, exits []ExitOutbound, warp *WarpExit, r
 	// rulesets yields one shared outbound with identical relay credentials).
 	outbounds := []map[string]any{{"type": "direct", "tag": "direct"}}
 	tagByTarget := make(map[string]string, len(exits))
+	rejectedTargets := make(map[string]bool)
 	for _, e := range exits {
 		if e.Target.Type != ExitManaged && e.Target.Type != ExitCustom {
 			return nil, fmt.Errorf("%w: exit outbound carries non-outbound target %q", ErrUnrenderable, e.Target.Type)
+		}
+		if e.Reject {
+			rejectedTargets[e.Target.Key()] = true
+			continue
 		}
 		tag := exitOutboundTag(e.Target)
 		if _, seen := tagByTarget[exitTargetKey(e.Target)]; seen {

@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+
+	"vps-node/internal/singbox"
 )
 
 // EntryKey returns the stable identifier of a Clash proxy entry: the lowercase
@@ -40,14 +42,93 @@ func LinkEntryKey(appKey []byte, link string) (key string, ok bool) {
 	return key, true
 }
 
-// EntrySummary is a display digest of a custom node entry together with its
-// stable entry key.
+// EntryKeys identifies a line within one source. PreviousKey is populated only
+// when the former share-link parser's key resolves unambiguously.
+type EntryKeys struct {
+	Key         string
+	PreviousKey string
+	// AmbiguousKey is never used for lookup. A route referencing it must reject.
+	AmbiguousKey string
+}
+
+func (keys EntryKeys) Matches(key string) bool {
+	return key != "" && (key == keys.Key || key == keys.PreviousKey)
+}
+
+func LookupEntry[T any](entries map[string]T, keys EntryKeys) (T, bool) {
+	value, ok := entries[keys.Key]
+	if !ok && keys.PreviousKey != "" {
+		value, ok = entries[keys.PreviousKey]
+	}
+	return value, ok
+}
+
+// The original link parser ignored the TLS verification flag for VLESS
+// and VMess, and kept HTTPUpgrade as a network without transport options.
+// Clash mappings and previously unsupported VMess transports have no alias.
+func previousLinkKey(appKey []byte, proxy map[string]any) (string, error) {
+	protocol := proxy["type"]
+	ws, _ := proxy["ws-opts"].(map[string]any)
+	upgrade := ws["v2ray-http-upgrade"] == true
+	if upgrade && protocol == "vmess" {
+		return "", nil
+	}
+	ignoredTLS := (protocol == "vless" || protocol == "vmess") && proxy["skip-cert-verify"] == true
+	if !ignoredTLS && !upgrade {
+		return "", nil
+	}
+	previous := withoutName(proxy)
+	if ignoredTLS {
+		delete(previous, "skip-cert-verify")
+	}
+	if upgrade {
+		previous["network"] = "httpupgrade"
+		delete(previous, "ws-opts")
+	}
+	if protocol == "vmess" {
+		if previous["tls"] != true {
+			delete(previous, "servername")
+		}
+	}
+	return EntryKey(appKey, previous)
+}
+
+// An exact match always wins. Two distinct paths that used to share a
+// key must not inherit each other's grants, overrides or routing targets.
+func disambiguateKeys(entries []ResolvedEntry) {
+	owners := make(map[string]string)
+	for _, entry := range entries {
+		owners[entry.Key] = entry.Key
+	}
+	for _, entry := range entries {
+		key := entry.PreviousKey
+		if key == "" || owners[key] == key {
+			continue
+		}
+		if owner, exists := owners[key]; exists && owner != entry.Key {
+			owners[key] = ""
+		} else {
+			owners[key] = entry.Key
+		}
+	}
+	for i, entry := range entries {
+		if owner := owners[entry.PreviousKey]; owner != entry.Key {
+			if owner == "" {
+				entries[i].AmbiguousKey = entry.PreviousKey
+			}
+			entries[i].PreviousKey = ""
+		}
+	}
+}
+
+// EntrySummary is a display digest of a custom node entry.
 type EntrySummary struct {
-	Key    string
-	Name   string
-	Type   string
-	Server string
-	Port   int
+	EntryKeys
+	ChainSupported bool
+	Name           string
+	Type           string
+	Server         string
+	Port           int
 }
 
 // ResolvedEntry is a parsed custom-node entry with its stable key and the raw
@@ -55,7 +136,7 @@ type EntrySummary struct {
 // sing-box outbound; Link is the original share link for link entries and empty
 // for upstream Clash proxies.
 type ResolvedEntry struct {
-	Key   string
+	EntryKeys
 	Name  string
 	Proxy map[string]any
 	Link  string
@@ -104,6 +185,9 @@ func resolveEntries(appKey []byte, links []string, proxies []map[string]any) ([]
 		}
 		entries = append(entries, resolved)
 	}
+	if len(links) > 0 {
+		disambiguateKeys(entries)
+	}
 	return entries, skipped, firstErr
 }
 
@@ -119,7 +203,14 @@ func resolveEntry(appKey []byte, proxy map[string]any, link string) (ResolvedEnt
 	if err != nil {
 		return ResolvedEntry{}, false, err
 	}
-	return ResolvedEntry{Key: key, Name: summary.Name, Proxy: proxy, Link: link}, true, nil
+	keys := EntryKeys{Key: key}
+	if link != "" {
+		keys.PreviousKey, err = previousLinkKey(appKey, proxy)
+		if err != nil {
+			return ResolvedEntry{}, false, err
+		}
+	}
+	return ResolvedEntry{EntryKeys: keys, Name: summary.Name, Proxy: proxy, Link: link}, true, nil
 }
 
 // SummarizeEntries behaves like Summarize and attaches the stable entry key to
@@ -134,7 +225,11 @@ func SummarizeEntries(appKey []byte, links []string, proxies []map[string]any) (
 		if err != nil {
 			continue
 		}
-		entries = append(entries, EntrySummary{Key: r.Key, Name: summary.Name, Type: summary.Type, Server: summary.Server, Port: summary.Port})
+		_, err = singbox.ProxyToOutbound(r.Proxy)
+		entries = append(entries, EntrySummary{
+			EntryKeys: r.EntryKeys, ChainSupported: err == nil,
+			Name: summary.Name, Type: summary.Type, Server: summary.Server, Port: summary.Port,
+		})
 	}
 	return entries, skipped
 }

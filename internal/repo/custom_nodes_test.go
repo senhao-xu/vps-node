@@ -532,6 +532,33 @@ func seedChainedServer(t *testing.T, r *repo.Repo, customNodeID int64, name stri
 	return serverID
 }
 
+func TestRefreshCustomExitRevisionsOnce(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := t.Context()
+	source := mustCreateCustomNode(t, r, "links", repo.CustomNodeSourceLinks)
+	bound := seedChainedServer(t, r, source, "bound")
+	other := mustCreateServer(t, r, "other")
+	before, err := r.GetServerRevision(ctx, bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelated, err := r.GetServerRevision(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := r.RefreshCustomExitRevisions(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := r.GetServerRevision(ctx, bound); err != nil || got != before+1 {
+			t.Fatalf("bound server revision = %d, want %d: %v", got, before+1, err)
+		}
+		if got, err := r.GetServerRevision(ctx, other); err != nil || got != unrelated {
+			t.Fatalf("unrelated server revision = %d, want %d: %v", got, unrelated, err)
+		}
+	}
+}
+
 func TestUpdateCustomNodeCacheAndBumpOptimisticTransaction(t *testing.T) {
 	r := newTestRepo(t)
 	ctx := context.Background()

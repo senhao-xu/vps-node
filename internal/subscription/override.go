@@ -24,41 +24,50 @@ type EntryOverride struct {
 // Clash proxies using overrides keyed by each entry's ORIGINAL EntryKey.
 // When overrides is empty, inputs are returned untouched.
 func ApplyEntryOverrides(appKey []byte, links []string, proxies []map[string]any, overrides map[string]EntryOverride) ([]string, []map[string]any) {
-	if len(overrides) == 0 {
+	return SelectEntries(appKey, links, proxies, nil, overrides)
+}
+
+// SelectEntries resolves keys against the complete source before filtering.
+// Otherwise an omitted sibling could make an ambiguous previous key look unique.
+func SelectEntries(appKey []byte, links []string, proxies []map[string]any, allowed map[string]struct{}, overrides map[string]EntryOverride) ([]string, []map[string]any) {
+	if len(allowed) == 0 && len(overrides) == 0 {
 		return links, proxies
 	}
 	var outLinks []string
 	if links != nil {
-		outLinks = make([]string, len(links))
-		for i, link := range links {
-			outLinks[i] = link
-			key, ok := LinkEntryKey(appKey, link)
-			if !ok {
+		entries, _, _ := resolveEntries(appKey, links, proxies)
+		linkKeys := make(map[string]EntryKeys, len(links))
+		for _, entry := range entries {
+			if entry.Link != "" {
+				linkKeys[entry.Link] = entry.EntryKeys
+			}
+		}
+		outLinks = make([]string, 0, len(links))
+		for _, link := range links {
+			keys := linkKeys[link]
+			if _, ok := LookupEntry(allowed, keys); len(allowed) > 0 && !ok {
 				continue
 			}
-			ov, exists := overrides[key]
-			if !exists || (ov.Name == "" && ov.Server == "") {
-				continue
+			if ov, ok := LookupEntry(overrides, keys); ok && (ov.Name != "" || ov.Server != "") {
+				if rewritten, err := RewriteShareURI(link, ov.Name, ov.Server); err == nil {
+					link = rewritten
+				}
 			}
-			if rewritten, err := RewriteShareURI(link, ov.Name, ov.Server); err == nil {
-				outLinks[i] = rewritten
-			}
+			outLinks = append(outLinks, link)
 		}
 	}
 	var outProxies []map[string]any
 	if proxies != nil {
-		outProxies = make([]map[string]any, len(proxies))
-		for i, proxy := range proxies {
-			outProxies[i] = proxy
+		outProxies = make([]map[string]any, 0, len(proxies))
+		for _, proxy := range proxies {
 			key, err := EntryKey(appKey, proxy)
-			if err != nil {
+			if _, ok := allowed[key]; len(allowed) > 0 && (err != nil || !ok) {
 				continue
 			}
-			ov, exists := overrides[key]
-			if !exists || (ov.Name == "" && ov.Server == "") {
-				continue
+			if ov, ok := overrides[key]; err == nil && ok {
+				proxy = CloneProxyWithOverride(proxy, ov)
 			}
-			outProxies[i] = CloneProxyWithOverride(proxy, ov)
+			outProxies = append(outProxies, proxy)
 		}
 	}
 	return outLinks, outProxies

@@ -302,6 +302,7 @@ func ruleNeedsDNS(rule RuleSetRule) bool {
 // Render injects only the tag and clones the map).
 type ExitOutbound struct {
 	Target        ExitTarget
+	Reject        bool // A configured exit that must reject matching traffic.
 	EntryServerID int64
 	Exit          Node
 	DialAddress   string

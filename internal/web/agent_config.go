@@ -307,16 +307,16 @@ func (h *Handler) routingConfig(ctx context.Context, server repo.Server, active 
 					DialAddress:   exitNode.Address,
 				})
 			case singbox.ExitCustom:
-				outbound, ok, err := h.customLineOutbound(ctx, target.CustomNodeID, target.EntryKey)
+				outbound, err := h.customLineOutbound(ctx, target)
 				if err != nil {
 					return err
 				}
-				if !ok {
+				if outbound == nil {
 					h.logger.Warn("routing custom exit unresolvable; skipping its rules",
 						"custom_node_id", target.CustomNodeID)
 					return nil
 				}
-				exits = append(exits, singbox.ExitOutbound{Target: target, Outbound: outbound})
+				exits = append(exits, *outbound)
 			}
 			return nil
 		}
@@ -373,35 +373,41 @@ func (h *Handler) getNodeActive(ctx context.Context, nodeID int64) (repo.Node, e
 	return n, nil
 }
 
-// customLineOutbound resolves one custom-node line from already-stored content
-// (no network IO): links decrypt and split, subscriptions read the cache, and
-// admin entry overrides apply. The second return is false when the source,
-// cache, or line is unavailable.
-func (h *Handler) customLineOutbound(ctx context.Context, sourceID int64, entryKey string) (map[string]any, bool, error) {
+// customLineOutbound resolves a line from stored content without fetching upstream.
+func (h *Handler) customLineOutbound(ctx context.Context, target singbox.ExitTarget) (*singbox.ExitOutbound, error) {
+	sourceID := target.CustomNodeID
 	cn, err := h.repo.GetCustomNode(ctx, sourceID)
 	if err != nil || cn.Status != repo.CustomNodeStatusActive {
-		return nil, false, nil
+		return nil, nil
 	}
-	overrides, err := h.repo.ListCustomNodeEntryOverridesByIDs(ctx, []int64{sourceID})
+	overrides, err := h.repo.ListCustomNodeEntryOverrides(ctx, sourceID)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	resolved, err := h.resolveCustomNodeEntries(cn, overrides[sourceID])
+	resolved, err := h.resolveCustomNodeEntries(cn, overrides)
 	if err != nil {
 		h.logger.Error("resolve custom routing source failed", "custom_node_id", sourceID)
-		return nil, false, nil
+		return nil, nil
 	}
 	for _, entry := range resolved {
-		if entry.Key != entryKey {
+		if entry.AmbiguousKey != "" && entry.AmbiguousKey == target.EntryKey {
+			h.logger.Warn("rejecting traffic to ambiguous custom exit", "custom_node_id", sourceID)
+			return &singbox.ExitOutbound{Target: target, Reject: true}, nil
+		}
+		if !entry.Matches(target.EntryKey) {
 			continue
 		}
 		outbound, err := singbox.ProxyToOutbound(entry.Proxy)
 		if err != nil {
-			return nil, false, nil
+			if singbox.SettingString(entry.Proxy, "type") == singbox.ProtocolNaive {
+				h.logger.Warn("rejecting traffic to unsupported NaiveProxy exit", "custom_node_id", sourceID)
+				return &singbox.ExitOutbound{Target: target, Reject: true}, nil
+			}
+			return nil, nil
 		}
-		return outbound, true, nil
+		return &singbox.ExitOutbound{Target: target, Outbound: outbound}, nil
 	}
-	return nil, false, nil
+	return nil, nil
 }
 
 // injectRelayUsers appends one relay pseudo user per (exit node on this

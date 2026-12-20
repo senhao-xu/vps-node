@@ -10,6 +10,7 @@ import (
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 	"vps-node/internal/singbox"
+	"vps-node/internal/subscription"
 )
 
 // routingRuleSetDTO is one traffic-split policy with its bindings. DefaultExit
@@ -253,9 +254,12 @@ func (h *Handler) buildRuleSetPayload(ctx context.Context, req saveRuleSetReques
 	if defaultExit.Type == singbox.ExitReject {
 		return nil, errValidation(`default_exit must not be "reject"`)
 	}
-	if err := h.validateRuleSetExitTarget(ctx, defaultExit); err != nil {
+	customEntries := make(map[int64]map[string]customExitReference)
+	canonicalDefaultExit, err := h.validateRuleSetExitTarget(ctx, defaultExit, customEntries)
+	if err != nil {
 		return nil, err
 	}
+	defaultExit = canonicalDefaultExit
 
 	var rulesRaw any = nil
 	if len(req.Rules) > 0 && string(req.Rules) != "null" {
@@ -267,10 +271,12 @@ func (h *Handler) buildRuleSetPayload(ctx context.Context, req saveRuleSetReques
 	if err != nil {
 		return nil, errValidation(err.Error())
 	}
-	for _, rule := range rules {
-		if err := h.validateRuleSetExitTarget(ctx, rule.Exit); err != nil {
+	for i, rule := range rules {
+		exit, err := h.validateRuleSetExitTarget(ctx, rule.Exit, customEntries)
+		if err != nil {
 			return nil, err
 		}
+		rules[i].Exit = exit
 	}
 
 	nodeIDs := []int64{}
@@ -309,32 +315,64 @@ func (h *Handler) buildRuleSetPayload(ctx context.Context, req saveRuleSetReques
 	}, nil
 }
 
+type customExitReference struct {
+	key       string
+	supported bool
+}
+
 // validateRuleSetExitTarget checks managed/custom exit references: the target
 // must exist and be active. Warp/direct carry no reference. Existence is
 // validated here so typos surface at save time; a target disabled later only
 // degrades its rules at render time (no forced re-validation).
-func (h *Handler) validateRuleSetExitTarget(ctx context.Context, target singbox.ExitTarget) error {
+func (h *Handler) validateRuleSetExitTarget(ctx context.Context, target singbox.ExitTarget, customEntries map[int64]map[string]customExitReference) (singbox.ExitTarget, error) {
 	switch target.Type {
 	case singbox.ExitManaged:
 		if _, err := h.getNodeActive(ctx, target.NodeID); err != nil {
 			if errors.Is(err, repo.ErrNotFound) {
-				return errValidation("exit references a missing or disabled node")
+				return target, errValidation("exit references a missing or disabled node")
 			}
-			return err
+			return target, err
 		}
 	case singbox.ExitCustom:
-		cn, err := h.repo.GetCustomNode(ctx, target.CustomNodeID)
-		if err != nil {
+		entries, loaded := customEntries[target.CustomNodeID]
+		if !loaded {
+			cn, err := h.repo.GetCustomNode(ctx, target.CustomNodeID)
 			if errors.Is(err, repo.ErrNotFound) {
-				return errValidation("exit references a custom node that does not exist")
+				return target, errValidation("exit references a custom node that does not exist")
 			}
-			return err
+			if err != nil {
+				return target, err
+			}
+			if cn.Status != repo.CustomNodeStatusActive {
+				return target, errValidation("exit references a disabled custom node")
+			}
+			links, proxies, err := h.customNodeSourceContent(cn)
+			if err != nil {
+				return target, err
+			}
+			summaries, _ := subscription.SummarizeEntries(h.identityKey, links, proxies)
+			entries = make(map[string]customExitReference, len(summaries))
+			for _, entry := range summaries {
+				entries[entry.Key] = customExitReference{key: entry.Key, supported: entry.ChainSupported}
+				if entry.PreviousKey != "" {
+					entries[entry.PreviousKey] = customExitReference{key: entry.Key, supported: entry.ChainSupported}
+				}
+				if entry.AmbiguousKey != "" {
+					entries[entry.AmbiguousKey] = customExitReference{}
+				}
+			}
+			customEntries[cn.ID] = entries
 		}
-		if cn.Status != repo.CustomNodeStatusActive {
-			return errValidation("exit references a disabled custom node")
+		// Missing cached entries may reappear on refresh. A known line that
+		// cannot be converted must never be offered or saved as an exit.
+		if entry, found := entries[target.EntryKey]; found && !entry.supported {
+			return target, errValidation("custom entry cannot be used as a routing exit")
+		}
+		if entry, found := entries[target.EntryKey]; found && entry.key != "" {
+			target.EntryKey = entry.key
 		}
 	}
-	return nil
+	return target, nil
 }
 
 func (h *Handler) mapRuleSetErr(err error) error {
