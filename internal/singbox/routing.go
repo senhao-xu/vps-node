@@ -348,15 +348,15 @@ func renderExitOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]a
 	switch e.Exit.Protocol {
 	case ProtocolShadowsocks:
 		return renderShadowsocksOutbound(appKey, e, tag)
-	case ProtocolVLESS:
-		return renderVLESSOutbound(appKey, e, tag)
+	case ProtocolVLESS, ProtocolTrojan, ProtocolVMess:
+		return renderStreamOutbound(appKey, e, tag)
 	case ProtocolHysteria2:
 		return renderHysteria2Outbound(appKey, e, tag)
 	case ProtocolAnyTLS:
 		return renderAnyTLSOutbound(appKey, e, tag)
 	case ProtocolSocks:
 		return renderSOCKSOutbound(appKey, e, tag)
-	case ProtocolHTTP:
+	case ProtocolHTTP, ProtocolNaive:
 		return renderHTTPOutbound(appKey, e, tag)
 	case ProtocolSnell:
 		return renderSnellOutbound(appKey, e, tag)

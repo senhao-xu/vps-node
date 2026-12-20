@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,7 +34,16 @@ var nodeSettingsSchemas = map[string]map[string]settingField{
 		"plugin_opts":   {validate: optionalStringField("settings.plugin_opts", 1024)},
 		"password":      {secret: true, validate: secretStringField("settings.password")},
 	},
+	repo.ProtocolTrojan: streamFields(true),
+	repo.ProtocolVMess:  streamFields(false),
+	repo.ProtocolNaive: {
+		"tls.server_name": {validate: requiredStringField("settings.tls.server_name", 253)},
+		"certificate":     {secret: true, validate: pemField("settings.certificate")},
+		"private_key":     {secret: true, validate: pemField("settings.private_key")},
+		"network":         {validate: naiveNetworkField},
+	},
 	repo.ProtocolVLESS: {
+		"certificate":                  {secret: true, validate: pemField("settings.certificate")},
 		"tls":                          {validate: vlessTLSField},
 		"tls_settings":                 {validate: objectField("settings.tls_settings")},
 		"reality_settings.server_name": {validate: requiredStringField("settings.reality_settings.server_name", 253)},
@@ -48,7 +58,7 @@ var nodeSettingsSchemas = map[string]map[string]settingField{
 		"network_settings": {validate: objectField("settings.network_settings")},
 		"multiplex":        {validate: objectField("settings.multiplex")},
 		"utls":             {validate: objectField("settings.utls")},
-		"private_key":      {secret: true, validate: secretStringField("settings.private_key")},
+		"private_key":      {secret: true, validate: pemField("settings.private_key")},
 	},
 	repo.ProtocolHysteria2: {
 		"version":            {validate: hy2VersionField},
@@ -87,9 +97,19 @@ var nodeSettingsSchemas = map[string]map[string]settingField{
 	},
 }
 
-func init() {
-	// Protocol schemas are static tables; no cross-protocol injection is
-	// needed anymore (the former egress section lives in routing rulesets).
+func streamFields(requiredTLS bool) map[string]settingField {
+	serverName := optionalStringField("settings.tls.server_name", 253)
+	if requiredTLS {
+		serverName = requiredStringField("settings.tls.server_name", 253)
+	}
+	return map[string]settingField{
+		"tls.server_name":    {validate: serverName},
+		"tls.allow_insecure": {validate: boolField("settings.tls.allow_insecure")},
+		"certificate":        {secret: true, validate: pemField("settings.certificate")},
+		"private_key":        {secret: true, validate: pemField("settings.private_key")},
+		"network":            {validate: networkField},
+		"network_settings":   {validate: objectField("settings.network_settings")},
+	}
 }
 
 func (h *Handler) buildNodeSettings(protocol string, raw json.RawMessage, currentSettings string, currentSecret []byte) (string, []byte, error) {
@@ -120,39 +140,53 @@ func (h *Handler) buildNodeSettings(protocol string, raw json.RawMessage, curren
 			return "", nil, errValidation("settings must be a JSON object")
 		}
 	}
-	if protocol == repo.ProtocolHysteria2 || protocol == repo.ProtocolAnyTLS || protocol == repo.ProtocolHTTP {
-		_, certSet := parsed["certificate"]
-		_, keySet := parsed["private_key"]
-		if certSet != keySet {
-			return "", nil, errValidation(protocol + " certificate and private_key must be supplied together")
-		}
-	}
-
-	httpClearTLS := false
-	if protocol == repo.ProtocolHTTP {
-		if tlsObj, ok := parsed["tls"].(map[string]any); ok {
-			if sni, ok := tlsObj["server_name"].(string); ok && sni == "" {
-				certVal, certSet := parsed["certificate"]
-				keyVal, keySet := parsed["private_key"]
-				certEmpty := !certSet || certVal == "" || certVal == nil
-				keyEmpty := !keySet || keyVal == "" || keyVal == nil
-				if certEmpty && keyEmpty {
-					httpClearTLS = true
-					delete(parsed, "certificate")
-					delete(parsed, "private_key")
-				}
-			}
-		}
+	cert, certSet := parsed["certificate"]
+	key, keySet := parsed["private_key"]
+	tlsSettings := singbox.SettingMap(parsed, "tls")
+	optionalTLS := protocol == repo.ProtocolHTTP || protocol == repo.ProtocolVMess
+	clearTLS := optionalTLS && tlsSettings["server_name"] == "" &&
+		(cert == nil || cert == "") && (key == nil || key == "")
+	if clearTLS {
+		delete(parsed, "certificate")
+		delete(parsed, "private_key")
 	}
 
 	leaves := map[string]any{}
 	if err := flattenSettings(protocol, parsed, schema, leaves); err != nil {
 		return "", nil, err
 	}
+	if protocol == repo.ProtocolVLESS {
+		if _, changed := leaves["tls"]; changed && singbox.VLESSMode(plain) != singbox.VLESSMode(leaves) {
+			delete(plain, "reality_settings")
+			delete(plain, "tls_settings")
+			delete(plain, "flow")
+			clear(secretFields)
+		}
+	}
+	currentNetwork := streamNetwork(singbox.SettingString(plain, "network"))
+	if next, ok := leaves["network"].(string); ok && streamNetwork(next) != currentNetwork {
+		delete(plain, "network_settings")
+		delete(plain, "flow")
+	}
 	for path, value := range leaves {
 		applySetting(plain, secretFields, path, value, schema[path].secret)
 	}
-	if httpClearTLS {
+	reality := protocol == repo.ProtocolVLESS && singbox.VLESSMode(plain) == singbox.VLESSReality
+	if reality {
+		// Reality carries its own handshake settings; a certificate-TLS block
+		// left over from (or submitted for) another mode must never be stored.
+		if _, submitted := leaves["tls_settings"]; submitted {
+			return "", nil, errValidation("Reality VLESS cannot use tls_settings; switch tls to 1 first")
+		}
+		delete(plain, "tls_settings")
+	}
+	if certSet != keySet && !reality {
+		return "", nil, errValidation(protocol + " certificate and private_key must be supplied together")
+	}
+	if clearTLS {
+		if protocol == repo.ProtocolVMess {
+			delete(plain, "tls")
+		}
 		delete(secretFields, "certificate")
 		delete(secretFields, "private_key")
 	}
@@ -243,7 +277,7 @@ func applySetting(plain, secretFields map[string]any, path string, value any, is
 }
 
 func normaliseNodeSettings(protocol string, plain, secretFields map[string]any, leaves map[string]any) error {
-	if protocol != repo.ProtocolVLESS {
+	if protocol != repo.ProtocolVLESS || singbox.VLESSMode(plain) != singbox.VLESSReality {
 		return nil
 	}
 	privateKey, _ := secretFields["private_key"].(string)
@@ -273,7 +307,55 @@ func validateProtocolSettings(protocol string, plain, secretFields map[string]an
 		if !singbox.SSMethodSupported(cipher) {
 			return errValidation("settings.cipher is required and must be a supported managed shadowsocks cipher (2022-blake3-aes-128-gcm or 2022-blake3-aes-256-gcm)")
 		}
-	case repo.ProtocolVLESS:
+	case repo.ProtocolNaive:
+		network := singbox.SettingString(plain, "network")
+		if network != "" && network != "tcp" && network != "udp" {
+			return errValidation("settings.network must be tcp or udp for NaiveProxy")
+		}
+		if len(singbox.SettingMap(plain, "network_settings")) != 0 {
+			return errValidation("NaiveProxy does not accept network_settings")
+		}
+		return validateTLSMaterial(protocol, plain, secretFields)
+	case repo.ProtocolVMess, repo.ProtocolTrojan, repo.ProtocolVLESS:
+		if err := validateTransport(protocol, plain); err != nil {
+			return err
+		}
+		if protocol == repo.ProtocolVMess && plain["tls"] == nil && len(secretFields) == 0 {
+			return nil
+		}
+		if protocol != repo.ProtocolVLESS {
+			return validateTLSMaterial(protocol, plain, secretFields)
+		}
+		switch singbox.VLESSMode(plain) {
+		case singbox.VLESSPlain:
+			if len(secretFields) != 0 || plain["reality_settings"] != nil || plain["tls_settings"] != nil {
+				return errValidation("plaintext VLESS cannot use TLS or Reality settings")
+			}
+			return nil
+		case singbox.VLESSTLS:
+			if plain["reality_settings"] != nil {
+				return errValidation("TLS mode cannot use Reality settings")
+			}
+			settings := singbox.StreamTLS(protocol, plain)
+			for field, value := range settings {
+				switch field {
+				case "server_name":
+					if _, err := requiredStringField("tls_settings.server_name", 253)(value); err != nil {
+						return err
+					}
+				case "allow_insecure":
+					if _, err := boolField("tls_settings.allow_insecure")(value); err != nil {
+						return err
+					}
+				default:
+					return errValidation("unknown VLESS TLS setting")
+				}
+			}
+			return validateTLSMaterial(protocol, map[string]any{"tls": settings}, secretFields)
+		}
+		if secretFields["certificate"] != nil {
+			return errValidation("Reality does not accept a TLS certificate")
+		}
 		privateKey, _ := secretFields["private_key"].(string)
 		decoded, err := base64.RawURLEncoding.DecodeString(privateKey)
 		if err != nil || len(decoded) != 32 {
@@ -447,10 +529,10 @@ func portField(field string) func(any) (any, error) {
 
 func vlessTLSField(value any) (any, error) {
 	f, ok := value.(float64)
-	if !ok || f != 2 {
-		return nil, errValidation("settings.tls must be 2 (reality) for vless")
+	if !ok || (f != 0 && f != 1 && f != 2) {
+		return nil, errValidation("settings.tls must be 0 (none), 1 (TLS) or 2 (Reality)")
 	}
-	return int64(2), nil
+	return int64(f), nil
 }
 
 func hy2VersionField(value any) (any, error) {
@@ -469,10 +551,68 @@ func flowField(value any) (any, error) {
 	return s, nil
 }
 
+func naiveNetworkField(value any) (any, error) {
+	if value != "tcp" && value != "udp" {
+		return nil, errValidation("NaiveProxy network must be tcp or udp")
+	}
+	return value, nil
+}
+
+var grpcServiceName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,128}$`)
+
+func validateTransport(protocol string, settings map[string]any) error {
+	network := singbox.SettingString(settings, "network")
+	if protocol == repo.ProtocolVLESS && singbox.SettingString(settings, "flow") != "" && singbox.VLESSFlow(settings) == "" {
+		return errValidation("Vision requires TCP with TLS or Reality")
+	}
+	if network == "" || network == "tcp" {
+		return nil
+	}
+	if network == "httpupgrade" && protocol != repo.ProtocolVLESS {
+		return errValidation("HTTPUpgrade requires VLESS")
+	}
+	opts := singbox.SettingMap(settings, "network_settings")
+	if network == "grpc" {
+		if len(opts) != 1 || !grpcServiceName.MatchString(singbox.SettingString(opts, "service_name")) {
+			return errValidation("gRPC requires a valid network_settings.service_name")
+		}
+		return nil
+	}
+	for field, value := range opts {
+		s, ok := value.(string)
+		if !ok || strings.ContainsAny(s, " \t\r\n") {
+			return errValidation("invalid transport setting")
+		}
+		switch field {
+		case "path":
+			if len(s) > 1024 || !strings.HasPrefix(s, "/") || strings.ContainsAny(s, "?#%") {
+				return errValidation("transport path must start with / and contain no query, fragment or escapes")
+			}
+			if _, err := url.ParseRequestURI(s); err != nil {
+				return errValidation("invalid transport path")
+			}
+		case "host":
+			if len(s) > 253 || strings.ContainsAny(s, "/@?#") {
+				return errValidation("invalid transport host")
+			}
+		default:
+			return errValidation("unknown transport setting")
+		}
+	}
+	return nil
+}
+
+func streamNetwork(network string) string {
+	if network == "" {
+		return "tcp"
+	}
+	return network
+}
+
 func networkField(value any) (any, error) {
 	s, ok := value.(string)
-	if !ok || (s != "" && s != "tcp") {
-		return nil, errValidation("settings.network must be empty or tcp")
+	if !ok || (s != "" && s != "tcp" && s != "ws" && s != "grpc" && s != "httpupgrade") {
+		return nil, errValidation("settings.network must be tcp, ws, grpc or httpupgrade")
 	}
 	return s, nil
 }

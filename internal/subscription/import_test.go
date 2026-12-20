@@ -177,6 +177,7 @@ func TestParseShareURIRejectsMalformed(t *testing.T) {
 		"vmess://" + base64.StdEncoding.EncodeToString([]byte(`{"add":"","id":""}`)),
 		"vmess://" + base64.StdEncoding.EncodeToString([]byte(`{"add":"a","id":"b","port":0}`)),
 		"vmess://" + base64.StdEncoding.EncodeToString([]byte(`{"add":"a","id":"b","port":443,"net":"kcp"}`)),
+		"vmess://" + base64.StdEncoding.EncodeToString([]byte(`{"v":"1","add":"a","id":"b","port":443}`)),
 	} {
 		t.Run(raw, func(t *testing.T) {
 			if _, err := ParseShareURI(raw); err == nil {

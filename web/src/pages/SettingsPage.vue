@@ -362,7 +362,7 @@ onMounted(() => {
               spellcheck="false"
             />
             <p class="form-help">
-              支持占位符：__ALL_PROXIES__、__SHADOWSOCKS_PROXIES__、__VLESS_PROXIES__、__HYSTERIA2_PROXIES__、__ANYTLS_PROXIES__、__SOCKS_PROXIES__。不得添加 proxies、proxy-providers、监听器或控制接口。
+              支持占位符：__ALL_PROXIES__、__SHADOWSOCKS_PROXIES__、__VLESS_PROXIES__、__TROJAN_PROXIES__、__VMESS_PROXIES__、__HYSTERIA2_PROXIES__、__ANYTLS_PROXIES__、__SOCKS_PROXIES__、__HTTP_PROXIES__、__SNELL_PROXIES__。不得添加 proxies、proxy-providers、监听器或控制接口。
             </p>
           </div>
         </div>

@@ -8,7 +8,7 @@ DOWNLOAD_BASE ?= https://github.com/senhao-xu/vps-node/releases/latest/download
 PANEL_IMAGE ?= vps-node-panel:latest
 AGENT_IMAGE ?= vps-node-agent:latest
 DOCKER_PLATFORM ?=
-AGENT_TAGS ?= with_quic,with_utls,with_wireguard,with_gvisor
+AGENT_TAGS ?= with_quic,with_utls,with_wireguard,with_gvisor,with_naive_outbound,with_musl,netgo,osusergo
 UPDATE_LDFLAGS = -X vps-node/internal/agentupdate.publicKey=$(AGENT_UPDATE_PUBLIC_KEY)
 # AGENT_DIGEST identifies the Agent code (deploy/agent-digest.sh). Both
 # binaries embed it so the panel can tell whether an Agent runs the Agent code
@@ -28,7 +28,7 @@ all: build
 build: vet test agent panel
 
 agent:
-	$(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" -o $(BINARY_AGENT) ./cmd/agent
+	sh deploy/agent-go.sh $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" -o $(BINARY_AGENT) ./cmd/agent
 
 panel:
 	$(GO) build -trimpath -ldflags "$(PANEL_LDFLAGS)" -o $(BINARY_PANEL) ./cmd/panel
@@ -54,7 +54,7 @@ vet:
 	$(GO) vet ./...
 
 test-integration:
-	$(GO) test ./... -tags integration,$(AGENT_TAGS)
+	sh deploy/agent-go.sh $(GO) test ./... -tags integration,$(AGENT_TAGS)
 
 # Release builds must carry the Agent code digest; a failed digest would
 # silently fall back to comparing version strings on every installed Agent.
@@ -73,7 +73,7 @@ release-agent:
 	rm -f dist/panel-agent-[0-9]*.tar.gz
 	set -e; for arch in $(AGENT_RELEASE_ARCHES); do \
 		mkdir -p dist/panel-agent-linux-$$arch; \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" \
+		GOARCH=$$arch sh deploy/agent-go.sh $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" \
 			-o dist/panel-agent-linux-$$arch/panel-agent ./cmd/agent; \
 		cp deploy/panel-agent.service deploy/install-agent.sh dist/panel-agent-linux-$$arch/; \
 		tar -czf dist/panel-agent-$(VERSION)-linux-$$arch.tar.gz -C dist/panel-agent-linux-$$arch \
@@ -99,7 +99,7 @@ agent-updates: require-agent-digest
 	mkdir -p dist
 	$(GO) build -ldflags "$(UPDATE_LDFLAGS)" -o dist/sign-agent-update ./cmd/sign-agent-update
 	set -e; for arch in amd64 arm64; do \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS) $(UPDATE_LDFLAGS)" \
+		GOARCH=$$arch sh deploy/agent-go.sh $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS) $(UPDATE_LDFLAGS)" \
 			-o dist/update-$$arch ./cmd/agent; \
 		dist/sign-agent-update "$(VERSION)" $$arch dist/update-$$arch deploy/agent-updates/$$arch; \
 	done

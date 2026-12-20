@@ -72,6 +72,9 @@ const (
 
 	ProtocolShadowsocks = "shadowsocks"
 	ProtocolVLESS       = "vless"
+	ProtocolTrojan      = "trojan"
+	ProtocolVMess       = "vmess"
+	ProtocolNaive       = "naive"
 	ProtocolHysteria2   = "hysteria2"
 	ProtocolAnyTLS      = "anytls"
 	ProtocolSocks       = "socks"
@@ -79,10 +82,23 @@ const (
 	ProtocolSnell       = "snell"
 )
 
-const nodeSelect = `SELECT id, server_id, address, ipv6_enabled, ipv6_address, name, protocol, port, protocol_settings, CASE WHEN json_valid(protocol_settings) AND protocol = 'vless' THEN COALESCE(json_extract(protocol_settings, '$.reality_settings.server_name'), '') WHEN json_valid(protocol_settings) THEN COALESCE(json_extract(protocol_settings, '$.tls.server_name'), '') ELSE '' END, rate, tags, secret_enc, status, created_at, updated_at FROM nodes`
+const nodeSelectColumns = `SELECT n.id, n.server_id, n.address, n.ipv6_enabled, n.ipv6_address,
+    n.name, n.protocol, n.port, n.protocol_settings,
+    CASE
+        WHEN NOT json_valid(n.protocol_settings) THEN ''
+        WHEN n.protocol = 'vless' THEN CASE json_extract(n.protocol_settings, '$.tls')
+            WHEN 0 THEN ''
+            WHEN 1 THEN COALESCE(json_extract(n.protocol_settings, '$.tls_settings.server_name'), '')
+            ELSE COALESCE(json_extract(n.protocol_settings, '$.reality_settings.server_name'), '')
+        END
+        ELSE COALESCE(json_extract(n.protocol_settings, '$.tls.server_name'), '')
+    END,
+    n.rate, n.tags, n.secret_enc, n.status, n.created_at, n.updated_at`
 
-const nodeSelectWithServer = `SELECT n.id, n.server_id, n.address, n.ipv6_enabled, n.ipv6_address, n.name, n.protocol, n.port, n.protocol_settings, CASE WHEN json_valid(n.protocol_settings) AND n.protocol = 'vless' THEN COALESCE(json_extract(n.protocol_settings, '$.reality_settings.server_name'), '') WHEN json_valid(n.protocol_settings) THEN COALESCE(json_extract(n.protocol_settings, '$.tls.server_name'), '') ELSE '' END, n.rate, n.tags, n.secret_enc, n.status, n.created_at, n.updated_at, s.name, s.status, s.last_seen_at, s.ip, s.ipv6, s.observed_ip, s.observed_ipv6
-	FROM nodes n JOIN servers s ON s.id = n.server_id`
+const nodeSelect = nodeSelectColumns + ` FROM nodes n`
+
+const nodeSelectWithServer = nodeSelectColumns + `, s.name, s.status, s.last_seen_at, s.ip, s.ipv6, s.observed_ip, s.observed_ipv6
+    FROM nodes n JOIN servers s ON s.id = n.server_id`
 
 func insertNodeExec(ctx context.Context, q execer, n NewNode) (int64, error) {
 	if n.Status == "" {

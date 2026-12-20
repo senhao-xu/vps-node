@@ -487,13 +487,19 @@ func agentCredential(appKey []byte, n singbox.Node, userID int64, userUUID strin
 		}
 		return map[string]any{"contract": "ss-cred-v1", "method": cipher, "password": password}, nil
 	case singbox.ProtocolVLESS:
-		return map[string]any{"contract": "uuid-v1", "uuid": userUUID, "flow": "xtls-rprx-vision"}, nil
-	case singbox.ProtocolHysteria2, singbox.ProtocolAnyTLS:
+		credential := map[string]any{"contract": "uuid-v1", "uuid": userUUID}
+		if flow := singbox.VLESSFlow(n.Settings); flow != "" {
+			credential["flow"] = flow
+		}
+		return credential, nil
+	case singbox.ProtocolVMess:
+		return map[string]any{"contract": "uuid-v1", "uuid": userUUID}, nil
+	case singbox.ProtocolHysteria2, singbox.ProtocolAnyTLS, singbox.ProtocolTrojan:
 		return map[string]any{"contract": "uuid-v1", "password": userUUID}, nil
 	case singbox.ProtocolSocks:
 		return map[string]any{"contract": "socks-v1", "username": singbox.NameForUser(userID), "password": userUUID}, nil
-	case singbox.ProtocolHTTP:
-		return map[string]any{"contract": "http-v1", "username": singbox.NameForUser(userID), "password": userUUID}, nil
+	case singbox.ProtocolHTTP, singbox.ProtocolNaive:
+		return map[string]any{"contract": n.Protocol + "-v1", "username": singbox.NameForUser(userID), "password": userUUID}, nil
 	case singbox.ProtocolSnell:
 		return map[string]any{"contract": "snell-v1", "userkey": userUUID}, nil
 	default:

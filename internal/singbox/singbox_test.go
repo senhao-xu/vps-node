@@ -471,7 +471,7 @@ func TestRenderMultipleNodesShape(t *testing.T) {
 		t.Fatalf("unexpected route: %+v", config["route"])
 	}
 
-	if _, err := singbox.Render(testAppKey, []singbox.Node{{ID: 1, Protocol: "trojan", Port: 1}}, nil, nil, nil); err == nil {
+	if _, err := singbox.Render(testAppKey, []singbox.Node{{ID: 1, Protocol: "unknown", Port: 1}}, nil, nil, nil); err == nil {
 		t.Fatal("unknown protocol must fail")
 	}
 

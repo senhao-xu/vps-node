@@ -88,7 +88,7 @@ const shareTarget = ref<NodeBrief | null>(null)
 const authTarget = ref<NodeBrief | null>(null)
 const deleting = ref(false)
 
-const protocols: Protocol[] = ['shadowsocks', 'vless', 'hysteria2', 'anytls', 'snell', 'socks', 'http']
+const protocols: Protocol[] = ['shadowsocks', 'vless', 'trojan', 'vmess', 'naive', 'hysteria2', 'anytls', 'snell', 'socks', 'http']
 
 const statusOptions: Array<{ value: NodeStatus | ''; label: string }> = [
   { value: '', label: '全部状态' },
@@ -355,19 +355,7 @@ function restoreFromQuery() {
   const serverId = typeof raw['server_id'] === 'string' ? Number(raw['server_id']) : NaN
   serverFilter.value = Number.isInteger(serverId) && serverId > 0 ? String(serverId) : ''
   const protocol = raw['protocol']
-  if (
-    protocol === 'shadowsocks' ||
-    protocol === 'vless' ||
-    protocol === 'hysteria2' ||
-    protocol === 'anytls' ||
-    protocol === 'socks' ||
-    protocol === 'http' ||
-    protocol === 'snell'
-  ) {
-    protocolFilter.value = protocol
-  } else {
-    protocolFilter.value = ''
-  }
+  protocolFilter.value = protocols.find((value) => value === protocol) ?? ''
   const status = raw['status']
   statusFilter.value = status === 'active' || status === 'disabled' ? status : ''
   query.value = typeof raw['q'] === 'string' ? raw['q'] : ''

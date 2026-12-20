@@ -100,7 +100,7 @@ func RewriteShareURI(raw, nameOverride, serverOverride string) (string, error) {
 		return rewriteShadowsocksURI(line, scheme, nameOverride, serverOverride)
 	case "vmess":
 		return rewriteVMessURI(line, nameOverride, serverOverride)
-	case "vless", "hysteria2", "hy2", "anytls", "http", "https", "socks", "socks5", "trojan":
+	case "naive+https", "naive+quic", "vless", "hysteria2", "hy2", "anytls", "http", "https", "socks", "socks5", "trojan":
 		return rewriteURLShareURI(line, nameOverride, serverOverride)
 	default:
 		return "", fmt.Errorf("unsupported share link scheme %q", scheme)
@@ -198,6 +198,9 @@ func rewriteURLShareURI(line, nameOverride, serverOverride string) (string, erro
 		return "", fmt.Errorf("invalid share link: %w", err)
 	}
 	if serverOverride != "" {
+		if (u.Scheme == "naive+https" || u.Scheme == "naive+quic") && u.Port() == "" {
+			u.Host = net.JoinHostPort(u.Hostname(), "443")
+		}
 		_, port, err := splitHostPort(u.Host)
 		if err != nil {
 			return "", fmt.Errorf("invalid share link: %w", err)

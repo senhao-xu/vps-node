@@ -853,11 +853,13 @@ select:disabled {
   color: var(--color-proto-socks-fg);
 }
 
+.proto-badge.p-naive,
 .proto-badge.p-shadowsocks {
   background: var(--color-proto-ss-bg);
   color: var(--color-proto-ss-fg);
 }
 
+.proto-badge.p-vmess,
 .proto-badge.p-vless {
   background: var(--color-proto-vless-bg);
   color: var(--color-proto-vless-fg);
@@ -868,6 +870,7 @@ select:disabled {
   color: var(--color-proto-hy2-fg);
 }
 
+.proto-badge.p-trojan,
 .proto-badge.p-anytls {
   background: var(--color-proto-anytls-bg);
   color: var(--color-proto-anytls-fg);

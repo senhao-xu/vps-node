@@ -15,7 +15,7 @@ Browser ──▶ Panel（Web 控制台 + REST API + SQLite）
 ## 核心特性
 
 - **控制面与数据面分离** — Panel 作为唯一业务数据源；每台 VPS 仅运行一个无状态 Agent，进程内嵌 `sing-box` 执行配置热重建，无需额外安装或手工维护 sing-box 配置文件。
-- **多协议与链式出口** — 支持 Shadowsocks 2022、VLESS Reality、Hysteria2、AnyTLS、Snell v6（多用户）、SOCKS5、HTTP(S)，并支持自定义节点/订阅源及链式代理转发。
+- **多协议与链式出口** — 支持 Shadowsocks 2022、VLESS（TCP、WebSocket、gRPC、HTTPUpgrade）、Trojan、VMess、NaiveProxy、Hysteria2、AnyTLS、Snell v6（多用户）、SOCKS5、HTTP(S)，并支持自定义节点/订阅源及链式代理转发。NaiveProxy 通过分享链接和通用订阅分发，Clash Meta 订阅会跳过该协议。
 - **用户与订阅分发** — 支持流量配额、有效期、限速、设备数限制、细粒度节点授权，以及 Clash Meta（YAML）与通用 Base64 分享链接两种订阅导出（Sing-box、Shadowrocket、v2rayN 等客户端均可导入同一订阅地址；自定义来源节点会按格式自动重编码，仅面板不支持的上游代理类型仍只出现在 Clash 格式中）。
 - **监控统计与账单** — 实时 CPU/内存/磁盘心跳、全局/单服务器/用户流量趋势图、在线设备、携带逐连接字节数的访问记录与按站点聚合的流量统计（热门站点可按次数或流量排序），以及服务器费用周期与月流量统计。
 - **线路质量检测** — 由面板按需触发 Agent 侧探测：IP 质量（4 数据源归属地与 ASN）、流媒体与 AI 服务解锁（Netflix / Disney+ / YouTube Premium / ChatGPT / Claude / Gemini）、三网回程路由识别（mtr TCP 探测 + Team Cymru/DoH 批量 ASN 解析：CN2 GIA / CTGGIA / 163、9929 / 4837 / 10099、CMIN2 / CMI Basic / CMI；不可见路径标记为「回程不可见」）。
@@ -26,7 +26,7 @@ Browser ──▶ Panel（Web 控制台 + REST API + SQLite）
 
 > **启动前**请先限制为仅自己的 IP 可访问，完成初始化后再开放。首次安装没有验证码，第一个成功提交表单的人会成为管理员。请使用 HTTPS 或可信的本地连接。
 >
-> **已有面板升级**仅支持当前数据库结构（0033），不再自动升级旧库。请保留原 Compose 项目、数据卷和手动配置的 `PANEL_APP_KEY`，不要直接替换为以下示例。详见[部署说明](deploy/README.md#panel-setup-and-upgrades)。
+> **已有面板升级**时，面板会自动将结构完整的 0033 数据库升级到 0034。使用 NaiveProxy 作为链式出口前，请先升级入口服务器的 Agent。请保留原 Compose 项目、数据卷和手动配置的 `PANEL_APP_KEY`，不要直接替换为以下示例。详见[部署说明](deploy/README.md#panel-setup-and-upgrades)。
 
 ```yaml
 services:
@@ -77,6 +77,8 @@ curl -fsSL https://github.com/senhao-xu/vps-node/releases/latest/download/instal
 在新面板先创建管理员，再上传备份、输入备份密码并预览。确认恢复将整体替换业务数据和业务设置，保留目标面板管理员及本机配置。恢复前自动副本位于数据库旁的 `backups/`，使用本次备份密码。详见[迁移和回退说明](deploy/README.md#full-backup-and-restore)。
 
 ## 本地开发
+
+构建 Agent 和运行集成测试需要 Zig 0.14.1，用于静态链接 NaiveProxy 所需的 Cronet。将 `zig` 加入 `PATH`，或通过环境变量 `ZIG` 指定可执行文件的路径。
 
 ```sh
 make build              # vet + test + 构建 panel 与 panel-agent

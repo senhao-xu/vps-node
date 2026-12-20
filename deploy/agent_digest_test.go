@@ -14,7 +14,7 @@ import (
 
 const digestPattern = `^[0-9a-f]{64}$`
 
-var agentTags = []string{"with_quic", "with_utls", "with_wireguard", "with_gvisor"}
+var agentTags = []string{"with_quic", "with_utls", "with_wireguard", "with_gvisor", "with_naive_outbound", "with_musl", "netgo", "osusergo"}
 
 // agentDigestOf runs deploy/agent-digest.sh inside the module rooted at dir.
 func agentDigestOf(t *testing.T, dir string) string {
@@ -103,7 +103,7 @@ func TestAgentDigestTracksOnlyTheAgentCode(t *testing.T) {
 	}
 
 	copied := filepath.Join(t.TempDir(), "elsewhere")
-	for _, name := range []string{"cmd", "internal", "deploy/agent-digest.sh", "go.mod", "go.sum"} {
+	for _, name := range []string{"cmd", "internal", "deploy/agent-digest.sh", "deploy/agent-go.sh", "go.mod", "go.sum"} {
 		copyTree(t, filepath.Join(root, name), filepath.Join(copied, name))
 	}
 	if got := agentDigestOf(t, copied); got != base {
@@ -220,7 +220,7 @@ func agentCodePaths(t *testing.T) []string {
 	}
 	cmd := exec.Command(goBinary, "list", "-deps", "-tags", strings.Join(agentTags, ","), "-f", "{{.Dir}}", "./cmd/agent")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=1", "GOOS=linux", "GOARCH=amd64")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("go list: %v", err)
@@ -263,7 +263,7 @@ func TestAgentImageWorkflowFollowsTheAgentCode(t *testing.T) {
 	if len(push.Tags) != 1 || push.Tags[0] != "v*" || len(push.Branches) != 1 || push.Branches[0] != "main" {
 		t.Fatalf("the agent image must build for main and every release tag: %+v", push)
 	}
-	for _, file := range []string{"go.mod", "go.sum", "deploy/Dockerfile.agent", "deploy/agent-digest.sh", ".github/workflows/docker-agent.yml"} {
+	for _, file := range []string{"go.mod", "go.sum", "deploy/Dockerfile.agent", "deploy/agent-digest.sh", "deploy/agent-go.sh", ".github/workflows/docker-agent.yml"} {
 		if !matchPath(push.Paths, file) {
 			t.Errorf("%s must rebuild the agent image; paths: %q", file, push.Paths)
 		}

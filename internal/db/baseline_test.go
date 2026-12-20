@@ -1,6 +1,7 @@
 package db_test
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,6 +34,39 @@ func expectNumber(test *testing.T, database *db.DB, query string, expected int) 
 	}
 }
 
+func TestUpgrade33PreservesNodeReferences(t *testing.T) {
+	database := blankDatabase(t)
+	database.SetMaxOpenConns(1)
+	baseline, err := os.ReadFile("migrations/0033_baseline.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	execute(t, database, string(baseline))
+	execute(t, database, `
+ INSERT INTO schema_migrations VALUES (33,1);
+ INSERT INTO users(id,uuid,username,token_hash,created_at,updated_at) VALUES(1,'uid','account','hash',1,1);
+ INSERT INTO servers(id,name,created_at,updated_at) VALUES(1,'host',1,1);
+ INSERT INTO nodes(id,server_id,name,protocol,port,secret_enc,created_at,updated_at) VALUES(2,1,'entry','vless',443,X'0123',1,1);
+ UPDATE sqlite_sequence SET seq=17 WHERE name='nodes';
+ INSERT INTO user_nodes VALUES(1,2,1);
+ INSERT INTO routing_rulesets(id,name,created_at,updated_at) VALUES(1,'rule',1,1);
+ INSERT INTO routing_ruleset_nodes VALUES(1,2,1);
+ INSERT INTO routing_ruleset_exits(ruleset_id,exit_type,node_id) VALUES(1,'managed',2);`)
+	for range 2 {
+		if err := database.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectNumber(t, database, "PRAGMA foreign_keys", 1)
+	expectNumber(t, database, "SELECT max(version) FROM schema_migrations", 34)
+	expectNumber(t, database, "SELECT count(*) FROM nodes WHERE id=2 AND secret_enc=X'0123'", 1)
+	for _, table := range []string{"user_nodes", "routing_ruleset_nodes", "routing_ruleset_exits"} {
+		expectNumber(t, database, "SELECT count(*) FROM "+table+" WHERE node_id=2", 1)
+	}
+	execute(t, database, `INSERT INTO nodes(server_id,name,protocol,port,created_at,updated_at) VALUES(1,'next','naive',8443,1,1)`)
+	expectNumber(t, database, "SELECT id FROM nodes WHERE name='next'", 18)
+}
+
 func TestConcurrentBaselineInitialization(test *testing.T) {
 	database := blankDatabase(test)
 	results := make(chan error, 6)
@@ -45,7 +79,7 @@ func TestConcurrentBaselineInitialization(test *testing.T) {
 		}
 	}
 	expectNumber(test, database, `SELECT COUNT(*) FROM schema_migrations`, 1)
-	expectNumber(test, database, `SELECT version FROM schema_migrations`, 33)
+	expectNumber(test, database, `SELECT version FROM schema_migrations`, db.SchemaVersion)
 	expectNumber(test, database, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL`, 40)
 	expectNumber(test, database, `SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger'`, 2)
 }
@@ -67,7 +101,7 @@ func TestBaselineInitializationRollback(test *testing.T) {
 func TestRejectUnsupportedSchemaWithoutWrites(test *testing.T) {
 	for name, mutation := range map[string]string{
 		"older":           `UPDATE schema_migrations SET version=32`,
-		"newer":           `INSERT INTO schema_migrations VALUES (34, 1)`,
+		"newer":           `INSERT INTO schema_migrations VALUES (35, 1)`,
 		"missing version": `DELETE FROM schema_migrations`,
 		"missing marker":  `DROP TABLE schema_migrations`,
 		"missing column":  `ALTER TABLE agents DROP COLUMN key_enc`,

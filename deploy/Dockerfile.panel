@@ -18,7 +18,7 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-COPY deploy/assets.go deploy/install-agent.sh deploy/agent-digest.sh ./deploy/
+COPY deploy/assets.go deploy/install-agent.sh deploy/agent-digest.sh deploy/agent-go.sh ./deploy/
 COPY --from=ui /src/web/dist internal/webui/dist
 # Declared after `go mod download` so the download cache layer stays shared
 # across target architectures instead of being split per TARGETOS/TARGETARCH.

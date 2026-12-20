@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -144,6 +145,72 @@ func TestSnapshotRoundTripAndReExport(test *testing.T) {
 			archive = mustExport(test, destination, key)
 		}
 	}
+}
+
+func TestRestoreSchema33Backup(t *testing.T) {
+	// Build a genuine schema-0033 database: its manifest and rows come from the
+	// 0033 catalog, so restore exercises the real upgrade-incompatible path
+	// rather than a 0034 export with a relabelled version number.
+	source, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { source.Close() })
+	baseline, err := os.ReadFile("../db/migrations/0033_baseline.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceDB := source.DB
+	if _, err := sourceDB.Exec(string(baseline)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sourceDB.Exec(`INSERT INTO schema_migrations VALUES (33, unixepoch())`); err != nil {
+		t.Fatal(err)
+	}
+	key := bytes.Repeat([]byte{11}, 32)
+	execute(t, sourceDB, `INSERT INTO servers(id,name,created_at,updated_at) VALUES(1,'old',1,1);
+ INSERT INTO nodes(server_id,name,protocol,port,created_at,updated_at) VALUES(1,'entry','vless',443,1,1);
+ INSERT INTO users(id,uuid,username,token_hash,created_at,updated_at) VALUES(1,'uid','account','hash',1,1);
+ INSERT INTO user_nodes VALUES(1,1,1)`)
+	archive := mustExport(t, sourceDB, key)
+	identity, err := age.NewScryptIdentity(testPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := age.Decrypt(bytes.NewReader(archive), identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte(`"schema_version":34`), []byte(`"schema_version":33`), 1)
+	if !bytes.Contains(raw, []byte(`"schema_version":33`)) {
+		t.Fatal("missing legacy version")
+	}
+	recipient, err := age.NewScryptRecipient(testPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient.SetWorkFactor(workFactor)
+	var legacy bytes.Buffer
+	writer, err := age.Encrypt(&legacy, recipient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = writer.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	target := testDatabase(t)
+	if _, err = Restore(t.Context(), target, key, &legacy, testPassword); err != nil {
+		t.Fatal(err)
+	}
+	assertQuery(t, target, `SELECT name FROM nodes WHERE protocol='vless'`, "entry")
+	assertQuery(t, target, `SELECT count(*) FROM user_nodes WHERE node_id=1`, int64(1))
 }
 
 func TestSnapshotFailureRollback(test *testing.T) {

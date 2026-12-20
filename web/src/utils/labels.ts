@@ -83,6 +83,12 @@ export function protocolLabel(protocol: Protocol): string {
   switch (protocol) {
     case 'shadowsocks':
       return 'Shadowsocks'
+    case 'trojan':
+      return 'Trojan'
+    case 'vmess':
+      return 'VMess'
+    case 'naive':
+      return 'NaiveProxy'
     case 'vless':
       return 'VLESS'
     case 'hysteria2':

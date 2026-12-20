@@ -813,3 +813,64 @@ func TestRenderVLESSRealityIncludesChromeFingerprint(t *testing.T) {
 		t.Fatalf("parsed client-fingerprint = %v, want chrome", parsed["client-fingerprint"])
 	}
 }
+
+func TestStreamClashGroupsAndNaiveExport(t *testing.T) {
+	trojan, vmess := testNode(t, "trojan"), testNode(t, "vmess")
+	vless, naive := testNode(t, "vless"), testNode(t, "naive")
+	trojan.Name, vmess.Name, vless.Name, naive.Name = "T", "M", "V", "N"
+	vless.Settings = map[string]any{
+		"tls": 0, "network": "httpupgrade",
+		"network_settings": map[string]any{"path": "/relay"},
+	}
+	template := `proxy-groups:
+  - {name: all, type: select, proxies: [__ALL_PROXIES__]}
+  - {name: t, type: select, proxies: [__TROJAN_PROXIES__]}
+  - {name: m, type: select, proxies: [__VMESS_PROXIES__]}
+`
+	source := CustomSource{
+		Links:   []string{"naive+https://user:pass@host.example#custom"},
+		Proxies: []map[string]any{{"name": "quic", "type": "naive", "network": "udp"}},
+	}
+	var skipped int
+	if got := RenderCustomProxies(source, func(int64, string, error) { skipped++ }); len(got) != 0 || skipped != 2 {
+		t.Fatal("NaiveProxy should be skipped in standalone Clash exports")
+	}
+	nodes := []Node{trojan, vmess, vless, naive}
+	out, err := RenderClashFilteredMerged(nil, User{UUID: "uuid"}, template, nodes, []CustomSource{source}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Proxies []map[string]any `yaml:"proxies"`
+		Groups  []struct {
+			Proxies []string `yaml:"proxies"`
+		} `yaml:"proxy-groups"`
+	}
+	if err := yaml.Unmarshal(out, &config); err != nil {
+		t.Fatal(err)
+	}
+	if len(config.Proxies) != 3 || len(config.Groups) != 3 {
+		t.Fatal(string(out))
+	}
+	for i, expected := range []string{"T,M,V", "T", "M"} {
+		if got := strings.Join(config.Groups[i].Proxies, ","); got != expected {
+			t.Fatalf("group %d got %q, want %q", i, got, expected)
+		}
+	}
+	ws := config.Proxies[2]["ws-opts"].(map[string]any)
+	if ws["v2ray-http-upgrade"] != true || ws["path"] != "/relay" {
+		t.Fatal("missing HTTPUpgrade options")
+	}
+	link, err := RewriteShareURI(source.Links[0], "", "2001:db8::1")
+	if err != nil || link != "naive+https://user:pass@[2001:db8::1]:443#custom" {
+		t.Fatalf("default port override: %q, %v", link, err)
+	}
+}
+
+func TestVMessNumericShareVersion(t *testing.T) {
+	payload := `{"v":2,"add":"node.example","port":"443","id":"uuid","tls":"tls","allowInsecure":1}`
+	proxy, err := ParseShareURI("vmess://" + base64.StdEncoding.EncodeToString([]byte(payload)))
+	if err != nil || proxy["skip-cert-verify"] != true {
+		t.Fatalf("numeric VMess metadata: %v, %v", proxy, err)
+	}
+}

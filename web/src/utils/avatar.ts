@@ -46,6 +46,12 @@ export function protocolShortLabel(protocol: Protocol): string {
   switch (protocol) {
     case 'shadowsocks':
       return 'SS-2022'
+    case 'trojan':
+      return 'Trojan'
+    case 'vmess':
+      return 'VMess'
+    case 'naive':
+      return 'NaiveProxy'
     case 'vless':
       return 'VLESS'
     case 'hysteria2':

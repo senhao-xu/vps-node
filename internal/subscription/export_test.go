@@ -114,6 +114,20 @@ func TestRenderProxyShareLinkFromClashMapping(t *testing.T) {
 				}
 			},
 		},
+		{
+			// Upstream Clash subscriptions carry httpupgrade as ws + the
+			// v2ray-http-upgrade flag; it must survive the link round trip so
+			// the entry is not dropped from general subscriptions.
+			name:     "vmess httpupgrade",
+			proxy:    map[string]any{"name": "vh", "type": "vmess", "server": "v.example.com", "port": 443, "uuid": "u1", "alterId": 0, "cipher": "auto", "tls": true, "servername": "v.example.com", "network": "ws", "ws-opts": map[string]any{"path": "/hu", "v2ray-http-upgrade": true, "headers": map[string]any{"Host": "h.example.com"}}},
+			contains: []string{"vmess://"},
+			check: func(t *testing.T, parsed map[string]any) {
+				ws := parsed["ws-opts"].(map[string]any)
+				if parsed["network"] != "ws" || ws["v2ray-http-upgrade"] != true || ws["path"] != "/hu" || ws["headers"].(map[string]any)["Host"] != "h.example.com" {
+					t.Fatalf("httpupgrade transport lost: %v", parsed)
+				}
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

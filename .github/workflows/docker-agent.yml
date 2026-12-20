@@ -29,6 +29,7 @@ on:
       - 'go.sum'
       - 'deploy/Dockerfile.agent'
       - 'deploy/agent-digest.sh'
+      - 'deploy/agent-go.sh'
       - '.github/workflows/docker-agent.yml'
       # Test files change no Agent code.
       - '!**/*_test.go'

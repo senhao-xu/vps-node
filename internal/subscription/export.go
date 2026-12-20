@@ -69,6 +69,19 @@ func RenderProxyShareLink(proxy map[string]any) (string, error) {
 		return renderVMessLink(proxy, port, name)
 	case "vless":
 		return renderVLESSLink(proxy, host, escapedName)
+	case "naive":
+		scheme := "naive+https"
+		if anyToString(proxy["network"]) == "udp" {
+			scheme = "naive+quic"
+		}
+		link := url.URL{Scheme: scheme, Host: host, Fragment: name}
+		if username := anyToString(proxy["username"]); username != "" {
+			link.User = url.UserPassword(username, anyToString(proxy["password"]))
+		}
+		if sni := anyToString(proxy["sni"]); sni != "" && sni != server {
+			link.RawQuery = url.Values{"sni": {sni}}.Encode()
+		}
+		return link.String(), nil
 	case "trojan":
 		return renderTrojanLink(proxy, host, escapedName)
 	case "hysteria2":
@@ -107,36 +120,38 @@ func renderVMessLink(proxy map[string]any, port int, name string) (string, error
 	if network == "" {
 		network = "tcp"
 	}
-	if network != "tcp" && network != "ws" && network != "grpc" {
+	if network != "tcp" && network != "ws" && network != "grpc" && network != "httpupgrade" {
 		return "", fmt.Errorf("unsupported vmess network %q", network)
+	}
+	ws := anyToMap(proxy["ws-opts"])
+	if network == "ws" && ws["v2ray-http-upgrade"] == true {
+		network = "httpupgrade"
 	}
 	alterID, _ := looseInt(proxy["alterId"])
 	doc := vmessShare{
-		PS:   name,
-		Add:  anyToString(proxy["server"]),
-		Port: port,
-		ID:   uuid,
-		Aid:  alterID,
-		Scy:  cipher,
-		Net:  network,
-		SNI:  anyToString(proxy["servername"]),
-		FP:   anyToString(proxy["client-fingerprint"]),
+		Version: "2",
+		PS:      name,
+		Add:     anyToString(proxy["server"]),
+		Port:    port,
+		ID:      uuid,
+		Aid:     alterID,
+		Scy:     cipher,
+		Net:     network,
+		SNI:     anyToString(proxy["servername"]),
+		FP:      anyToString(proxy["client-fingerprint"]),
 	}
 	if tls, _ := proxy["tls"].(bool); tls {
 		doc.TLS = "tls"
+		if skip, _ := proxy["skip-cert-verify"].(bool); skip {
+			doc.Insecure = "1"
+		}
 	}
 	switch network {
-	case "ws":
-		if ws, ok := proxy["ws-opts"].(map[string]any); ok {
-			doc.Path = anyToString(ws["path"])
-			if headers, ok := ws["headers"].(map[string]any); ok {
-				doc.Host = anyToString(headers["Host"])
-			}
-		}
+	case "ws", "httpupgrade":
+		doc.Path = anyToString(ws["path"])
+		doc.Host = anyToString(anyToMap(ws["headers"])["Host"])
 	case "grpc":
-		if grpc, ok := proxy["grpc-opts"].(map[string]any); ok {
-			doc.Path = anyToString(grpc["grpc-service-name"])
-		}
+		doc.Path = anyToString(anyToMap(proxy["grpc-opts"])["grpc-service-name"])
 	}
 	encoded, err := json.Marshal(doc)
 	if err != nil {
@@ -160,6 +175,9 @@ func renderVLESSLink(proxy map[string]any, host, name string) (string, error) {
 			}
 		} else {
 			q.Set("security", "tls")
+			if skip, _ := proxy["skip-cert-verify"].(bool); skip {
+				q.Set("allowInsecure", "1")
+			}
 		}
 		if sni := anyToString(proxy["servername"]); sni != "" {
 			q.Set("sni", sni)
@@ -296,6 +314,9 @@ func setTransportQuery(q url.Values, proxy map[string]any) {
 	switch q.Get("type") {
 	case "ws":
 		if ws, ok := proxy["ws-opts"].(map[string]any); ok {
+			if upgrade, _ := ws["v2ray-http-upgrade"].(bool); upgrade {
+				q.Set("type", "httpupgrade")
+			}
 			if path := anyToString(ws["path"]); path != "" {
 				q.Set("path", path)
 			}
@@ -325,4 +346,9 @@ func anyToString(v any) string {
 	default:
 		return fmt.Sprint(s)
 	}
+}
+
+func anyToMap(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	return m
 }

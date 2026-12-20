@@ -24,6 +24,9 @@ import (
 var validProtocols = map[string]bool{
 	repo.ProtocolShadowsocks: true,
 	repo.ProtocolVLESS:       true,
+	repo.ProtocolTrojan:      true,
+	repo.ProtocolVMess:       true,
+	repo.ProtocolNaive:       true,
 	repo.ProtocolHysteria2:   true,
 	repo.ProtocolAnyTLS:      true,
 	repo.ProtocolSocks:       true,
@@ -31,7 +34,7 @@ var validProtocols = map[string]bool{
 	repo.ProtocolSnell:       true,
 }
 
-const protocolListMessage = "invalid protocol, want shadowsocks, vless, hysteria2, anytls, socks, http or snell"
+const protocolListMessage = "invalid protocol, want shadowsocks, vless, trojan, vmess, naive, hysteria2, anytls, socks, http or snell"
 
 // populateRoutingRefs fills the display-only effective routing ruleset of
 // each node: the first enabled ruleset in position order containing it.

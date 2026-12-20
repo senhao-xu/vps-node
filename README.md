@@ -15,7 +15,7 @@ Browser ──▶ Panel (Web UI + REST API + SQLite)
 ## Features
 
 - **Panel + Stateless Agent** — Single-binary Panel as the single source of truth; each VPS runs one lightweight Agent with embedded `sing-box` (no external sing-box installation or manual config files).
-- **Multi-Protocol Nodes** — Shadowsocks 2022, VLESS Reality, Hysteria2, AnyTLS, Snell v6 (multi-user), SOCKS5, and HTTP(S), plus custom upstream nodes/subscriptions and chain-exit forwarding.
+- **Multi-Protocol Nodes** — Shadowsocks 2022, VLESS (TCP, WebSocket, gRPC, HTTPUpgrade), Trojan, VMess, NaiveProxy, Hysteria2, AnyTLS, Snell v6 (multi-user), SOCKS5, and HTTP(S), plus custom upstream nodes/subscriptions and chain-exit forwarding. NaiveProxy uses share links and general subscriptions. Clash Meta exports omit NaiveProxy.
 - **Users & Subscriptions** — Traffic quotas, expiry schedules, speed/device limits, per-node authorization, and one-click subscription export (Clash Meta YAML or generic Base64 share links; Sing-box, Shadowrocket, and v2rayN import the same URL — custom-source entries are re-encoded per format, except upstream proxies of types the panel does not understand, which stay Clash-only).
 - **Telemetry & Billing** — Real-time CPU/memory/disk heartbeats, global/server/user traffic trend charts, online device tracking, per-connection visit logs with per-site traffic stats (top hosts by count or bytes), and server billing with monthly bandwidth accounting.
 - **Line Detections** — On-demand Agent probes for IP quality (4 geo/ASN sources), streaming & AI unlock (Netflix, Disney+, YouTube Premium, ChatGPT, Claude, Gemini), and carrier back-route analysis (mtr TCP probes + Team Cymru/DoH batch ASN resolution: CN2 GIA / CTGGIA / 163, 9929 / 4837 / 10099, CMIN2 / CMI Basic / CMI; invisible paths are marked as such).
@@ -26,7 +26,7 @@ For a **new installation**, save the following as `compose.yaml`. You only need 
 
 > **Before starting**, restrict access to your IP until setup is complete. The first person to submit the form becomes the administrator without a verification code. Use HTTPS or a trusted local connection.
 >
-> **Upgrading?** Only the current database schema (0033) is supported. Keep your existing Compose project, data volume and any custom `PANEL_APP_KEY` instead of switching to this example. See the [deployment guide](deploy/README.md#panel-setup-and-upgrades).
+> **Upgrading?** The panel automatically upgrades complete databases from schema 0033 to 0034. Update the Agent on each entry server before using a NaiveProxy exit. Keep your existing Compose project, data volume and any custom `PANEL_APP_KEY` instead of switching to this example. See the [deployment guide](deploy/README.md#panel-setup-and-upgrades).
 
 ```yaml
 services:
@@ -69,6 +69,8 @@ For [signed Docker Agent updates](deploy/README.md#docker-agent-self-update), se
 Use **Settings → Data backup** to export an encrypted `.vnbak` with a separate passphrase. The file contains credentials and a business identity key that can equal the original `PANEL_APP_KEY`. Store the file and passphrase separately. After initializing the destination administrator, preview and confirm the restore. Business data is replaced, while the destination administrator and deployment configuration stay local. See [migration and rollback](deploy/README.md#full-backup-and-restore).
 
 ## Development
+
+Agent builds and integration tests use Zig 0.14.1 to statically link Cronet for NaiveProxy. Put `zig` on `PATH` or set `ZIG` to its executable path.
 
 ```sh
 make build              # vet + test + build panel & panel-agent

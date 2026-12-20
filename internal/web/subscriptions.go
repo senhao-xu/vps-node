@@ -18,6 +18,7 @@ import (
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 	"vps-node/internal/secrets"
+	"vps-node/internal/singbox"
 	"vps-node/internal/subscription"
 )
 
@@ -264,7 +265,7 @@ func (h *Handler) renderSubscriptionBody(ctx context.Context, u repo.User, flag 
 
 // renderableSubscriptionNode converts a stored node into the subscription
 // renderer's input, decrypting its secret material. ok is false when a TLS
-// protocol (hysteria2 / anytls) is missing its server name or a complete
+// protocol is missing its server name or a complete
 // certificate/private-key pair, matching the renderer's skip rule.
 func (h *Handler) renderableSubscriptionNode(n repo.Node) (subscription.Node, bool, error) {
 	settings, secret := map[string]any{}, map[string]any{}
@@ -280,9 +281,15 @@ func (h *Handler) renderableSubscriptionNode(n repo.Node) (subscription.Node, bo
 			return subscription.Node{}, false, err
 		}
 	}
-	tlsSettings, _ := settings["tls"].(map[string]any)
+	tlsSettings := singbox.StreamTLS(n.Protocol, settings)
 	sni, _ := tlsSettings["server_name"].(string)
-	if (n.Protocol == repo.ProtocolHysteria2 || n.Protocol == repo.ProtocolAnyTLS) && (sni == "" || secret["certificate"] == nil || secret["private_key"] == nil) {
+	needsTLS := n.Protocol == repo.ProtocolHysteria2 ||
+		n.Protocol == repo.ProtocolAnyTLS ||
+		n.Protocol == repo.ProtocolTrojan ||
+		n.Protocol == repo.ProtocolNaive ||
+		(n.Protocol == repo.ProtocolVMess && tlsSettings != nil) ||
+		(n.Protocol == repo.ProtocolVLESS && singbox.VLESSMode(settings) == singbox.VLESSTLS)
+	if needsTLS && (sni == "" || secret["certificate"] == nil || secret["private_key"] == nil) {
 		return subscription.Node{}, false, nil
 	}
 	ipv6Address := ""

@@ -31,6 +31,9 @@ const RelayUserPrefix = "relay-"
 const (
 	ProtocolShadowsocks = "shadowsocks"
 	ProtocolVLESS       = "vless"
+	ProtocolTrojan      = "trojan"
+	ProtocolVMess       = "vmess"
+	ProtocolNaive       = "naive"
 	ProtocolHysteria2   = "hysteria2"
 	ProtocolAnyTLS      = "anytls"
 	ProtocolSocks       = "socks"
@@ -214,7 +217,7 @@ type WarpExit struct {
 func Render(appKey []byte, nodes []Node, exits []ExitOutbound, warp *WarpExit, rulesets []RuleSetRender) (map[string]any, error) {
 	inbounds := make([]map[string]any, 0, len(nodes))
 	for _, n := range nodes {
-		if (n.Protocol == ProtocolHTTP || n.Protocol == ProtocolSocks || n.Protocol == ProtocolSnell) && len(n.Users) == 0 && len(n.Relays) == 0 {
+		if (n.Protocol == ProtocolNaive || n.Protocol == ProtocolHTTP || n.Protocol == ProtocolSocks || n.Protocol == ProtocolSnell) && len(n.Users) == 0 && len(n.Relays) == 0 {
 			continue
 		}
 		inbound, err := renderInbound(appKey, n)
@@ -458,15 +461,15 @@ func renderInbound(appKey []byte, n Node) (map[string]any, error) {
 	switch n.Protocol {
 	case ProtocolShadowsocks:
 		return renderShadowsocks(appKey, n)
-	case ProtocolVLESS:
-		return renderVLESS(appKey, n)
+	case ProtocolVLESS, ProtocolTrojan, ProtocolVMess:
+		return renderStreamInbound(appKey, n)
 	case ProtocolHysteria2:
 		return renderHysteria2(appKey, n)
 	case ProtocolAnyTLS:
 		return renderAnyTLS(appKey, n)
 	case ProtocolSocks:
 		return renderSOCKS(appKey, n)
-	case ProtocolHTTP:
+	case ProtocolHTTP, ProtocolNaive:
 		return renderHTTP(appKey, n)
 	case ProtocolSnell:
 		return renderSnell(appKey, n)
@@ -530,7 +533,7 @@ func renderShadowsocks(appKey []byte, n Node) (map[string]any, error) {
 	}, nil
 }
 
-func renderVLESS(appKey []byte, n Node) (map[string]any, error) {
+func realityServerTLS(n Node) (map[string]any, error) {
 	privateKey := SettingString(n.Secret, "private_key")
 	if privateKey == "" {
 		return nil, fmt.Errorf("%w: node %d: missing vless private_key", ErrUnrenderable, n.ID)
@@ -548,36 +551,11 @@ func renderVLESS(appKey []byte, n Node) (map[string]any, error) {
 	if shortID := SettingString(reality, "short_id"); shortID != "" {
 		shortIDs = append(shortIDs, shortID)
 	}
-	users := make([]map[string]any, 0, len(n.Users)+len(n.Relays))
-	for _, u := range n.Users {
-		users = append(users, map[string]any{
-			"name": "u-" + strconv.FormatInt(u.ID, 10),
-			"uuid": u.UUID,
-			"flow": "xtls-rprx-vision",
-		})
-	}
-	for _, relay := range n.Relays {
-		users = append(users, map[string]any{
-			"name": RelayUserName(relay.EntryServerID),
-			"uuid": DeriveRelayUUID(appKey, n.ID, relay.EntryServerID),
-			"flow": "xtls-rprx-vision",
-		})
-	}
 	return map[string]any{
-		"type":        ProtocolVLESS,
-		"tag":         inboundTag(n),
-		"listen":      "::",
-		"listen_port": n.Port,
-		"users":       users,
-		"tls": map[string]any{
-			"enabled":     true,
-			"server_name": serverName,
-			"reality": map[string]any{
-				"enabled":     true,
-				"handshake":   map[string]any{"server": serverName, "server_port": handshakePort},
-				"private_key": privateKey,
-				"short_id":    shortIDs,
-			},
+		"enabled": true, "server_name": serverName,
+		"reality": map[string]any{
+			"enabled": true, "handshake": map[string]any{"server": serverName, "server_port": handshakePort},
+			"private_key": privateKey, "short_id": shortIDs,
 		},
 	}, nil
 }
@@ -724,10 +702,8 @@ func renderSOCKS(appKey []byte, n Node) (map[string]any, error) {
 	}, nil
 }
 
-// renderHTTP renders an HTTP proxy inbound. TLS is optional: it is attached
-// only when the node carries a complete server_name + certificate/private_key
-// set (the same inline-PEM shape as anytls/ hysteria2); otherwise the inbound
-// is a plaintext HTTP proxy.
+// HTTP and NaiveProxy share username/password authentication. NaiveProxy also
+// requires TLS and selects one of the HTTPS and QUIC listeners.
 func renderHTTP(appKey []byte, n Node) (map[string]any, error) {
 	users := make([]map[string]any, 0, len(n.Users)+len(n.Relays))
 	for _, u := range n.Users {
@@ -743,35 +719,21 @@ func renderHTTP(appKey []byte, n Node) (map[string]any, error) {
 		})
 	}
 	inbound := map[string]any{
-		"type":        ProtocolHTTP,
+		"type":        n.Protocol,
 		"tag":         inboundTag(n),
 		"listen":      "::",
 		"listen_port": n.Port,
 		"users":       users,
 	}
-	if tls := httpServerTLS(n); tls != nil {
+	if tls := certificateTLS(n, false); tls != nil {
 		inbound["tls"] = tls
+	} else if n.Protocol == ProtocolNaive {
+		return nil, fmt.Errorf("%w: missing naive TLS material", ErrUnrenderable)
+	}
+	if n.Protocol == ProtocolNaive {
+		inbound["network"] = NaiveNetwork(n.Settings)
 	}
 	return inbound, nil
-}
-
-// httpServerTLS builds the server-side TLS block for an HTTP proxy inbound. It
-// returns nil for a plaintext proxy; a TLS proxy needs all of server_name,
-// certificate and private_key (validation enforces the complete set, so a
-// partially configured legacy row stays plaintext).
-func httpServerTLS(n Node) map[string]any {
-	serverName := SettingString(SettingMap(n.Settings, "tls"), "server_name")
-	certificate := SettingString(n.Secret, "certificate")
-	privateKey := SettingString(n.Secret, "private_key")
-	if serverName == "" || certificate == "" || privateKey == "" {
-		return nil
-	}
-	return map[string]any{
-		"enabled":     true,
-		"server_name": serverName,
-		"certificate": strings.Split(certificate, "\n"),
-		"key":         strings.Split(privateKey, "\n"),
-	}
 }
 
 // renderSnell renders a Snell v6 multi-user inbound. Every eligible user and
@@ -840,41 +802,28 @@ func renderShadowsocksOutbound(appKey []byte, e ExitOutbound, tag string) (map[s
 	}, nil
 }
 
-func renderVLESSOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]any, error) {
-	reality := SettingMap(e.Exit.Settings, "reality_settings")
+func realityClientTLS(n Node) (map[string]any, error) {
+	reality := SettingMap(n.Settings, "reality_settings")
 	serverName := SettingString(reality, "server_name")
 	if serverName == "" {
-		return nil, fmt.Errorf("%w: node %d: missing vless reality server_name", ErrUnrenderable, e.Exit.ID)
+		return nil, fmt.Errorf("%w: node %d: missing vless reality server_name", ErrUnrenderable, n.ID)
 	}
 	publicKey := SettingString(reality, "public_key")
 	if publicKey == "" {
-		privateKey := SettingString(e.Exit.Secret, "private_key")
+		privateKey := SettingString(n.Secret, "private_key")
 		if privateKey == "" {
-			return nil, fmt.Errorf("%w: node %d: missing vless private_key", ErrUnrenderable, e.Exit.ID)
+			return nil, fmt.Errorf("%w: node %d: missing vless private_key", ErrUnrenderable, n.ID)
 		}
 		derived, err := RealityPublicKey(privateKey)
 		if err != nil {
-			return nil, fmt.Errorf("%w: node %d: %v", ErrUnrenderable, e.Exit.ID, err)
+			return nil, fmt.Errorf("%w: node %d: %v", ErrUnrenderable, n.ID, err)
 		}
 		publicKey = derived
 	}
 	return map[string]any{
-		"type":        ProtocolVLESS,
-		"tag":         tag,
-		"server":      e.DialAddress,
-		"server_port": e.Exit.Port,
-		"uuid":        DeriveRelayUUID(appKey, e.Exit.ID, e.EntryServerID),
-		"flow":        "xtls-rprx-vision",
-		"tls": map[string]any{
-			"enabled":     true,
-			"server_name": serverName,
-			"reality": map[string]any{
-				"enabled":    true,
-				"public_key": publicKey,
-				"short_id":   SettingString(reality, "short_id"),
-			},
-			"utls": map[string]any{"enabled": true, "fingerprint": "chrome"},
-		},
+		"enabled": true, "server_name": serverName,
+		"reality": map[string]any{"enabled": true, "public_key": publicKey, "short_id": SettingString(reality, "short_id")},
+		"utls":    map[string]any{"enabled": true, "fingerprint": "chrome"},
 	}, nil
 }
 
@@ -938,34 +887,22 @@ func renderSOCKSOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]
 	}, nil
 }
 
-// httpChainTLS builds the optional client TLS block for an HTTP exit outbound.
-// It returns nil for a plaintext exit. The completeness gate matches
-// httpServerTLS so a partially configured exit stays plaintext on both ends.
-func httpChainTLS(n Node) map[string]any {
-	serverName := SettingString(SettingMap(n.Settings, "tls"), "server_name")
-	certificate := SettingString(n.Secret, "certificate")
-	privateKey := SettingString(n.Secret, "private_key")
-	if serverName == "" || certificate == "" || privateKey == "" {
-		return nil
-	}
-	return map[string]any{
-		"enabled":     true,
-		"server_name": serverName,
-		"certificate": strings.Split(certificate, "\n"),
-	}
-}
-
 func renderHTTPOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]any, error) {
 	outbound := map[string]any{
-		"type":        ProtocolHTTP,
+		"type":        e.Exit.Protocol,
 		"tag":         tag,
 		"server":      e.DialAddress,
 		"server_port": e.Exit.Port,
 		"username":    RelayUserName(e.EntryServerID),
 		"password":    DeriveRelayPassword(appKey, e.Exit.ID, e.EntryServerID),
 	}
-	if tls := httpChainTLS(e.Exit); tls != nil {
+	if tls := certificateTLS(e.Exit, true); tls != nil {
 		outbound["tls"] = tls
+	} else if e.Exit.Protocol == ProtocolNaive {
+		return nil, fmt.Errorf("%w: missing naive TLS material", ErrUnrenderable)
+	}
+	if e.Exit.Protocol == ProtocolNaive {
+		outbound["quic"] = NaiveNetwork(e.Exit.Settings) == "udp"
 	}
 	return outbound, nil
 }

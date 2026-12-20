@@ -24,6 +24,7 @@ import AnytlsSection from '@/components/node-form/AnytlsSection.vue'
 import Hysteria2Section from '@/components/node-form/Hysteria2Section.vue'
 import HttpSection from '@/components/node-form/HttpSection.vue'
 import NodeBasicFields from '@/components/node-form/NodeBasicFields.vue'
+import StreamSection from '@/components/node-form/StreamSection.vue'
 import RealitySection from '@/components/node-form/RealitySection.vue'
 import ShadowsocksSection from '@/components/node-form/ShadowsocksSection.vue'
 import SnellSection from '@/components/node-form/SnellSection.vue'
@@ -78,6 +79,14 @@ const advancedOpen = ref(false)
 
 const ssCipher = ref<string>(SHADOWSOCKS_METHODS[0])
 
+const network = ref('tcp')
+const networkPath = ref('/')
+const networkHost = ref('')
+const serviceName = ref('')
+const vlessMode = ref(2)
+const tlsVision = ref(false)
+const vmessTLS = ref(true)
+const streamAllowInsecure = ref(false)
 const vlessPrivateKey = ref('')
 const vlessPublicKey = ref('')
 const vlessShortId = ref('')
@@ -185,6 +194,14 @@ watch(
  */
 function resetProtocolFields(serverPort: string | number | null) {
   ssCipher.value = SHADOWSOCKS_METHODS[0]
+  network.value = 'tcp'
+  networkPath.value = '/'
+  networkHost.value = ''
+  serviceName.value = ''
+  vlessMode.value = 2
+  tlsVision.value = false
+  vmessTLS.value = true
+  streamAllowInsecure.value = false
   vlessPrivateKey.value = ''
   vlessPublicKey.value = ''
   vlessShortId.value = ''
@@ -209,6 +226,23 @@ function resetProtocolFields(serverPort: string | number | null) {
 }
 
 function applyNodeSettings(settings: NodeSettings) {
+  if (isStream.value) {
+    network.value = settings.network || 'tcp'
+    const options = settings.network_settings
+    if (network.value === 'grpc') serviceName.value = String(options?.service_name ?? '')
+    if (network.value === 'ws' || network.value === 'httpupgrade') {
+      networkPath.value = String(options?.path || '/')
+      networkHost.value = String(options?.host ?? '')
+    }
+    vlessMode.value = typeof settings.tls === 'number' ? settings.tls : 2
+    tlsVision.value = vlessMode.value === 1 && settings.flow === 'xtls-rprx-vision'
+    vmessTLS.value = typeof settings.tls === 'object'
+    if (usesStreamTLS.value) {
+      const tls = typeof settings.tls === 'object' ? settings.tls : settings.tls_settings
+      tlsServerName.value = String(tls?.server_name ?? '')
+      streamAllowInsecure.value = tls?.allow_insecure === true
+    }
+  }
   if (protocol.value === 'shadowsocks') {
     if (settings.cipher) ssCipher.value = settings.cipher
   } else if (protocol.value === 'vless') {
@@ -288,6 +322,19 @@ async function loadServers() {
 const title = computed(() => (isEdit.value ? '编辑节点' : '添加节点'))
 const needsNewSettings = computed(() => !isEdit.value || protocol.value !== props.node?.protocol)
 
+const isStream = computed(() => ['vless', 'trojan', 'vmess', 'naive'].includes(protocol.value))
+const usesStreamTLS = computed(() => {
+  if (protocol.value === 'vless') return vlessMode.value === 1
+  if (protocol.value === 'vmess') return vmessTLS.value
+  return protocol.value === 'trojan' || protocol.value === 'naive'
+})
+const needsStreamSettings = computed(() => {
+  if (needsNewSettings.value) return true
+  const storedTLS = originalSettings.value?.tls
+  if (protocol.value === 'vless') return vlessMode.value !== (storedTLS ?? 2)
+  return protocol.value === 'vmess' && vmessTLS.value && typeof storedTLS !== 'object'
+})
+
 function parseList(raw: string): string[] {
   return raw
     .split(/[,，\s]+/)
@@ -302,17 +349,39 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
   const payload: NodeSettingsInput = {}
   if (protocol.value === 'shadowsocks') {
     payload.cipher = ssCipher.value
-  } else if (protocol.value === 'vless') {
-    payload.tls = 2
-    const reality: RealitySettingsInput = {}
-    if (vlessServerName.value.trim()) reality.server_name = vlessServerName.value.trim()
-    const serverPort = normaliseServerPort(vlessServerPort.value)
-    if (serverPort.value !== null) reality.server_port = serverPort.value
-    if (vlessShortId.value.trim()) reality.short_id = vlessShortId.value.trim()
-    if (vlessPublicKey.value && !vlessPrivateKey.value) reality.public_key = vlessPublicKey.value
-    reality.allow_insecure = vlessAllowInsecure.value
-    if (Object.keys(reality).length > 0) payload.reality_settings = reality
-    if (vlessPrivateKey.value) payload.private_key = vlessPrivateKey.value
+  } else if (isStream.value) {
+    payload.network = network.value
+    if (network.value === 'ws' || network.value === 'httpupgrade') {
+      payload.network_settings = { path: networkPath.value.trim() || '/', host: networkHost.value.trim() }
+    } else if (network.value === 'grpc') {
+      payload.network_settings = { service_name: serviceName.value.trim() }
+    }
+    if (protocol.value === 'vless') {
+      payload.tls = vlessMode.value
+      if (vlessMode.value === 1) {
+        payload.flow = tlsVision.value && network.value === 'tcp' ? 'xtls-rprx-vision' : ''
+      }
+    }
+    if (usesStreamTLS.value) {
+      const tls: TLSSettingsInput = { server_name: tlsServerName.value.trim() }
+      if (protocol.value !== 'naive') tls.allow_insecure = streamAllowInsecure.value
+      if (protocol.value === 'vless') payload.tls_settings = tls
+      else payload.tls = tls
+      if (tlsCertificate.value) payload.certificate = tlsCertificate.value
+      if (tlsPrivateKey.value) payload.private_key = tlsPrivateKey.value
+    } else if (protocol.value === 'vmess') {
+      payload.tls = { server_name: '' }
+    } else if (protocol.value === 'vless' && vlessMode.value === 2) {
+      const reality: RealitySettingsInput = {}
+      if (vlessServerName.value.trim()) reality.server_name = vlessServerName.value.trim()
+      const serverPort = normaliseServerPort(vlessServerPort.value)
+      if (serverPort.value !== null) reality.server_port = serverPort.value
+      reality.short_id = vlessShortId.value.trim()
+      if (vlessPublicKey.value && !vlessPrivateKey.value) reality.public_key = vlessPublicKey.value
+      reality.allow_insecure = vlessAllowInsecure.value
+      if (Object.keys(reality).length > 0) payload.reality_settings = reality
+      if (vlessPrivateKey.value) payload.private_key = vlessPrivateKey.value
+    }
   } else if (protocol.value === 'hysteria2') {
     payload.version = 2
     const tls: TLSSettingsInput = {}
@@ -386,7 +455,13 @@ const validationMessage = computed(() =>
     tags: tagsPayload.value,
     protocol: protocol.value,
     ssCipher: ssCipher.value,
-    needsNewSettings: needsNewSettings.value,
+    needsNewSettings: isStream.value ? needsStreamSettings.value : needsNewSettings.value,
+    network: network.value,
+    networkHost: networkHost.value,
+    networkPath: networkPath.value,
+    serviceName: serviceName.value,
+    vlessMode: vlessMode.value,
+    usesStreamTLS: usesStreamTLS.value,
     vlessPrivateKey: vlessPrivateKey.value,
     vlessServerName: vlessServerName.value,
     vlessServerPort: vlessServerPort.value,
@@ -526,15 +601,33 @@ async function submit() {
           v-model:cipher="ssCipher"
         />
 
+        <StreamSection
+          v-else-if="isStream"
+          v-model:allow-insecure="streamAllowInsecure"
+          v-model:certificate="tlsCertificate"
+          v-model:host="networkHost"
+          v-model:network="network"
+          v-model:path="networkPath"
+          v-model:private-key="tlsPrivateKey"
+          v-model:server-name="tlsServerName"
+          v-model:service-name="serviceName"
+          v-model:vision="tlsVision"
+          v-model:vless-mode="vlessMode"
+          v-model:vmess-tls="vmessTLS"
+          :is-edit="!needsStreamSettings"
+          :protocol="protocol"
+          :uses-tls="usesStreamTLS"
+        />
+
         <RealitySection
-          v-else-if="protocol === 'vless'"
+          v-if="protocol === 'vless' && vlessMode === 2"
           v-model:allow-insecure="vlessAllowInsecure"
           v-model:private-key="vlessPrivateKey"
           v-model:public-key="vlessPublicKey"
           v-model:server-name="vlessServerName"
           v-model:server-port="vlessServerPort"
           v-model:short-id="vlessShortId"
-          :is-edit="isEdit"
+          :is-edit="!needsStreamSettings"
           :server-id="props.node?.server_id ?? props.serverId ?? (serverChoice ?? undefined)"
           :submitting="submitting"
           @error="error = $event"

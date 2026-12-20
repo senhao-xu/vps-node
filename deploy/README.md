@@ -30,7 +30,7 @@ Two workflows publish to GHCR and can be run by hand with **Run workflow**:
 | Workflow | Image | Rebuilt when |
 | --- | --- | --- |
 | `docker.yml` (docker panel) | `vps-node-panel` | Every push to `main`, every `v*` tag. |
-| `docker-agent.yml` (docker agent) | `vps-node-agent` | Only when the Agent code changes: `cmd/agent`, the packages compiled into it (`internal/agentclient`, `agentruntime`, `agentstate`, `agentupdate`, `config`, `kernel`, `logx`), `go.mod`/`go.sum`, `Dockerfile.agent` or the digest script. Test files do not count. Every `v*` tag still builds, so both images of a release carry the release version. |
+| `docker-agent.yml` (docker agent) | `vps-node-agent` | Only when the Agent code changes: `cmd/agent`, the packages compiled into it (`internal/agentclient`, `agentruntime`, `agentstate`, `agentupdate`, `config`, `kernel`, `logx`), `go.mod`/`go.sum`, `Dockerfile.agent`, `agent-go.sh` or the digest script. Test files do not count. Every `v*` tag still builds, so both images of a release carry the release version. |
 
 So a panel-only release publishes no new agent image and never asks running Agents to update. The agent workflow's path list is exactly the input set of `deploy/agent-digest.sh`; `go test ./deploy` fails when the two drift apart. The agent image also bundles `mtr` and the Go toolchain of its base images, which change without a source change: run **docker agent** manually after such an update (or bump `GO_VERSION` in `Dockerfile.agent`) to pick them up.
 
@@ -74,7 +74,7 @@ less install-panel.sh
 PANEL_PORT=8080 sh install-panel.sh
 ```
 
-**Upgrades** are the same command. The service is stopped first, the previous binary, unit and SQLite database (plus `-wal`/`-shm`) are copied to `/var/backups/panel/`, then the new release is installed and started. Config (`/etc/panel/panel.yaml`) and data (`/var/lib/panel`) are kept. Only the current database schema (0033) is opened; if a version refuses the database, the rollback brings the previous release back.
+**Upgrades** are the same command. The service is stopped first, the previous binary, unit and SQLite database (plus `-wal`/`-shm`) are copied to `/var/backups/panel/`, then the new release is installed and started. Config (`/etc/panel/panel.yaml`) and data (`/var/lib/panel`) are kept. The panel upgrades complete 0033 databases to 0034 on startup. Rollback to a 0033 release requires the corresponding pre-upgrade backup.
 
 **Uninstall** keeps configuration and data so a reinstall cannot lose the `app_key` and the database:
 
@@ -98,7 +98,7 @@ For unattended setup, provide `PANEL_ADMIN_PASSWORD` or YAML `admin.password` be
 
 **Upgrades:** Back up the database and keep the same Compose project name, `panel-data` volume, reverse proxy settings and any explicitly supplied `PANEL_APP_KEY` or YAML `app_key`. External keys are not automatically saved to the database. Dropping or changing one can make existing secrets unreadable. The minimal [quick start](../README.md#quick-start) does not forward overrides and is for new installations only.
 
-This release initializes blank databases and opens complete **0033** databases only. Before changing versions, take a consistent SQLite backup (or stop the panel and copy the entire data volume), and save any external key separately. A nonempty database with an older, newer or incomplete schema is rejected, not upgraded or reset. If refused, go back to the matching panel version and original data. Do not edit `schema_migrations` or delete the volume to bypass the check.
+This release initializes blank databases at **0034**, opens complete **0034** databases and upgrades complete **0033** databases in one transaction. Backup restore accepts snapshots from either schema. Before changing versions, take a consistent SQLite backup (or stop the panel and copy the entire data volume), and save any external key separately. The panel rejects incomplete schemas and versions outside this range. If refused, go back to the matching panel version and original data. Do not edit `schema_migrations` or delete the volume to bypass the check.
 
 ## Full backup and restore
 
@@ -215,6 +215,8 @@ Never commit real `panel.yaml` / `agent.yaml`; both are git-ignored because they
 
 The panel scratch image includes the system CA bundle for verified HTTPS upstream subscriptions.
 
-The agent embeds sing-box as a Go library and runs it in-process. There is **no external sing-box install, no config file under `/etc/sing-box`, and no reload helper**: the agent forces a config re-apply at startup and rebuilds the instance on every revision change. Agent builds must use `-tags with_quic,with_utls,with_wireguard,with_gvisor` (hysteria2 QUIC + VLESS Reality uTLS + WARP-egress WireGuard tunnel with the userspace netstack); the resulting binary is ~43 MB. `release-agent` and the agent Dockerfile already pass these tags.
+The Agent embeds sing-box and rebuilds its instance on startup and on each configuration revision. Update the entry server's Agent before selecting a managed or custom NaiveProxy exit. NaiveProxy uses a trusted TLS certificate and supports HTTPS over TCP or QUIC over UDP. The panel distributes it through share links and general subscriptions, and omits it from Clash Meta exports.
+
+For local Linux Agent builds and `make test-integration`, install Zig 0.14.1 on `PATH` or set `ZIG` to its executable path. The Makefile and Agent Dockerfile use `deploy/agent-go.sh` to link Cronet statically with musl for a single-file Agent. The release build uses `with_quic,with_utls,with_wireguard,with_gvisor,with_naive_outbound,with_musl,netgo,osusergo`. The Docker build and release workflows install Zig automatically.
 
 Back-route detection probes carrier paths with the system `mtr` (`mtr --tcp --port 80 --report --report-cycles 5 --json <ip>`, raw sockets required). The agent Docker image bundles `mtr`/`mtr-packet` and `agent.docker-compose.yml` grants `cap_add: [NET_RAW]`; the panel-emitted `docker run` command passes `--cap-add NET_RAW` for the same reason. Binary/systemd installs must install `mtr-tiny` (Debian) or `mtr` (RHEL) themselves; `panel-agent.service` grants `CAP_NET_RAW` so `mtr-packet` can open raw sockets (add it to your own unit's `CapabilityBoundingSet`/`AmbientCapabilities` if you use a custom one). When `mtr` is missing or the capability is absent, only back-route runs fail with an explanatory error — IP/unlock detection and node serving are unaffected.

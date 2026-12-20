@@ -1,7 +1,7 @@
 export type UserStatus = 'active' | 'disabled' | 'expired'
 export type ServerStatus = 'active' | 'disabled' | 'offline'
 export type NodeStatus = 'active' | 'disabled'
-export type Protocol = 'shadowsocks' | 'vless' | 'hysteria2' | 'anytls' | 'socks' | 'http' | 'snell'
+export type Protocol = 'shadowsocks' | 'vless' | 'trojan' | 'vmess' | 'naive' | 'hysteria2' | 'anytls' | 'socks' | 'http' | 'snell'
 export type SnellMode = 'default' | 'unshaped' | 'unsafe-raw'
 export type TrafficBucket = 'minute' | 'hour' | 'day'
 export type UserExpiryFilter = 'valid' | 'expired'

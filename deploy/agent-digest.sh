@@ -1,6 +1,6 @@
 #!/bin/sh
 # Prints the Agent code digest: a SHA-256 over every file that is compiled
-# into panel-agent plus go.mod and go.sum. Build version strings are not part
+# into panel-agent plus go.mod, go.sum and the Agent build scripts. Build version strings are not part
 # of it, so every build of the same Agent code shares one digest.
 #
 # Both binaries embed it (main.agentDigest and main.panelAgentDigest). The
@@ -17,11 +17,11 @@ set -eu
 cd "$(dirname "$0")/.."
 root=$(pwd)
 module=$(sed -n 's/^module[[:space:]]*//p' go.mod)
-AGENT_TAGS=${AGENT_TAGS:-with_quic,with_utls,with_wireguard,with_gvisor}
+AGENT_TAGS=${AGENT_TAGS:-with_quic,with_utls,with_wireguard,with_gvisor,with_naive_outbound,with_musl,netgo,osusergo}
 
 # Files are listed for linux/amd64: the agent has no architecture-specific
-# source files, so both release architectures share the digest.
-files=$(CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "${GO:-go}" list -deps -tags "$AGENT_TAGS" -f \
+# source files, so all release architectures share the digest.
+files=$(CGO_ENABLED=1 GOOS=linux GOARCH=amd64 "${GO:-go}" list -deps -tags "$AGENT_TAGS" -f \
     '{{if and (not .Standard) .Module (eq .Module.Path "'"$module"'")}}{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{end}}' \
     ./cmd/agent)
 case "$files" in
@@ -31,6 +31,7 @@ esac
 
 {
     printf '%s\n' go.mod go.sum
+    printf '%s\n' deploy/agent-digest.sh deploy/agent-go.sh
     printf '%s\n' "$files" | while IFS= read -r file; do
         printf '%s\n' "${file#"$root"/}"
     done

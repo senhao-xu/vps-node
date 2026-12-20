@@ -11,8 +11,8 @@ import (
 	"strings"
 )
 
-// ParseShareURI converts a single share link (ss / vless / hysteria2 / anytls
-// / http / https / trojan / vmess) into a Clash Meta (mihomo) proxy mapping. It
+// ParseShareURI converts a single share link into a proxy mapping used by
+// subscription renderers and the sing-box outbound converter. It
 // is a pure function: no IO, no panel state. Callers decide whether a parse
 // failure skips the entry (subscription rendering) or only warns (admin form
 // validation).
@@ -36,6 +36,25 @@ func ParseShareURI(raw string) (map[string]any, error) {
 		return parseHysteria2URI(line)
 	case "anytls":
 		return parseAnyTLSURI(line)
+	case "naive+https", "naive+quic":
+		u, err := url.Parse(line)
+		if err != nil {
+			return nil, sanitizeURLError(err)
+		}
+		if u.Port() == "" {
+			u.Host = net.JoinHostPort(u.Hostname(), "443")
+		}
+		proxy, err := parseHTTPURI(u.String(), "https")
+		if err != nil {
+			return nil, err
+		}
+		proxy["type"] = "naive"
+		proxy["network"] = "tcp"
+		if strings.EqualFold(scheme, "naive+quic") {
+			proxy["network"] = "udp"
+		}
+		delete(proxy, "udp")
+		return proxy, nil
 	case "http", "https":
 		return parseHTTPURI(line, strings.ToLower(scheme))
 	case "socks", "socks5":
@@ -188,6 +207,9 @@ func parseVLESSURI(line string) (map[string]any, error) {
 		proxy["reality-opts"] = reality
 	case "tls":
 		proxy["tls"] = true
+		if queryBool(q, "allowInsecure") || queryBool(q, "insecure") {
+			proxy["skip-cert-verify"] = true
+		}
 		if sni := q.Get("sni"); sni != "" {
 			proxy["servername"] = sni
 		}
@@ -409,18 +431,20 @@ func parseTrojanURI(line string) (map[string]any, error) {
 
 // vmessShare is the JSON document inside a vmess:// share link.
 type vmessShare struct {
-	PS   string `json:"ps"`
-	Add  string `json:"add"`
-	Port any    `json:"port"`
-	ID   string `json:"id"`
-	Aid  any    `json:"aid"`
-	Scy  string `json:"scy"`
-	Net  string `json:"net"`
-	Host string `json:"host"`
-	Path string `json:"path"`
-	TLS  string `json:"tls"`
-	SNI  string `json:"sni"`
-	FP   string `json:"fp"`
+	Version  any    `json:"v,omitempty"`
+	Insecure any    `json:"allowInsecure,omitempty"`
+	PS       string `json:"ps"`
+	Add      string `json:"add"`
+	Port     any    `json:"port"`
+	ID       string `json:"id"`
+	Aid      any    `json:"aid"`
+	Scy      string `json:"scy"`
+	Net      string `json:"net"`
+	Host     string `json:"host"`
+	Path     string `json:"path"`
+	TLS      string `json:"tls"`
+	SNI      string `json:"sni"`
+	FP       string `json:"fp"`
 }
 
 func parseVMessURI(line string) (map[string]any, error) {
@@ -432,6 +456,11 @@ func parseVMessURI(line string) (map[string]any, error) {
 	var doc vmessShare
 	if err := json.Unmarshal(decoded, &doc); err != nil {
 		return nil, fmt.Errorf("invalid vmess link payload: %w", err)
+	}
+	// The panel emits and understands the v2 field layout only. A v1 payload
+	// would otherwise be accepted with its fields silently misread.
+	if version, err := looseInt(doc.Version); err != nil || (version != 0 && version != 2) {
+		return nil, fmt.Errorf("unsupported vmess link version %v", doc.Version)
 	}
 	if doc.Add == "" || doc.ID == "" {
 		return nil, fmt.Errorf("invalid vmess link: missing server or uuid")
@@ -465,13 +494,20 @@ func parseVMessURI(line string) (map[string]any, error) {
 		"tls":        doc.TLS == "tls",
 		"servername": doc.SNI,
 	}
+	if doc.TLS == "tls" && (doc.Insecure == true || anyToString(doc.Insecure) == "1" || doc.Insecure == "true") {
+		proxy["skip-cert-verify"] = true
+	}
 	if doc.FP != "" {
 		proxy["client-fingerprint"] = doc.FP
 	}
 	switch network {
 	case "tcp":
-	case "ws":
+	case "ws", "httpupgrade":
 		ws := map[string]any{}
+		if network == "httpupgrade" {
+			proxy["network"] = "ws"
+			ws["v2ray-http-upgrade"] = true
+		}
 		if doc.Path != "" {
 			ws["path"] = doc.Path
 		}
@@ -493,8 +529,12 @@ func parseVMessURI(line string) (map[string]any, error) {
 // companions (path, host, serviceName) onto a Clash proxy's transport options.
 func applyTransport(proxy map[string]any, q url.Values) {
 	switch proxy["network"] {
-	case "ws":
+	case "ws", "httpupgrade":
 		ws := map[string]any{}
+		if proxy["network"] == "httpupgrade" {
+			proxy["network"] = "ws"
+			ws["v2ray-http-upgrade"] = true
+		}
 		if path := q.Get("path"); path != "" {
 			ws["path"] = path
 		}

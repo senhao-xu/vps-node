@@ -38,6 +38,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Install Zig for static Linux Agent builds
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/zig" ziglang==0.14.1
+          echo "$RUNNER_TEMP/zig/ziglang" >> "$GITHUB_PATH"
 
       # The panel archive embeds the Vue UI, which `make release` builds.
       - uses: actions/setup-node@v4

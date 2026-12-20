@@ -26,6 +26,21 @@ func ProxyToOutbound(proxy map[string]any) (map[string]any, error) {
 		return shadowsocksProxyOutbound(proxy, server, int(port))
 	case "vless":
 		return vlessProxyOutbound(proxy, server, int(port))
+	case "naive":
+		if proxyBool(proxy, "skip-cert-verify") {
+			return nil, fmt.Errorf("%w: NaiveProxy requires certificate verification", ErrUnrenderable)
+		}
+		network := SettingString(proxy, "network")
+		if network != "" && network != "tcp" && network != "udp" {
+			return nil, fmt.Errorf("%w: unsupported NaiveProxy network %q", ErrUnrenderable, network)
+		}
+		tls := map[string]any{"enabled": true}
+		if name := proxyServerName(proxy); name != "" {
+			tls["server_name"] = name
+		}
+		return map[string]any{"type": ProtocolNaive, "server": server, "server_port": port,
+			"username": SettingString(proxy, "username"), "password": SettingString(proxy, "password"),
+			"quic": network == "udp", "tls": tls}, nil
 	case "trojan":
 		return trojanProxyOutbound(proxy, server, int(port))
 	case "vmess":
@@ -49,7 +64,7 @@ func ProxyToOutbound(proxy map[string]any) (map[string]any, error) {
 // sing-box chain outbound. The API uses it to grey out unsupported entries.
 func OutboundSupported(clashType string) bool {
 	switch clashType {
-	case "ss", "vless", "trojan", "vmess", "hysteria2", "anytls", "snell", "socks5", "http":
+	case "ss", "vless", "trojan", "vmess", "naive", "hysteria2", "anytls", "snell", "socks5", "http":
 		return true
 	default:
 		return false
@@ -444,7 +459,7 @@ func v2rayTLS(proxy map[string]any) (map[string]any, error) {
 // grpc-opts) onto a sing-box v2ray transport. Plain TCP maps to nil.
 func v2rayTransport(proxy map[string]any) (map[string]any, error) {
 	switch SettingString(proxy, "network") {
-	case "ws":
+	case "ws", "httpupgrade":
 		ws := SettingMap(proxy, "ws-opts")
 		transport := map[string]any{"type": "ws"}
 		if path := SettingString(ws, "path"); path != "" {
@@ -454,7 +469,14 @@ func v2rayTransport(proxy map[string]any) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if headers != nil {
+		if proxyBool(ws, "v2ray-http-upgrade") || proxy["network"] == "httpupgrade" {
+			transport["type"] = "httpupgrade"
+			if host, ok := headers["Host"]; ok {
+				transport["host"] = host
+				delete(headers, "Host")
+			}
+		}
+		if len(headers) > 0 {
 			transport["headers"] = headers
 		}
 		return transport, nil

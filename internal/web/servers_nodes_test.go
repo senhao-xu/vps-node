@@ -58,7 +58,7 @@ func TestNodeCRUDOwnershipAndSecretExposure(t *testing.T) {
 		t.Fatalf("duplicate name must be allowed (node copy), got %d %s", resp.StatusCode, body)
 	}
 	resp, body = e.do(t, "POST", "/api/nodes", map[string]any{
-		"server_id": serverID, "address": "node.example.com", "name": "bad", "protocol": "trojan", "port": 9001,
+		"server_id": serverID, "address": "node.example.com", "name": "bad", "protocol": "unknown", "port": 9001,
 	}, cookie)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("bad protocol must be 400, got %d %s", resp.StatusCode, body)
@@ -185,7 +185,7 @@ func TestNodeListFilters(t *testing.T) {
 	}
 
 	badCases := []string{
-		"?protocol=trojan",
+		"?protocol=unknown",
 		"?status=paused",
 		"?server_id=abc",
 	}
@@ -1028,10 +1028,11 @@ func TestVLESSNestedSettingsShape(t *testing.T) {
 	}
 }
 
-// Reserved Xboard sections (tls_settings/network_settings/multiplex/utls,
-// shadowsocks obfs_settings) are extension placeholders: accepted as opaque
-// objects, stored verbatim, and never rendered. Validated sections reject
-// unknown keys at any depth.
+// Reserved Xboard sections (network_settings/multiplex/utls, shadowsocks
+// obfs_settings) are extension placeholders: accepted as opaque objects,
+// stored verbatim, and never rendered. tls_settings is a live field of VLESS
+// certificate-TLS mode, so a Reality node rejects it. Validated sections
+// reject unknown keys at any depth.
 func TestNodeReservedSettingsSectionsAreOpaqueAndInert(t *testing.T) {
 	e := newTestEnv(t)
 	cookie := e.login(t)
@@ -1043,7 +1044,6 @@ func TestNodeReservedSettingsSectionsAreOpaqueAndInert(t *testing.T) {
 		"settings": map[string]any{
 			"private_key":      testRealityPrivateKey(t),
 			"reality_settings": map[string]any{"server_name": "reserved.example.com"},
-			"tls_settings":     map[string]any{"server_name": "reserved.example.com"},
 			"network_settings": map[string]any{"anything": "goes"},
 			"multiplex":        map[string]any{"enabled": true, "brutal": map[string]any{"up_mbps": 5}},
 			"utls":             map[string]any{"enabled": true, "fingerprint": "chrome"},
@@ -1077,6 +1077,15 @@ func TestNodeReservedSettingsSectionsAreOpaqueAndInert(t *testing.T) {
 		if _, has := inbound[leak]; has {
 			t.Fatalf("reserved section %q must never reach the rendered inbound: %s", leak, body)
 		}
+	}
+
+	// tls_settings belongs to certificate-TLS mode and must not be stashed on a
+	// Reality node, whether or not the request touches the security mode.
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{
+		"settings": map[string]any{"tls_settings": map[string]any{"server_name": "stale.example.com"}},
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("Reality node must reject tls_settings, got %d %s", resp.StatusCode, body)
 	}
 
 	// A supplied reserved section replaces the stored one as a whole (no deep merge).

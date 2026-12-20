@@ -166,6 +166,59 @@ test('inherited nodes are locked while allowDisabled permits pre-provisioning', 
   assert.deepEqual(ui.emitted, [['update:modelValue', [2]]])
 })
 
+test('stream edits preserve stored keys and only submit the selected security and transport fields', t => {
+  const ui = component(t, 'NodeFormDialog', { open: true, node: { id: 1, protocol: 'vless' } }, {
+    SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],
+    ...loadModule('components/node-form/validation'),
+  }, [
+    'isEdit', 'detailLoaded', 'protocol', 'originalSettings', 'applyNodeSettings', 'changeProtocol',
+    'network', 'networkPath', 'serviceName', 'vlessMode', 'vlessShortId', 'vmessTLS', 'settingsPayload',
+    'tlsCertificate', 'tlsPrivateKey', 'tlsServerName', 'validationMessage', 'name', 'address', 'port',
+  ])
+  ui.isEdit.value = ui.detailLoaded.value = true
+  ui.name.value = 'node'
+  ui.address.value = 'host.example'
+  ui.port.value = 443
+  ui.protocol.value = 'vless'
+  ui.originalSettings.value = { reality_settings: { server_name: 'host.example', short_id: 'abcd' } }
+  ui.applyNodeSettings(ui.originalSettings.value)
+  ui.vlessShortId.value = ''
+  assert.equal(ui.settingsPayload.value.reality_settings.short_id, '')
+  assert.equal(ui.settingsPayload.value.private_key, undefined)
+  assert.equal(ui.validationMessage.value, '')
+
+  ui.vlessMode.value = 1
+  ui.network.value = 'httpupgrade'
+  ui.networkPath.value = '/relay'
+  ui.tlsServerName.value = 'host.example'
+  assert.equal(ui.validationMessage.value, '请填写 PEM 证书链和私钥')
+  ui.tlsCertificate.value = 'cert'
+  ui.tlsPrivateKey.value = 'key'
+  assert.equal(ui.validationMessage.value, '')
+  assert.equal(ui.settingsPayload.value.network_settings.path, '/relay')
+  assert.equal(ui.settingsPayload.value.tls_settings.server_name, 'host.example')
+  assert.equal(ui.settingsPayload.value.reality_settings, undefined)
+  ui.network.value = 'grpc'
+  ui.serviceName.value = 'service'
+  ui.vlessMode.value = 0
+  assert.equal(ui.settingsPayload.value.private_key, undefined)
+  assert.equal(ui.settingsPayload.value.network_settings.path, undefined)
+  assert.equal(ui.settingsPayload.value.network_settings.service_name, 'service')
+
+  ui.changeProtocol('vmess')
+  ui.vmessTLS.value = false
+  assert.equal(ui.settingsPayload.value.tls.server_name, '')
+  assert.equal(ui.settingsPayload.value.network, 'tcp')
+  ui.changeProtocol('trojan')
+  assert.equal(ui.validationMessage.value, '请填写 TLS Server Name')
+  ui.changeProtocol('naive')
+  ui.network.value = 'udp'
+  assert.equal(ui.settingsPayload.value.tls.allow_insecure, undefined)
+  assert.equal(ui.settingsPayload.value.network, 'udp')
+  ui.changeProtocol('vless')
+  assert.equal(ui.settingsPayload.value.reality_settings.short_id, 'abcd')
+})
+
 test('clearing Hysteria2 hopping explicitly removes the saved value', t => {
   const ui = component(t, 'NodeFormDialog', { open: true, node: { id: 1 } }, {
     SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],

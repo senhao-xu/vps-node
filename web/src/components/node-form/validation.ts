@@ -22,6 +22,12 @@ export type NodeFormValidationSnapshot = {
   protocol: Protocol
   ssCipher: string
   needsNewSettings: boolean
+  vlessMode: number
+  usesStreamTLS: boolean
+  network: string
+  networkHost: string
+  networkPath: string
+  serviceName: string
   vlessPrivateKey: string
   vlessServerName: string
   vlessServerPort: string | number | null
@@ -84,11 +90,30 @@ export function validateNodeForm(form: NodeFormValidationSnapshot): string {
   if (form.tags.length > 20) return '标签最多 20 个'
   if (form.tags.some((tag) => tag.length > 32)) return '每个标签最长 32 个字符'
 
+  if (form.network === 'grpc' && !/^[a-zA-Z0-9_.-]{1,128}$/.test(form.serviceName.trim())) {
+    return 'gRPC 服务名须为 1–128 个字母、数字、点、下划线或连字符'
+  }
+  if (form.network === 'ws' || form.network === 'httpupgrade') {
+    const path = form.networkPath.trim() || '/'
+    if (!path.startsWith('/') || path.length > 1024 || /[\s?#%]/.test(path)) {
+      return '路径须以 / 开头，最长 1024 个字符，不能包含空格、?、# 或 %'
+    }
+    if (form.networkHost.trim().length > 253 || /[\s/@?#]/.test(form.networkHost.trim())) {
+      return '请填写有效的 Host'
+    }
+  }
+  if (form.usesStreamTLS) {
+    if (!form.tlsServerName.trim()) return '请填写 TLS Server Name'
+    if (form.needsNewSettings && (!form.tlsCertificate || !form.tlsPrivateKey)) {
+      return '请填写 PEM 证书链和私钥'
+    }
+    if (Boolean(form.tlsCertificate) !== Boolean(form.tlsPrivateKey)) return '证书链和私钥必须成对提交'
+  }
   if (form.protocol === 'shadowsocks') {
     if (!SHADOWSOCKS_METHODS.some((method) => method === form.ssCipher)) {
       return '请选择受支持的加密方式'
     }
-  } else if (form.protocol === 'vless') {
+  } else if (form.protocol === 'vless' && form.vlessMode === 2) {
     if (form.needsNewSettings && !form.vlessPrivateKey) return '请生成或填写 Reality 私钥'
     if (form.needsNewSettings && !form.vlessServerName.trim()) return '请填写 Reality Server Name'
     if (form.vlessPrivateKey && !/^[A-Za-z0-9_-]{43}$/.test(form.vlessPrivateKey)) {

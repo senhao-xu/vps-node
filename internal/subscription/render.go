@@ -297,6 +297,10 @@ func RenderClashFilteredMerged(appKey []byte, user User, template string, nodes 
 	names := map[string][]string{"all": {}}
 	usedNames := reservedClashNames(template)
 	for _, n := range expandNodes(nodes) {
+		// Mihomo has no NaiveProxy adapter. Keep it in the general subscription.
+		if n.Protocol == singbox.ProtocolNaive {
+			continue
+		}
 		proxy, err := renderProxy(appKey, user, n)
 		if err != nil {
 			if onSkip != nil {
@@ -356,6 +360,9 @@ func renderCustomProxies(source CustomSource, usedNames map[string]bool, onSkip 
 	proxies := []map[string]any{}
 	for _, link := range source.Links {
 		proxy, err := ParseShareURI(link)
+		if proxy["type"] == singbox.ProtocolNaive {
+			err = fmt.Errorf("Clash does not support NaiveProxy")
+		}
 		if err != nil {
 			if onSkip != nil {
 				onSkip(source.ID, link, err)
@@ -368,6 +375,12 @@ func renderCustomProxies(source CustomSource, usedNames map[string]bool, onSkip 
 		proxies = append(proxies, proxy)
 	}
 	for i, proxy := range source.Proxies {
+		if proxy["type"] == singbox.ProtocolNaive {
+			if onSkip != nil {
+				onSkip(source.ID, proxyLabel(proxy, i), fmt.Errorf("Clash does not support NaiveProxy"))
+			}
+			continue
+		}
 		name, _ := proxy["name"].(string)
 		if name == "" {
 			if onSkip != nil {
@@ -486,25 +499,12 @@ func renderURI(appKey []byte, user User, n Node) (string, error) {
 		}
 		credential := base64.RawURLEncoding.EncodeToString([]byte(cipher + ":" + password))
 		return "ss://" + credential + "@" + host + "#" + name, nil
-	case singbox.ProtocolVLESS:
-		reality := singbox.SettingMap(n.Settings, "reality_settings")
-		serverName := singbox.SettingString(reality, "server_name")
-		if serverName == "" {
-			return "", fmt.Errorf("vless node %d has no server name", n.ID)
+	case singbox.ProtocolVLESS, singbox.ProtocolTrojan, singbox.ProtocolVMess, singbox.ProtocolNaive:
+		proxy, err := renderProxy(appKey, user, n)
+		if err != nil {
+			return "", err
 		}
-		publicKey := singbox.SettingString(reality, "public_key")
-		if publicKey == "" {
-			derived, err := singbox.RealityPublicKey(singbox.SettingString(n.Secret, "private_key"))
-			if err != nil {
-				return "", err
-			}
-			publicKey = derived
-		}
-		q := url.Values{"security": {"reality"}, "encryption": {"none"}, "flow": {"xtls-rprx-vision"}, "sni": {serverName}, "pbk": {publicKey}, "type": {"tcp"}, "fp": {"chrome"}}
-		if sid := singbox.SettingString(reality, "short_id"); sid != "" {
-			q.Set("sid", sid)
-		}
-		return "vless://" + url.PathEscape(user.UUID) + "@" + host + "?" + q.Encode() + "#" + name, nil
+		return RenderProxyShareLink(proxy)
 	case singbox.ProtocolHysteria2:
 		serverName := singbox.SettingString(singbox.SettingMap(n.Settings, "tls"), "server_name")
 		if serverName == "" {
@@ -657,6 +657,10 @@ func RenderClash(appKey []byte, user User, template string, nodes []Node) ([]byt
 	names := map[string][]string{"all": {}}
 	usedNames := reservedClashNames(template)
 	for _, n := range expandNodes(nodes) {
+		// Mihomo has no NaiveProxy adapter. Keep it in the general subscription.
+		if n.Protocol == singbox.ProtocolNaive {
+			continue
+		}
 		proxy, err := renderProxy(appKey, user, n)
 		if err != nil {
 			return nil, err
@@ -702,23 +706,13 @@ func renderProxy(appKey []byte, user User, n Node) (map[string]any, error) {
 			return nil, err
 		}
 		p["cipher"], p["password"], p["udp"] = cipher, password, true
-	case singbox.ProtocolVLESS:
-		reality := singbox.SettingMap(n.Settings, "reality_settings")
-		serverName := singbox.SettingString(reality, "server_name")
-		if serverName == "" {
-			return nil, fmt.Errorf("vless node %d has no server name", n.ID)
-		}
-		publicKey := singbox.SettingString(reality, "public_key")
-		if publicKey == "" {
-			derived, err := singbox.RealityPublicKey(singbox.SettingString(n.Secret, "private_key"))
-			if err != nil {
-				return nil, err
-			}
-			publicKey = derived
-		}
-		p["uuid"], p["flow"], p["network"], p["tls"] = user.UUID, "xtls-rprx-vision", "tcp", true
-		p["servername"], p["client-fingerprint"] = serverName, "chrome"
-		p["reality-opts"] = map[string]any{"public-key": publicKey, "short-id": singbox.SettingString(reality, "short_id")}
+	case singbox.ProtocolVLESS, singbox.ProtocolTrojan, singbox.ProtocolVMess:
+		return renderStreamProxy(p, user, n)
+	case singbox.ProtocolNaive:
+		p["username"] = singbox.NameForUser(user.ID)
+		p["password"] = user.UUID
+		p["sni"] = singbox.SettingString(singbox.SettingMap(n.Settings, "tls"), "server_name")
+		p["network"] = singbox.NaiveNetwork(n.Settings)
 	case singbox.ProtocolHysteria2:
 		p["password"], p["sni"] = user.UUID, singbox.SettingString(singbox.SettingMap(n.Settings, "tls"), "server_name")
 		p["skip-cert-verify"] = tlsAllowInsecure(n)
@@ -889,7 +883,18 @@ func expandGroups(config map[string]any, names map[string][]string, validating b
 			}
 		}
 	}
-	placeholders := map[string]string{"__ALL_PROXIES__": "all", "__SHADOWSOCKS_PROXIES__": singbox.ProtocolShadowsocks, "__VLESS_PROXIES__": singbox.ProtocolVLESS, "__HYSTERIA2_PROXIES__": singbox.ProtocolHysteria2, "__ANYTLS_PROXIES__": singbox.ProtocolAnyTLS, "__SOCKS_PROXIES__": singbox.ProtocolSocks, "__HTTP_PROXIES__": singbox.ProtocolHTTP, "__SNELL_PROXIES__": singbox.ProtocolSnell}
+	placeholders := map[string]string{
+		"__ALL_PROXIES__":         "all",
+		"__SHADOWSOCKS_PROXIES__": singbox.ProtocolShadowsocks,
+		"__VLESS_PROXIES__":       singbox.ProtocolVLESS,
+		"__TROJAN_PROXIES__":      singbox.ProtocolTrojan,
+		"__VMESS_PROXIES__":       singbox.ProtocolVMess,
+		"__HYSTERIA2_PROXIES__":   singbox.ProtocolHysteria2,
+		"__ANYTLS_PROXIES__":      singbox.ProtocolAnyTLS,
+		"__SOCKS_PROXIES__":       singbox.ProtocolSocks,
+		"__HTTP_PROXIES__":        singbox.ProtocolHTTP,
+		"__SNELL_PROXIES__":       singbox.ProtocolSnell,
+	}
 	for _, rawGroup := range groups {
 		group := rawGroup.(map[string]any)
 		items, ok := group["proxies"].([]any)

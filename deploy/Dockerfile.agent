@@ -9,7 +9,10 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-COPY deploy/agent-digest.sh ./deploy/agent-digest.sh
+RUN apt-get update && apt-get install -y --no-install-recommends python3-pip \
+    && pip3 install --target /opt/zig ziglang==0.14.1
+ENV PATH=/opt/zig/ziglang:$PATH
+COPY deploy/agent-digest.sh deploy/agent-go.sh ./deploy/
 # Declared after `go mod download` so the download cache layer stays shared
 # across target architectures instead of being split per TARGETOS/TARGETARCH.
 ARG TARGETOS
@@ -25,7 +28,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     digest="$(sh deploy/agent-digest.sh)" && \
     GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -tags with_quic,with_utls,with_wireguard,with_gvisor -trimpath -ldflags "-s -w -X main.agentVersion=${APP_VERSION} -X main.agentDigest=${digest} -X vps-node/internal/agentupdate.publicKey=${AGENT_UPDATE_PUBLIC_KEY}" -o /out/panel-agent ./cmd/agent
+    sh deploy/agent-go.sh go build -tags with_quic,with_utls,with_wireguard,with_gvisor,with_naive_outbound,with_musl,netgo,osusergo -trimpath -ldflags "-s -w -X main.agentVersion=${APP_VERSION} -X main.agentDigest=${digest} -X vps-node/internal/agentupdate.publicKey=${AGENT_UPDATE_PUBLIC_KEY}" -o /out/panel-agent ./cmd/agent
 
 # mtr (mtr-tiny + its mtr-packet helper and shared libraries) enables the
 # back-route detection probe; back-route runs degrade to a per-run failure

@@ -36,6 +36,9 @@ const tags = defineModel<string>('tags', { required: true })
 const protocolOptions: Array<{ value: Protocol; label: string; dot: string }> = [
   { value: 'shadowsocks', label: protocolLabel('shadowsocks'), dot: 'success' },
   { value: 'vless', label: protocolLabel('vless'), dot: 'primary' },
+  { value: 'trojan', label: protocolLabel('trojan'), dot: 'danger' },
+  { value: 'vmess', label: protocolLabel('vmess'), dot: 'primary' },
+  { value: 'naive', label: protocolLabel('naive'), dot: 'success' },
   { value: 'hysteria2', label: protocolLabel('hysteria2'), dot: 'warning' },
   { value: 'anytls', label: protocolLabel('anytls'), dot: 'danger' },
   { value: 'socks', label: protocolLabel('socks'), dot: 'purple' },
