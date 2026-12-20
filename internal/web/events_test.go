@@ -85,6 +85,11 @@ func openSSE(t *testing.T, e *testEnv, cookie *http.Cookie) *sseStream {
 		resp.Body.Close()
 		t.Fatalf("expected 200 event stream, got %d body %s", resp.StatusCode, string(raw))
 	}
+	return newSSEStream(t, client, resp)
+}
+
+func newSSEStream(t *testing.T, client *http.Client, resp *http.Response) *sseStream {
+	t.Helper()
 	stream := &sseStream{
 		resp:   resp,
 		client: client,
@@ -213,8 +218,55 @@ func TestEventsRejectsClientsBeyondCap(t *testing.T) {
 	}
 
 	first.close()
-	third := openSSE(t, e, cookie)
+	// Closing the response body only tears down the client side; the server
+	// handler is still parked in its select loop and releases the slot once it
+	// observes the canceled request context. Retry until the slot frees up
+	// instead of assuming the release is immediate.
+	third := openSSEWithRetry(t, e, cookie, 5*time.Second)
 	third.next(t, 5*time.Second)
+}
+
+// openSSEWithRetry keeps dialing /api/events until the broker admits the
+// stream or the deadline passes. A 503 means the slot is still occupied by a
+// previous client the server has not finished releasing yet.
+func openSSEWithRetry(t *testing.T, e *testEnv, cookie *http.Cookie, timeout time.Duration) *sseStream {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		stream, ok := tryOpenSSE(t, e, cookie)
+		if ok {
+			return stream
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("event stream slot was not released within %s", timeout)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// tryOpenSSE returns ok=false when the server rejects the stream with 503,
+// which the caller treats as a transient condition rather than a failure.
+func tryOpenSSE(t *testing.T, e *testEnv, cookie *http.Cookie) (*sseStream, bool) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, e.ts.URL+"/api/events", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.AddCookie(cookie)
+	client := e.ts.Client()
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("open events: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			return nil, false
+		}
+		t.Fatalf("expected 200 event stream, got %d body %s", resp.StatusCode, string(raw))
+	}
+	return newSSEStream(t, client, resp), true
 }
 
 func TestEventsHeartbeatTransitionPushesImmediateSnapshot(t *testing.T) {
