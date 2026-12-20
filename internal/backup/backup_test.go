@@ -3,9 +3,9 @@ package backup
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -147,72 +147,6 @@ func TestSnapshotRoundTripAndReExport(test *testing.T) {
 	}
 }
 
-func TestRestoreSchema33Backup(t *testing.T) {
-	// Build a genuine schema-0033 database: its manifest and rows come from the
-	// 0033 catalog, so restore exercises the real upgrade-incompatible path
-	// rather than a 0034 export with a relabelled version number.
-	source, err := db.Open(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { source.Close() })
-	baseline, err := os.ReadFile("../db/migrations/0033_baseline.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sourceDB := source.DB
-	if _, err := sourceDB.Exec(string(baseline)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sourceDB.Exec(`INSERT INTO schema_migrations VALUES (33, unixepoch())`); err != nil {
-		t.Fatal(err)
-	}
-	key := bytes.Repeat([]byte{11}, 32)
-	execute(t, sourceDB, `INSERT INTO servers(id,name,created_at,updated_at) VALUES(1,'old',1,1);
- INSERT INTO nodes(server_id,name,protocol,port,created_at,updated_at) VALUES(1,'entry','vless',443,1,1);
- INSERT INTO users(id,uuid,username,token_hash,created_at,updated_at) VALUES(1,'uid','account','hash',1,1);
- INSERT INTO user_nodes VALUES(1,1,1)`)
-	archive := mustExport(t, sourceDB, key)
-	identity, err := age.NewScryptIdentity(testPassword)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input, err := age.Decrypt(bytes.NewReader(archive), identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := io.ReadAll(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw = bytes.Replace(raw, []byte(`"schema_version":34`), []byte(`"schema_version":33`), 1)
-	if !bytes.Contains(raw, []byte(`"schema_version":33`)) {
-		t.Fatal("missing legacy version")
-	}
-	recipient, err := age.NewScryptRecipient(testPassword)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recipient.SetWorkFactor(workFactor)
-	var legacy bytes.Buffer
-	writer, err := age.Encrypt(&legacy, recipient)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = writer.Write(raw); err != nil {
-		t.Fatal(err)
-	}
-	if err = writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	target := testDatabase(t)
-	if _, err = Restore(t.Context(), target, key, &legacy, testPassword); err != nil {
-		t.Fatal(err)
-	}
-	assertQuery(t, target, `SELECT name FROM nodes WHERE protocol='vless'`, "entry")
-	assertQuery(t, target, `SELECT count(*) FROM user_nodes WHERE node_id=1`, int64(1))
-}
-
 func TestSnapshotFailureRollback(test *testing.T) {
 	ctx := test.Context()
 	key := bytes.Repeat([]byte{11}, 32)
@@ -258,27 +192,78 @@ func TestSnapshotDataValidation(test *testing.T) {
 	if err := Export(ctx, database, key, key, "test", testPassword, io.Discard); !errors.Is(err, ErrInvalid) {
 		test.Fatalf("expected invalid sequence to fail export, got %v", err)
 	}
-	var badVersion bytes.Buffer
+	limited := boundedWriter{output: io.Discard, remaining: 7}
+	if _, err := limited.Write(make([]byte, 8)); !errors.Is(err, ErrTooLarge) {
+		test.Fatal("size limit not enforced")
+	}
+}
+
+func TestSnapshotRejectsVersionMismatch(test *testing.T) {
+	key := bytes.Repeat([]byte{11}, 32)
+	archive := mustExport(test, testDatabase(test), key)
+	identity, err := age.NewScryptIdentity(testPassword)
+	if err != nil {
+		test.Fatal(err)
+	}
+	input, err := age.Decrypt(bytes.NewReader(archive), identity)
+	if err != nil {
+		test.Fatal(err)
+	}
+	raw, err := io.ReadAll(input)
+	if err != nil {
+		test.Fatal(err)
+	}
+	firstLine, body, found := bytes.Cut(raw, []byte("\n"))
+	if !found || len(body) == 0 {
+		test.Fatal("missing snapshot body")
+	}
 	recipient, err := age.NewScryptRecipient(testPassword)
 	if err != nil {
 		test.Fatal(err)
 	}
 	recipient.SetWorkFactor(workFactor)
-	stream, err := age.Encrypt(&badVersion, recipient)
-	if err != nil {
-		test.Fatal(err)
-	}
-	if _, err = io.WriteString(stream, "{\"format_version\":2}\n"); err != nil {
-		test.Fatal(err)
-	}
-	if err := stream.Close(); err != nil {
-		test.Fatal(err)
-	}
-	if _, err := Preview(ctx, &badVersion, testPassword); !errors.Is(err, ErrInvalid) {
-		test.Fatalf("version mismatch accepted: %v", err)
-	}
-	limited := boundedWriter{output: io.Discard, remaining: 7}
-	if _, err := limited.Write(make([]byte, 8)); !errors.Is(err, ErrTooLarge) {
-		test.Fatal("size limit not enforced")
+
+	for _, version := range []struct {
+		name   string
+		format int
+		schema int
+	}{
+		{"older schema", formatVersion, db.SchemaVersion - 1},
+		{"newer schema", formatVersion, db.SchemaVersion + 1},
+		{"newer format", formatVersion + 1, db.SchemaVersion},
+	} {
+		test.Run(version.name, func(test *testing.T) {
+			var manifest header
+			if err := json.Unmarshal(firstLine, &manifest); err != nil {
+				test.Fatal(err)
+			}
+			manifest.FormatVersion = version.format
+			manifest.SchemaVersion = version.schema
+			var modified bytes.Buffer
+			stream, err := age.Encrypt(&modified, recipient)
+			if err != nil {
+				test.Fatal(err)
+			}
+			if err := json.NewEncoder(stream).Encode(manifest); err != nil {
+				test.Fatal(err)
+			}
+			if _, err := stream.Write(body); err != nil {
+				test.Fatal(err)
+			}
+			if err := stream.Close(); err != nil {
+				test.Fatal(err)
+			}
+
+			ctx := test.Context()
+			if _, err := Preview(ctx, bytes.NewReader(modified.Bytes()), testPassword); !errors.Is(err, ErrInvalid) {
+				test.Errorf("preview: expected ErrInvalid, got %v", err)
+			}
+			destination := testDatabase(test)
+			execute(test, destination, `INSERT INTO settings VALUES('subscribe_name','target',1)`)
+			if _, err := Restore(ctx, destination, key, &modified, testPassword); !errors.Is(err, ErrInvalid) {
+				test.Errorf("restore: expected ErrInvalid, got %v", err)
+			}
+			assertQuery(test, destination, `SELECT value FROM settings WHERE key='subscribe_name'`, "target")
+		})
 	}
 }

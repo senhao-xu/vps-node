@@ -26,7 +26,7 @@ Browser ──▶ Panel（Web 控制台 + REST API + SQLite）
 
 > **启动前**请先限制为仅自己的 IP 可访问，完成初始化后再开放。首次安装没有验证码，第一个成功提交表单的人会成为管理员。请使用 HTTPS 或可信的本地连接。
 >
-> **已有面板升级**时，面板会自动将结构完整的 0033 数据库升级到 0034。使用 NaiveProxy 作为链式出口前，请先升级入口服务器的 Agent。请保留原 Compose 项目、数据卷和手动配置的 `PANEL_APP_KEY`，不要直接替换为以下示例。详见[部署说明](deploy/README.md#panel-setup-and-upgrades)。
+> **升级已有面板前**，请确认数据库或待恢复备份的结构版本为 0034。使用 NaiveProxy 作为链式出口前，请先升级入口服务器的 Agent。请保留原 Compose 项目、数据卷和手动配置的 `PANEL_APP_KEY`，不要直接替换为以下示例。详见[部署说明](deploy/README.md#panel-setup-and-upgrades)。
 
 ```yaml
 services:

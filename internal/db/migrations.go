@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	_ "embed"
 	"fmt"
 	"maps"
@@ -14,29 +13,11 @@ import (
 
 const SchemaVersion = 34
 
-//go:embed migrations/0033_baseline.sql
+//go:embed migrations/0034_baseline.sql
 var baselineSQL string
 
-//go:embed migrations/0034_node_protocols.sql
-var nodeProtocolsSQL string
-
 func (database *DB) Migrate(ctx context.Context) error {
-	// Rebuilding nodes with foreign keys enabled would cascade-delete assignments.
-	// Use a single connection and restore enforcement before returning it to the pool.
-	conn, err := database.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
-		return err
-	}
-	defer func() {
-		if _, err := conn.ExecContext(context.Background(), "PRAGMA foreign_keys=ON"); err != nil {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-	}()
-	transaction, err := conn.BeginTx(ctx, nil)
+	transaction, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin schema check: %w", err)
 	}
@@ -47,7 +28,7 @@ func (database *DB) Migrate(ctx context.Context) error {
 		return fmt.Errorf("read schema: %w", err)
 	}
 	if len(actual) == 0 {
-		if _, err := transaction.ExecContext(ctx, baselineSQL+nodeProtocolsSQL); err != nil {
+		if _, err := transaction.ExecContext(ctx, baselineSQL); err != nil {
 			return fmt.Errorf("initialize panel database: %w", err)
 		}
 		if _, err := transaction.ExecContext(ctx, `INSERT INTO main.schema_migrations (version, applied_at) VALUES (?, unixepoch())`, SchemaVersion); err != nil {
@@ -59,44 +40,20 @@ func (database *DB) Migrate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load panel baseline: %w", err)
 	}
-	isPrevious := maps.Equal(actual, expected.previous)
-	if !isPrevious && !maps.Equal(actual, expected.current) {
+	if !maps.Equal(actual, expected) {
 		return fmt.Errorf("unsupported or incomplete panel database: expected schema %04d", SchemaVersion)
 	}
 	var version int64
 	if err := transaction.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM main.schema_migrations`).Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version == 33 && isPrevious {
-		if _, err := transaction.ExecContext(ctx, nodeProtocolsSQL); err != nil {
-			return fmt.Errorf("upgrade node protocols: %w", err)
-		}
-		var violations int
-		if err := transaction.QueryRowContext(ctx, "SELECT count(*) FROM pragma_foreign_key_check").Scan(&violations); err != nil {
-			return err
-		}
-		if violations != 0 {
-			return fmt.Errorf("foreign key violation during node protocol upgrade")
-		}
-		if _, err := transaction.ExecContext(ctx, "INSERT INTO schema_migrations VALUES (?, unixepoch())", SchemaVersion); err != nil {
-			return err
-		}
-		return transaction.Commit()
-	}
-	if version != SchemaVersion || isPrevious {
-		if isPrevious {
-			return fmt.Errorf("panel database schema 0033 carries version marker %d: expected 0033 or %04d", version, SchemaVersion)
-		}
+	if version != SchemaVersion {
 		return fmt.Errorf("unsupported panel database version %d: expected %04d", version, SchemaVersion)
 	}
 	return transaction.Commit()
 }
 
-type schemas struct {
-	previous, current map[string]string
-}
-
-var baselineSchema = sync.OnceValues(func() (*schemas, error) {
+var baselineSchema = sync.OnceValues(func() (map[string]string, error) {
 	reference, err := Open(":memory:")
 	if err != nil {
 		return nil, err
@@ -105,15 +62,7 @@ var baselineSchema = sync.OnceValues(func() (*schemas, error) {
 	if _, err := reference.Exec(baselineSQL); err != nil {
 		return nil, err
 	}
-	previous, err := readSchema(context.Background(), reference)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := reference.Exec(nodeProtocolsSQL); err != nil {
-		return nil, err
-	}
-	current, err := readSchema(context.Background(), reference)
-	return &schemas{previous, current}, err
+	return readSchema(context.Background(), reference)
 })
 
 var schemaToken = regexp.MustCompile(`'(?:''|[^'])*'|"(?:""|[^"])*"|[\w]+|\S`)

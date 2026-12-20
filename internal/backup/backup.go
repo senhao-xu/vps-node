@@ -184,7 +184,7 @@ func readSnapshot(ctx context.Context, input io.Reader, password string, transac
 	decoder := json.NewDecoder(bytes.NewReader(scanner.Bytes()))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&manifest) != nil ||
-		manifest.Format != "vps-node" || manifest.FormatVersion != formatVersion || (manifest.SchemaVersion != 33 && manifest.SchemaVersion != db.SchemaVersion) ||
+		manifest.Format != "vps-node" || manifest.FormatVersion != formatVersion || manifest.SchemaVersion != db.SchemaVersion ||
 		len(manifest.Identity) != 32 || len(manifest.PanelVersion) > 256 || manifest.CreatedAt.IsZero() || !validSequences(manifest.Sequences) {
 		return Info{}, header{}, ErrInvalid
 	}
