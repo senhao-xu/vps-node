@@ -6,7 +6,7 @@
 # decide:
 #   a BREAKING CHANGE footer or "type!:"  -> major (minor while the major is 0)
 #   any feat                              -> minor
-#   any fix or perf                       -> patch
+#   any fix, perf or build                -> patch
 #   anything else (docs, refactor, test, chore, ci, ...) -> no release
 # The highest bump of the range wins. .github/workflows/release-tag.yml runs
 # this after the CI of a push to main and tags the commit with the result.
@@ -38,7 +38,7 @@ while IFS= read -r subject; do
     type=$(printf '%s' "$type" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
     case "$type" in
         feat|feature) feature=1 ;;
-        fix|perf) patch=1 ;;
+        fix|perf|build) patch=1 ;;
     esac
 done <<EOF
 $subjects

@@ -79,12 +79,13 @@ func TestNextVersionFollowsConventionalCommits(t *testing.T) {
 		{name: "no release without a release-worthy commit", messages: []string{"chore: init", "docs: readme"}},
 		{name: "fix", tag: "v1.2.3", messages: []string{"fix(agent): close the leak"}, want: "1.2.4"},
 		{name: "performance change", tag: "v1.2.3", messages: []string{"perf: faster sync"}, want: "1.2.4"},
+		{name: "dependency upgrade", tag: "v1.2.3", messages: []string{"build(deps): upgrade sing-box"}, want: "1.2.4"},
 		{name: "feature wins over fix", tag: "v1.2.3", messages: []string{"fix: a", "feat(web): b"}, want: "1.3.0"},
 		{name: "breaking change before 1.0 bumps the minor", tag: "v0.4.2", messages: []string{"feat!: drop the old config"}, want: "0.5.0"},
 		{name: "breaking footer from 1.0 on bumps the major", tag: "v1.2.3", messages: []string{"feat: x\n\nBREAKING CHANGE: y"}, want: "2.0.0"},
 		{name: "breaking wins over everything", tag: "v1.2.3", messages: []string{"fix: a", "feat: b", "fix(api)!: c"}, want: "2.0.0"},
 		{name: "non-release types", tag: "v1.2.3", messages: []string{
-			"docs: a", "refactor(web): b", "test: c", "chore(deploy): d", "ci: e", "style: f", "build: g",
+			"docs: a", "refactor(web): b", "test: c", "chore(deploy): d", "ci: e", "style: f",
 		}},
 		{name: "merges and reverts are not features", tag: "v1.2.3", messages: []string{
 			"Merge branch 'dev'", `Revert "feat: gone"`, "chore: x",
