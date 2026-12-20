@@ -28,7 +28,7 @@ all: build
 build: vet test agent panel
 
 agent:
-	sh deploy/agent-go.sh $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" -o $(BINARY_AGENT) ./cmd/agent
+	GO="$(GO)" sh deploy/agent-go.sh $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" -o $(BINARY_AGENT) ./cmd/agent
 
 panel:
 	$(GO) build -trimpath -ldflags "$(PANEL_LDFLAGS)" -o $(BINARY_PANEL) ./cmd/panel
@@ -54,7 +54,7 @@ vet:
 	$(GO) vet ./...
 
 test-integration:
-	sh deploy/agent-go.sh $(GO) test ./... -tags integration,$(AGENT_TAGS)
+	GO="$(GO)" sh deploy/agent-go.sh $(GO) test ./... -tags integration,$(AGENT_TAGS)
 
 # Release builds must carry the Agent code digest; a failed digest would
 # silently fall back to comparing version strings on every installed Agent.
@@ -73,7 +73,7 @@ release-agent:
 	rm -f dist/panel-agent-[0-9]*.tar.gz
 	set -e; for arch in $(AGENT_RELEASE_ARCHES); do \
 		mkdir -p dist/panel-agent-linux-$$arch; \
-		GOARCH=$$arch sh deploy/agent-go.sh $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" \
+		GOARCH=$$arch GO="$(GO)" sh deploy/agent-go.sh $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" \
 			-o dist/panel-agent-linux-$$arch/panel-agent ./cmd/agent; \
 		cp deploy/panel-agent.service deploy/install-agent.sh dist/panel-agent-linux-$$arch/; \
 		tar -czf dist/panel-agent-$(VERSION)-linux-$$arch.tar.gz -C dist/panel-agent-linux-$$arch \
@@ -99,7 +99,7 @@ agent-updates: require-agent-digest
 	mkdir -p dist
 	$(GO) build -ldflags "$(UPDATE_LDFLAGS)" -o dist/sign-agent-update ./cmd/sign-agent-update
 	set -e; for arch in amd64 arm64; do \
-		GOARCH=$$arch sh deploy/agent-go.sh $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS) $(UPDATE_LDFLAGS)" \
+		GOARCH=$$arch GO="$(GO)" sh deploy/agent-go.sh $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS) $(UPDATE_LDFLAGS)" \
 			-o dist/update-$$arch ./cmd/agent; \
 		dist/sign-agent-update "$(VERSION)" $$arch dist/update-$$arch deploy/agent-updates/$$arch; \
 	done

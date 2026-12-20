@@ -225,6 +225,45 @@ function resetProtocolFields(serverPort: string | number | null) {
   // SOCKS5 无协议设置状态，无需额外重置。
 }
 
+/**
+ * Every protocol-scoped field value, in a fixed order. A detail response that
+ * lands after the user edited any of these fields must leave those edits
+ * alone, so `loadNodeDetail` compares this snapshot before applying settings.
+ */
+function protocolFieldValues(): unknown[] {
+  return [
+    ssCipher.value,
+    network.value,
+    networkPath.value,
+    networkHost.value,
+    serviceName.value,
+    vlessMode.value,
+    tlsVision.value,
+    vmessTLS.value,
+    streamAllowInsecure.value,
+    vlessPrivateKey.value,
+    vlessPublicKey.value,
+    vlessShortId.value,
+    vlessServerName.value,
+    vlessServerPort.value,
+    vlessAllowInsecure.value,
+    hy2Up.value,
+    hy2Down.value,
+    hy2ObfsOpen.value,
+    hy2ObfsPassword.value,
+    hy2HopInterval.value,
+    hy2AllowInsecure.value,
+    anytlsPaddingScheme.value,
+    anytlsAllowInsecure.value,
+    snellPSK.value,
+    snellMode.value,
+    tlsServerName.value,
+    tlsCertificate.value,
+    tlsPrivateKey.value,
+    httpAllowInsecure.value,
+  ]
+}
+
 function applyNodeSettings(settings: NodeSettings) {
   if (isStream.value) {
     network.value = settings.network || 'tcp'
@@ -284,13 +323,15 @@ function applyNodeSettings(settings: NodeSettings) {
 async function loadNodeDetail(nodeId: number) {
   const seq = ++detailSeq
   const session = sessionSeq
+  const fieldsBeforeLoad = protocolFieldValues()
   loadingDetail.value = true
   try {
     const detail = await getNode(nodeId)
     if (seq !== detailSeq || session !== sessionSeq || !props.open || props.node?.id !== nodeId) return
     nodeServer.value = detail.server
     originalSettings.value = detail.settings ?? null
-    if (detail.settings && protocol.value === detail.protocol) {
+    const editedWhileLoading = protocolFieldValues().some((value, index) => value !== fieldsBeforeLoad[index])
+    if (detail.settings && protocol.value === detail.protocol && !editedWhileLoading) {
       applyNodeSettings(detail.settings)
     }
     detailLoaded.value = true
@@ -588,94 +629,103 @@ async function submit() {
           >{{ protocolLabel(protocol) }}</span>
         </div>
 
-        <div
-          v-if="loadingDetail"
-          class="detail-loading"
+        <fieldset
+          class="protocol-fields"
+          :disabled="loadingDetail || submitting"
         >
-          <LoadingSpinner size="sm" />
-          <span>正在加载节点配置…</span>
-        </div>
+          <legend class="visually-hidden">
+            协议配置
+          </legend>
 
-        <ShadowsocksSection
-          v-if="protocol === 'shadowsocks'"
-          v-model:cipher="ssCipher"
-        />
+          <div
+            v-if="loadingDetail"
+            class="detail-loading"
+          >
+            <LoadingSpinner size="sm" />
+            <span>正在加载节点配置…</span>
+          </div>
 
-        <StreamSection
-          v-else-if="isStream"
-          v-model:allow-insecure="streamAllowInsecure"
-          v-model:certificate="tlsCertificate"
-          v-model:host="networkHost"
-          v-model:network="network"
-          v-model:path="networkPath"
-          v-model:private-key="tlsPrivateKey"
-          v-model:server-name="tlsServerName"
-          v-model:service-name="serviceName"
-          v-model:vision="tlsVision"
-          v-model:vless-mode="vlessMode"
-          v-model:vmess-tls="vmessTLS"
-          :is-edit="!needsStreamSettings"
-          :protocol="protocol"
-          :uses-tls="usesStreamTLS"
-        />
+          <ShadowsocksSection
+            v-if="protocol === 'shadowsocks'"
+            v-model:cipher="ssCipher"
+          />
 
-        <RealitySection
-          v-if="protocol === 'vless' && vlessMode === 2"
-          v-model:allow-insecure="vlessAllowInsecure"
-          v-model:private-key="vlessPrivateKey"
-          v-model:public-key="vlessPublicKey"
-          v-model:server-name="vlessServerName"
-          v-model:server-port="vlessServerPort"
-          v-model:short-id="vlessShortId"
-          :is-edit="!needsStreamSettings"
-          :server-id="props.node?.server_id ?? props.serverId ?? (serverChoice ?? undefined)"
-          :submitting="submitting"
-          @error="error = $event"
-        />
+          <StreamSection
+            v-else-if="isStream"
+            v-model:allow-insecure="streamAllowInsecure"
+            v-model:certificate="tlsCertificate"
+            v-model:host="networkHost"
+            v-model:network="network"
+            v-model:path="networkPath"
+            v-model:private-key="tlsPrivateKey"
+            v-model:server-name="tlsServerName"
+            v-model:service-name="serviceName"
+            v-model:vision="tlsVision"
+            v-model:vless-mode="vlessMode"
+            v-model:vmess-tls="vmessTLS"
+            :is-edit="!needsStreamSettings"
+            :protocol="protocol"
+            :uses-tls="usesStreamTLS"
+          />
 
-        <Hysteria2Section
-          v-else-if="protocol === 'hysteria2'"
-          v-model:allow-insecure="hy2AllowInsecure"
-          v-model:certificate="tlsCertificate"
-          v-model:down="hy2Down"
-          v-model:hop-interval="hy2HopInterval"
-          v-model:obfs-open="hy2ObfsOpen"
-          v-model:obfs-password="hy2ObfsPassword"
-          v-model:private-key="tlsPrivateKey"
-          v-model:server-name="tlsServerName"
-          v-model:up="hy2Up"
-          :is-edit="isEdit"
-        />
+          <RealitySection
+            v-if="protocol === 'vless' && vlessMode === 2"
+            v-model:allow-insecure="vlessAllowInsecure"
+            v-model:private-key="vlessPrivateKey"
+            v-model:public-key="vlessPublicKey"
+            v-model:server-name="vlessServerName"
+            v-model:server-port="vlessServerPort"
+            v-model:short-id="vlessShortId"
+            :is-edit="!needsStreamSettings"
+            :server-id="props.node?.server_id ?? props.serverId ?? (serverChoice ?? undefined)"
+            :submitting="submitting"
+            @error="error = $event"
+          />
 
-        <AnytlsSection
-          v-else-if="protocol === 'anytls'"
-          v-model:allow-insecure="anytlsAllowInsecure"
-          v-model:certificate="tlsCertificate"
-          v-model:padding-scheme="anytlsPaddingScheme"
-          v-model:private-key="tlsPrivateKey"
-          v-model:server-name="tlsServerName"
-          :is-edit="isEdit"
-        />
+          <Hysteria2Section
+            v-else-if="protocol === 'hysteria2'"
+            v-model:allow-insecure="hy2AllowInsecure"
+            v-model:certificate="tlsCertificate"
+            v-model:down="hy2Down"
+            v-model:hop-interval="hy2HopInterval"
+            v-model:obfs-open="hy2ObfsOpen"
+            v-model:obfs-password="hy2ObfsPassword"
+            v-model:private-key="tlsPrivateKey"
+            v-model:server-name="tlsServerName"
+            v-model:up="hy2Up"
+            :is-edit="isEdit"
+          />
 
-        <SnellSection
-          v-else-if="protocol === 'snell'"
-          v-model:mode="snellMode"
-          v-model:psk="snellPSK"
-          :is-edit="isEdit"
-        />
+          <AnytlsSection
+            v-else-if="protocol === 'anytls'"
+            v-model:allow-insecure="anytlsAllowInsecure"
+            v-model:certificate="tlsCertificate"
+            v-model:padding-scheme="anytlsPaddingScheme"
+            v-model:private-key="tlsPrivateKey"
+            v-model:server-name="tlsServerName"
+            :is-edit="isEdit"
+          />
 
-        <HttpSection
-          v-else-if="protocol === 'http'"
-          v-model:allow-insecure="httpAllowInsecure"
-          v-model:certificate="tlsCertificate"
-          v-model:private-key="tlsPrivateKey"
-          v-model:server-name="tlsServerName"
-          :is-edit="isEdit"
-        />
+          <SnellSection
+            v-else-if="protocol === 'snell'"
+            v-model:mode="snellMode"
+            v-model:psk="snellPSK"
+            :is-edit="isEdit"
+          />
 
-        <SocksSection
-          v-else-if="protocol === 'socks'"
-        />
+          <HttpSection
+            v-else-if="protocol === 'http'"
+            v-model:allow-insecure="httpAllowInsecure"
+            v-model:certificate="tlsCertificate"
+            v-model:private-key="tlsPrivateKey"
+            v-model:server-name="tlsServerName"
+            :is-edit="isEdit"
+          />
+
+          <SocksSection
+            v-else-if="protocol === 'socks'"
+          />
+        </fieldset>
       </section>
 
       <p class="text-secondary tip">
@@ -772,6 +822,28 @@ async function submit() {
   gap: var(--spacing-sm);
   color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
+}
+
+.protocol-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 @media (max-width: 560px) {

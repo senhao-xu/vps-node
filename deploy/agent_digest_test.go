@@ -16,8 +16,9 @@ const digestPattern = `^[0-9a-f]{64}$`
 
 var agentTags = []string{"with_quic", "with_utls", "with_wireguard", "with_gvisor", "with_naive_outbound", "with_musl", "netgo", "osusergo"}
 
-// agentDigestOf runs deploy/agent-digest.sh inside the module rooted at dir.
-func agentDigestOf(t *testing.T, dir string) string {
+// agentDigestOf runs deploy/agent-digest.sh inside the module rooted at dir
+// with extra environment variables appended to the test's environment.
+func agentDigestOf(t *testing.T, dir string, env ...string) string {
 	t.Helper()
 	goBinary, err := exec.LookPath("go")
 	if err != nil {
@@ -25,6 +26,7 @@ func agentDigestOf(t *testing.T, dir string) string {
 	}
 	cmd := exec.Command("sh", filepath.Join(dir, "deploy", "agent-digest.sh"))
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(goBinary)+":"+os.Getenv("PATH"))
+	cmd.Env = append(cmd.Env, env...)
 	// Only stdout is the digest. On a cold module cache `go list` inside the
 	// script downloads dependencies and reports that on stderr.
 	var stdout, stderr bytes.Buffer
@@ -33,6 +35,181 @@ func agentDigestOf(t *testing.T, dir string) string {
 		t.Fatalf("agent-digest.sh: %v\n%s", err, stderr.String())
 	}
 	return strings.TrimSpace(stdout.String())
+}
+
+// TestAgentDigestTracksBuildTags checks that the Agent digest covers the
+// build tags: an Agent built without NaiveProxy support must not report the
+// digest of the full build, or the panel would consider it up to date and
+// never offer it the update that fixes NaiveProxy outbounds.
+func TestAgentDigestTracksBuildTags(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := agentDigestOf(t, root)
+
+	var withoutNaive []string
+	for _, tag := range agentTags {
+		if tag != "with_naive_outbound" {
+			withoutNaive = append(withoutNaive, tag)
+		}
+	}
+	custom := agentDigestOf(t, root, "AGENT_TAGS="+strings.Join(withoutNaive, ","))
+	if custom == base {
+		t.Fatal("digest is identical for builds with and without with_naive_outbound")
+	}
+
+	// Tag order and duplicates must not matter: they describe the same build.
+	shuffled := []string{"osusergo", "netgo", "with_musl", "with_naive_outbound", "with_gvisor", "with_wireguard", "with_utls", "with_quic", "with_quic"}
+	if got := agentDigestOf(t, root, "AGENT_TAGS="+strings.Join(shuffled, ",")); got != base {
+		t.Fatalf("digest depends on the tag order or duplicates: %s != %s", got, base)
+	}
+}
+
+// TestAgentDigestFailsWithoutToolchain guards the release target: a digest
+// computed with a missing toolchain must fail loudly instead of silently
+// hashing whatever the shell could read.
+func TestAgentDigestFailsWithoutToolchain(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", filepath.Join(root, "deploy", "agent-digest.sh"))
+	cmd.Env = append(os.Environ(), "GO=/some/fake/go")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("agent-digest.sh succeeded with GO=/some/fake/go: %q", out)
+	}
+}
+
+// fakeGo writes a tiny shell script that answers `env GOARCH` with amd64 and
+// appends every invocation to <dir>/calls, standing in for a go binary
+// outside PATH. It returns the script and the calls file.
+func fakeGo(t *testing.T, dir string) (string, string) {
+	t.Helper()
+	path := filepath.Join(dir, "toolchain", "go")
+	calls := filepath.Join(dir, "calls")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n" +
+		"echo \"$* GOOS=$GOOS CC=${CC:-}\" >> \"" + calls + "\"\n" +
+		"case \"$1\" in env) echo amd64 ;; esac\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path, calls
+}
+
+// TestAgentGoScriptSelectsToolchain covers the two ways callers pass the go
+// binary (the GO variable and the Makefile's positional $(GO)) plus the
+// GOOS default that lets non-linux hosts build a runnable Agent, and the
+// zig CC that only linux builds get.
+func TestAgentGoScriptSelectsToolchain(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(root, "deploy", "agent-go.sh")
+	dir := t.TempDir()
+	goBinary, calls := fakeGo(t, dir)
+	for _, test := range []struct {
+		name string
+		args []string
+		env  []string
+		want string
+	}{
+		{
+			// The Makefile passes $(GO) both ways.
+			name: "GO variable and positional binary",
+			args: []string{goBinary, "build", "./cmd/agent"},
+			env:  []string{"GO=" + goBinary},
+			want: "env GOARCH GOOS=linux CC=\nbuild ./cmd/agent GOOS=linux CC=zig cc -target x86_64-linux-musl\n",
+		},
+		{
+			name: "GO variable only",
+			args: []string{"build", "./cmd/agent"},
+			env:  []string{"GO=" + goBinary},
+			want: "env GOARCH GOOS=linux CC=\nbuild ./cmd/agent GOOS=linux CC=zig cc -target x86_64-linux-musl\n",
+		},
+		{
+			name: "positional binary only",
+			args: []string{goBinary, "build", "./cmd/agent"},
+			want: "env GOARCH GOOS=linux CC=\nbuild ./cmd/agent GOOS=linux CC=zig cc -target x86_64-linux-musl\n",
+		},
+		{
+			name: "non-linux GOOS keeps the default CC",
+			args: []string{"build", "./cmd/agent"},
+			env:  []string{"GO=" + goBinary, "GOOS=darwin"},
+			want: "env GOARCH GOOS=darwin CC=\nbuild ./cmd/agent GOOS=darwin CC=\n",
+		},
+		{
+			name: "unsupported linux architecture fails",
+			args: []string{goBinary, "build", "./cmd/agent"},
+			env:  []string{"GOARCH=mips"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(calls, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("sh", append([]string{script}, test.args...)...)
+			cmd.Env = append(os.Environ(), test.env...)
+			out, err := cmd.CombinedOutput()
+			if test.name == "unsupported linux architecture fails" {
+				if err == nil {
+					t.Fatalf("agent-go.sh accepted an unsupported architecture: %q", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("agent-go.sh: %v\n%s", err, out)
+			}
+			got, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != test.want {
+				t.Fatalf("agent-go.sh ran the wrong commands:\n%s\nwant:\n%s", got, test.want)
+			}
+		})
+	}
+}
+
+// TestAgentGoScriptAcceptsNamedToolchain covers a toolchain selected by bare
+// command name (`make agent GO=go1.22`): the Makefile still passes it as the
+// first argument, so the script must shift it off instead of leaving it in
+// the command line for go to reject.
+func TestAgentGoScriptAcceptsNamedToolchain(t *testing.T) {
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(root, "deploy", "agent-go.sh")
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	fake := filepath.Join(dir, "go1.22")
+	body := "#!/bin/sh\n" +
+		"echo \"$*\" >> \"" + calls + "\"\n" +
+		"case \"$1\" in env) echo amd64 ;; esac\n"
+	if err := os.WriteFile(fake, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", script, "go1.22", "build", "./cmd/agent")
+	cmd.Env = append(os.Environ(), "GO=go1.22", "PATH="+dir+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("agent-go.sh: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The positional go1.22 must be consumed by the script: the second
+	// invocation is the build itself, with no stray toolchain argument.
+	if want := "env GOARCH\nbuild ./cmd/agent\n"; string(got) != want {
+		t.Fatalf("agent-go.sh ran the wrong commands:\n%s\nwant:\n%s", got, want)
+	}
 }
 
 // copyTree copies a directory without following symbolic links.

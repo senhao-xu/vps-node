@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -31,6 +32,21 @@ import (
 func TestManagedRelayRoundTrip(t *testing.T) {
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "relay ok") }))
 	defer origin.Close()
+	udpOrigin, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpOrigin.Close()
+	go func() {
+		buffer := make([]byte, 1024)
+		for {
+			n, addr, err := udpOrigin.ReadFrom(buffer)
+			if err != nil {
+				return
+			}
+			udpOrigin.WriteTo(append([]byte("udp "), buffer[:n]...), addr)
+		}
+	}()
 	handshake := httptest.NewUnstartedServer(http.NotFoundHandler())
 	handshake.EnableHTTP2 = true
 	handshake.StartTLS()
@@ -126,6 +142,40 @@ func TestManagedRelayRoundTrip(t *testing.T) {
 			if err = instance.Start(); err != nil {
 				t.Fatal(err)
 			}
+			if tc.protocol == "naive" {
+				relayTag := outbounds[1]["tag"].(string)
+				t.Run(relayTag+"/udp", func(t *testing.T) {
+					dialer, ok := instance.Outbound().Outbound(relayTag)
+					if !ok {
+						t.Fatal("missing relay outbound")
+					}
+					if network := dialer.Network(); !containsString(network, "udp") {
+						t.Fatalf("Naive %s relay must advertise UDP: %v", tc.network, network)
+					}
+					packetConn, err := dialer.ListenPacket(ctx, M.ParseSocksaddr("127.0.0.1:"+fmt.Sprint(udpOrigin.LocalAddr().(*net.UDPAddr).Port)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer packetConn.Close()
+					destination := udpOrigin.LocalAddr()
+					if _, err = packetConn.WriteTo([]byte("ping"), destination); err != nil {
+						t.Fatal(err)
+					}
+					buffer := make([]byte, 1024)
+					if deadline, ok := packetConn.(interface{ SetReadDeadline(time.Time) error }); ok {
+						if err = deadline.SetReadDeadline(time.Now().Add(8 * time.Second)); err != nil {
+							t.Fatal(err)
+						}
+					}
+					n, _, err := packetConn.ReadFrom(buffer)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if string(buffer[:n]) != "udp ping" {
+						t.Fatalf("got %q, want %q", buffer[:n], "udp ping")
+					}
+				})
+			}
 			for _, tag := range []string{outbounds[1]["tag"].(string), "share"} {
 				t.Run(tag, func(t *testing.T) {
 					dialer, ok := instance.Outbound().Outbound(tag)
@@ -169,6 +219,15 @@ func streamPort(t *testing.T, network string) int {
 	}
 	defer conn.Close()
 	return conn.LocalAddr().(*net.UDPAddr).Port
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func shareClient(t *testing.T, node singbox.Node) map[string]any {

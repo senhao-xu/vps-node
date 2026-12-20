@@ -78,7 +78,7 @@ func RenderProxyShareLink(proxy map[string]any) (string, error) {
 		if username := anyToString(proxy["username"]); username != "" {
 			link.User = url.UserPassword(username, anyToString(proxy["password"]))
 		}
-		if sni := anyToString(proxy["sni"]); sni != "" && sni != server {
+		if sni := proxyServerName(proxy); sni != "" {
 			link.RawQuery = url.Values{"sni": {sni}}.Encode()
 		}
 		return link.String(), nil
@@ -346,6 +346,15 @@ func anyToString(v any) string {
 	default:
 		return fmt.Sprint(s)
 	}
+}
+
+// proxyServerName returns the TLS server name of a Clash proxy mapping. Some
+// upstream schemas call it "sni", others (NaiveProxy, VLESS) "servername".
+func proxyServerName(proxy map[string]any) string {
+	if name := anyToString(proxy["servername"]); name != "" {
+		return name
+	}
+	return anyToString(proxy["sni"])
 }
 
 func anyToMap(v any) map[string]any {

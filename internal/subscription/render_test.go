@@ -862,7 +862,7 @@ func TestStreamClashGroupsAndNaiveExport(t *testing.T) {
 		t.Fatal("missing HTTPUpgrade options")
 	}
 	link, err := RewriteShareURI(source.Links[0], "", "2001:db8::1")
-	if err != nil || link != "naive+https://user:pass@[2001:db8::1]:443#custom" {
+	if err != nil || link != "naive+https://user:pass@[2001:db8::1]:443?sni=host.example#custom" {
 		t.Fatalf("default port override: %q, %v", link, err)
 	}
 }

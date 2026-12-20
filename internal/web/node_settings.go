@@ -113,6 +113,13 @@ func streamFields(requiredTLS bool) map[string]settingField {
 }
 
 func (h *Handler) buildNodeSettings(protocol string, raw json.RawMessage, currentSettings string, currentSecret []byte) (string, []byte, error) {
+	return h.buildNodeSettingsWithValidation(protocol, raw, currentSettings, currentSecret, false)
+}
+
+// buildNodeSettingsWithValidation builds settings for an update. When
+// skipTLSValidation is true, metadata-only updates tolerate an expired or
+// otherwise invalid stored certificate while still validating protocol fields.
+func (h *Handler) buildNodeSettingsWithValidation(protocol string, raw json.RawMessage, currentSettings string, currentSecret []byte, skipTLSValidation bool) (string, []byte, error) {
 	schema, ok := nodeSettingsSchemas[protocol]
 	if !ok {
 		return "", nil, errInvalid("invalid protocol")
@@ -193,7 +200,7 @@ func (h *Handler) buildNodeSettings(protocol string, raw json.RawMessage, curren
 	if err := normaliseNodeSettings(protocol, plain, secretFields, leaves); err != nil {
 		return "", nil, err
 	}
-	if err := validateProtocolSettings(protocol, plain, secretFields); err != nil {
+	if err := validateProtocolSettingsWithTLSOption(protocol, plain, secretFields, skipTLSValidation); err != nil {
 		return "", nil, err
 	}
 
@@ -301,6 +308,10 @@ func normaliseNodeSettings(protocol string, plain, secretFields map[string]any, 
 }
 
 func validateProtocolSettings(protocol string, plain, secretFields map[string]any) error {
+	return validateProtocolSettingsWithTLSOption(protocol, plain, secretFields, false)
+}
+
+func validateProtocolSettingsWithTLSOption(protocol string, plain, secretFields map[string]any, skipTLSValidation bool) error {
 	switch protocol {
 	case repo.ProtocolShadowsocks:
 		cipher, _ := plain["cipher"].(string)
@@ -315,10 +326,16 @@ func validateProtocolSettings(protocol string, plain, secretFields map[string]an
 		if len(singbox.SettingMap(plain, "network_settings")) != 0 {
 			return errValidation("NaiveProxy does not accept network_settings")
 		}
+		if skipTLSValidation {
+			return nil
+		}
 		return validateTLSMaterial(protocol, plain, secretFields)
 	case repo.ProtocolVMess, repo.ProtocolTrojan, repo.ProtocolVLESS:
 		if err := validateTransport(protocol, plain); err != nil {
 			return err
+		}
+		if skipTLSValidation {
+			return nil
 		}
 		if protocol == repo.ProtocolVMess && plain["tls"] == nil && len(secretFields) == 0 {
 			return nil
@@ -375,6 +392,9 @@ func validateProtocolSettings(protocol string, plain, secretFields map[string]an
 			}
 		}
 	case repo.ProtocolHysteria2, repo.ProtocolAnyTLS:
+		if skipTLSValidation {
+			return nil
+		}
 		return validateTLSMaterial(protocol, plain, secretFields)
 	case repo.ProtocolHTTP:
 		// TLS is optional: only a node that actually requests it (a server
@@ -384,6 +404,9 @@ func validateProtocolSettings(protocol string, plain, secretFields map[string]an
 		certificate, certOK := secretFields["certificate"].(string)
 		privateKey, keyOK := secretFields["private_key"].(string)
 		if name == "" && !(certOK && certificate != "") && !(keyOK && privateKey != "") {
+			return nil
+		}
+		if skipTLSValidation {
 			return nil
 		}
 		return validateTLSMaterial(protocol, plain, secretFields)

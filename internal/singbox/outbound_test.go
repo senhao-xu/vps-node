@@ -237,6 +237,63 @@ func TestProxyToOutboundHTTP(t *testing.T) {
 	validateOutbound(t, tlsOutbound)
 }
 
+func TestProxyToOutboundNaiveNumericPassword(t *testing.T) {
+	cases := []struct {
+		name         string
+		password     any
+		wantPassword string
+	}{
+		{name: "numeric password", password: 123456, wantPassword: "123456"},
+		{name: "string password", password: "123456", wantPassword: "123456"},
+		{name: "float password from yaml", password: float64(123456), wantPassword: "123456"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outbound, err := singbox.ProxyToOutbound(map[string]any{
+				"name": "ext-naive", "type": "naive", "server": "naive.example.com", "port": 443,
+				"username": "user", "password": tc.password, "sni": "cert.example.com",
+			})
+			if err != nil {
+				t.Fatalf("convert naive: %v", err)
+			}
+			if outbound["type"] != "naive" || outbound["server"] != "naive.example.com" ||
+				outbound["server_port"] != int64(443) || outbound["username"] != "user" {
+				t.Fatalf("unexpected naive outbound: %+v", outbound)
+			}
+			if outbound["password"] != tc.wantPassword {
+				t.Fatalf("password = %v, want %q", outbound["password"], tc.wantPassword)
+			}
+			tls := outbound["tls"].(map[string]any)
+			if tls["enabled"] != true || tls["server_name"] != "cert.example.com" {
+				t.Fatalf("unexpected naive tls: %+v", tls)
+			}
+			if quic, _ := outbound["quic"].(bool); quic {
+				t.Fatalf("tcp naive must not enable quic: %+v", outbound)
+			}
+		})
+	}
+}
+
+func TestProxyToOutboundNumericPasswordsAcrossProtocols(t *testing.T) {
+	for _, clashType := range []string{"ss", "trojan", "hysteria2", "anytls"} {
+		t.Run(clashType, func(t *testing.T) {
+			proxy := map[string]any{
+				"type": clashType, "server": "a.com", "port": 1, "password": 123456,
+			}
+			if clashType == "ss" {
+				proxy["cipher"] = "aes-128-gcm"
+			}
+			outbound, err := singbox.ProxyToOutbound(proxy)
+			if err != nil {
+				t.Fatalf("convert %s: %v", clashType, err)
+			}
+			if outbound["password"] != "123456" {
+				t.Fatalf("%s password = %v, want \"123456\"", clashType, outbound["password"])
+			}
+		})
+	}
+}
+
 func TestProxyToOutboundRequiresFields(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

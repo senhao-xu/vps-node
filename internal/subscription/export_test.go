@@ -271,3 +271,49 @@ func TestRenderProxyShareLinkEscapesFragmentAndPreventsLineInjection(t *testing.
 		})
 	}
 }
+
+func TestRenderProxyShareLinkNaivePreservesServerName(t *testing.T) {
+	cases := []struct {
+		name     string
+		proxy    map[string]any
+		wantSNI  string
+		wantLink string
+	}{
+		{
+			name:     "servername field is exported as sni",
+			proxy:    map[string]any{"name": "naive-servername", "type": "naive", "server": "edge.example.com", "port": 443, "username": "u", "password": "p", "servername": "cert.example.com"},
+			wantSNI:  "cert.example.com",
+			wantLink: "naive+https://u:p@edge.example.com:443?sni=cert.example.com#naive-servername",
+		},
+		{
+			name:     "sni equal to server is still emitted",
+			proxy:    map[string]any{"name": "naive-same", "type": "naive", "server": "node.example.com", "port": 443, "username": "u", "password": "p", "sni": "node.example.com"},
+			wantSNI:  "node.example.com",
+			wantLink: "naive+https://u:p@node.example.com:443?sni=node.example.com#naive-same",
+		},
+		{
+			name:     "sni takes precedence over sni when both are set",
+			proxy:    map[string]any{"name": "naive-both", "type": "naive", "server": "node.example.com", "port": 443, "username": "u", "password": "p", "servername": "cert.example.com", "sni": "ignored.example.com"},
+			wantSNI:  "cert.example.com",
+			wantLink: "naive+https://u:p@node.example.com:443?sni=cert.example.com#naive-both",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			link, err := RenderProxyShareLink(tc.proxy)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			if link != tc.wantLink {
+				t.Fatalf("link mismatch:\n got %q\nwant %q", link, tc.wantLink)
+			}
+			parsed, err := ParseShareURI(link)
+			if err != nil {
+				t.Fatalf("re-parse %q: %v", link, err)
+			}
+			if parsed["sni"] != tc.wantSNI {
+				t.Fatalf("round-trip sni = %v, want %q (proxy: %v)", parsed["sni"], tc.wantSNI, parsed)
+			}
+		})
+	}
+}

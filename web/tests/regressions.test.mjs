@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -2079,6 +2080,54 @@ test('RuleEditor tolerates malformed custom entry caches', t => {
   assert.deepEqual(ui.entryOptionsFor(1), [])
 })
 
+test('RuleEditor maps previous entry keys for display and never preselects unsupported entries', t => {
+  const currentKey = 'a'.repeat(64)
+  const previousKey = 'b'.repeat(64)
+  const unsupportedKey = 'c'.repeat(64)
+  const policyModel = ref({
+    default_exit: { type: 'custom', custom_node_id: 7, entry_key: previousKey },
+    rules: [{
+      exit: { type: 'custom', custom_node_id: 7, entry_key: previousKey },
+      rule_sets: ['cn'],
+    }],
+  })
+  const entriesBySource = {
+    7: { entries: [{ key: currentKey, previous_key: previousKey, chain_supported: true }] },
+    8: { entries: [{ key: unsupportedKey, chain_supported: false }] },
+  }
+  const ui = component(
+    t,
+    'routing/RuleEditor',
+    { nodeOptions: [], customSources: [{ id: 8 }], entriesBySource, loadingEntriesFor: null },
+    { toRaw, defineModel: () => policyModel, ...loadModule('utils/routing') },
+    ['firstEntryKey', 'defaultEntryKey', 'customEntryKey', 'entryOptionsFor'],
+  )
+
+  assert.equal(ui.firstEntryKey(), '')
+  assert.equal(ui.defaultEntryKey(), currentKey)
+  assert.equal(ui.customEntryKey(policyModel.value.rules[0]), currentKey)
+  assert.equal(ui.entryOptionsFor(7)[0].value, currentKey)
+  assert.equal(ui.entryOptionsFor(8)[0].disabled, true)
+})
+
+test('CustomNodeEntryPickerDialog maps saved previous keys after loading', async t => {
+  const currentKey = 'a'.repeat(64)
+  const previousKey = 'b'.repeat(64)
+  const loaded = deferred()
+  const ui = component(
+    t,
+    'user/CustomNodeEntryPickerDialog',
+    { open: true, node: { id: 7, source_type: 'links' }, selectedKeys: [previousKey] },
+    { getCustomNodeEntries: () => loaded.promise },
+    ['selected', 'entries', 'load'],
+  )
+  ui.selected.value = [previousKey]
+  const pending = ui.load()
+  loaded.resolve({ entries: [{ key: currentKey, previous_key: previousKey }], has_cache: false })
+  await pending
+  assert.deepEqual(ui.selected.value, [currentKey])
+})
+
 test('WarpAccountsSection ignores stale poll snapshot while POST /probe is in flight and guards duplicate delete', async t => {
   toasts = []
   const clock = fakeClock()
@@ -2458,6 +2507,176 @@ test('NodeFormDialog ignores stale detail responses after reopen', async t => {
   await tick()
   assert.equal(ui.loadingDetail.value, false)
   assert.equal(ui.detailLoaded.value, true)
+})
+
+test('late node detail keeps protocol fields edited while the response was pending', async t => {
+  const pending = deferred()
+  const updates = []
+  const vmessNode = {
+    id: 12, server_id: 1, name: 'VM-1', address: 'vm.example.com', port: 443, protocol: 'vmess',
+    tags: [], ipv6_enabled: false, ipv6_address: '', server: v6Server,
+  }
+  const ui = component(
+    t,
+    'NodeFormDialog',
+    { open: false, node: vmessNode },
+    {
+      updateNode: async (id, payload) => {
+        updates.push({ id, payload })
+        return {}
+      },
+      getNode: () => pending.promise,
+      generateRealityKeypair: async () => ({}),
+      SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],
+      protocolLabel: label => label,
+      ...loadModule('components/node-form/validation'),
+    },
+    ['loadingDetail', 'detailLoaded', 'network', 'networkPath', 'networkHost', 'vmessTLS', 'vlessMode',
+      'settingsPayload', 'validationMessage', 'submit'],
+  )
+  ui.props.open = true
+  await tick()
+  assert.equal(ui.loadingDetail.value, true)
+  // The protocol block is disabled while the detail loads; the snapshot guard
+  // must still hold for an edit that raced the response.
+  ui.network.value = 'ws'
+  ui.networkPath.value = '/user-path'
+  ui.vmessTLS.value = false
+
+  pending.resolve({
+    protocol: 'vmess',
+    server: v6Server,
+    settings: {
+      network: 'grpc',
+      network_settings: { service_name: 'stored-service' },
+      tls: { server_name: 'stored.example.com' },
+    },
+  })
+  await tick()
+  assert.equal(ui.loadingDetail.value, false)
+  assert.equal(ui.detailLoaded.value, true)
+  assert.equal(ui.network.value, 'ws')
+  assert.equal(ui.networkPath.value, '/user-path')
+  assert.equal(ui.vmessTLS.value, false)
+  assert.equal(ui.validationMessage.value, '')
+
+  await ui.submit()
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0].payload.settings.network, 'ws')
+  assert.equal(updates[0].payload.settings.network_settings.path, '/user-path')
+  assert.deepEqual(updates[0].payload.settings.tls, { server_name: '' })
+
+  const vlessPending = deferred()
+  const vlessUpdates = []
+  const vless = component(
+    t,
+    'NodeFormDialog',
+    { open: false, node: { ...vmessNode, id: 13, name: 'VL-1', protocol: 'vless' } },
+    {
+      updateNode: async (id, payload) => {
+        vlessUpdates.push({ id, payload })
+        return {}
+      },
+      getNode: () => vlessPending.promise,
+      generateRealityKeypair: async () => ({}),
+      SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],
+      protocolLabel: label => label,
+      ...loadModule('components/node-form/validation'),
+    },
+    ['loadingDetail', 'network', 'networkPath', 'vlessMode', 'validationMessage', 'submit'],
+  )
+  vless.props.open = true
+  await tick()
+  vless.vlessMode.value = 0
+  vless.network.value = 'httpupgrade'
+  vless.networkPath.value = '/user-upgrade'
+  vlessPending.resolve({
+    protocol: 'vless',
+    server: v6Server,
+    settings: {
+      network: 'tcp',
+      tls: 2,
+      reality_settings: { server_name: 'www.example.com', server_port: 443, short_id: 'abcd' },
+    },
+  })
+  await tick()
+  assert.equal(vless.vlessMode.value, 0)
+  assert.equal(vless.network.value, 'httpupgrade')
+  assert.equal(vless.validationMessage.value, '')
+  await vless.submit()
+  assert.equal(vlessUpdates.length, 1)
+  assert.equal(vlessUpdates[0].payload.settings.network, 'httpupgrade')
+  assert.equal(vlessUpdates[0].payload.settings.network_settings.path, '/user-upgrade')
+  assert.equal(vlessUpdates[0].payload.settings.tls, 0)
+  assert.equal(vlessUpdates[0].payload.settings.reality_settings, undefined)
+
+  // The interaction layer keeps the whole protocol block inert while the
+  // detail request or a submit is in flight.
+  const source = readFileSync(new URL('../src/components/NodeFormDialog.vue', import.meta.url), 'utf8')
+  assert.match(source, /<fieldset\s+class="protocol-fields"\s+:disabled="loadingDetail \|\| submitting"/)
+})
+
+test('WS path validation counts UTF-8 bytes like the Go backend', () => {
+  const { validateNodeForm } = loadModule('components/node-form/validation')
+  const form = {
+    isEdit: false,
+    detailLoaded: false,
+    serverId: undefined,
+    serverChoice: 3,
+    name: 'node',
+    address: 'host.example',
+    ipv6Enabled: false,
+    ipv6Address: '',
+    port: 443,
+    rate: 1,
+    tags: [],
+    protocol: 'vmess',
+    ssCipher: '2022-blake3-aes-128-gcm',
+    needsNewSettings: true,
+    vlessMode: 2,
+    usesStreamTLS: false,
+    network: 'ws',
+    networkHost: '',
+    networkPath: '/',
+    serviceName: '',
+    vlessPrivateKey: '',
+    vlessServerName: '',
+    vlessServerPort: 443,
+    vlessShortId: '',
+    hy2Up: null,
+    hy2Down: null,
+    hy2ObfsPassword: '',
+    hy2HopInterval: '',
+    tlsServerName: '',
+    tlsCertificate: '',
+    tlsPrivateKey: '',
+    snellPSK: '',
+  }
+
+  const tooLong = `/${'中'.repeat(342)}`
+  assert.ok(tooLong.length <= 1024)
+  assert.equal(Buffer.byteLength(tooLong, 'utf8'), 1027)
+  assert.equal(
+    validateNodeForm({ ...form, networkPath: tooLong }),
+    '路径须以 / 开头，最长 1024 字节，不能包含空格、?、# 或 %',
+  )
+  assert.equal(
+    validateNodeForm({ ...form, network: 'httpupgrade', networkPath: tooLong }),
+    '路径须以 / 开头，最长 1024 字节，不能包含空格、?、# 或 %',
+  )
+
+  // Exactly 1024 bytes passes, and a mixed ASCII/multibyte path at the limit too.
+  const exact = `/${'中'.repeat(341)}`
+  assert.equal(Buffer.byteLength(exact, 'utf8'), 1024)
+  assert.equal(validateNodeForm({ ...form, networkPath: exact }), '')
+  const mixed = `/${'中'.repeat(340)}abc`
+  assert.equal(Buffer.byteLength(mixed, 'utf8'), 1024)
+  assert.equal(validateNodeForm({ ...form, network: 'httpupgrade', networkPath: mixed }), '')
+
+  // The path input must not cap characters, or long multibyte paths cannot be typed.
+  const stream = readFileSync(new URL('../src/components/node-form/StreamSection.vue', import.meta.url), 'utf8')
+  const pathInput = stream.match(/<input\s+id="stream-path"[\s\S]*?>/)[0]
+  assert.doesNotMatch(pathInput, /maxlength/)
 })
 
 function backupSection(context, mocks = {}) {

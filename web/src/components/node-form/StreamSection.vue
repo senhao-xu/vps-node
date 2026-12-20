@@ -76,7 +76,6 @@ const transports = computed(() => {
           id="stream-path"
           v-model="path"
           placeholder="/"
-          maxlength="1024"
         >
       </div>
       <div class="field">

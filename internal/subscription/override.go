@@ -207,8 +207,20 @@ func rewriteURLShareURI(line, nameOverride, serverOverride string) (string, erro
 		return "", fmt.Errorf("invalid share link: %w", err)
 	}
 	if serverOverride != "" {
-		if (u.Scheme == "naive+https" || u.Scheme == "naive+quic") && u.Port() == "" {
-			u.Host = net.JoinHostPort(u.Hostname(), "443")
+		originalHost := u.Hostname()
+		naive := u.Scheme == "naive+https" || u.Scheme == "naive+quic"
+		if naive && u.Port() == "" {
+			u.Host = net.JoinHostPort(originalHost, "443")
+		}
+		if naive {
+			// The TLS server name must keep pointing at the certificate
+			// domain even when the dial address is overridden with an IP.
+			// Without an explicit sni the client would verify the IP.
+			query := u.Query()
+			if query.Get("sni") == "" && net.ParseIP(originalHost) == nil {
+				query.Set("sni", originalHost)
+				u.RawQuery = query.Encode()
+			}
 		}
 		_, port, err := splitHostPort(u.Host)
 		if err != nil {

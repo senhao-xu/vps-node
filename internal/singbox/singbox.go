@@ -288,6 +288,10 @@ func Render(appKey []byte, nodes []Node, exits []ExitOutbound, warp *WarpExit, r
 				rule["action"] = "reject"
 			}
 		case ExitManaged, ExitCustom:
+			if rejectedTargets[t.Key()] {
+				rule["action"] = "reject"
+				return rule, true
+			}
 			tag, ok := tagByTarget[exitTargetKey(t)]
 			if !ok {
 				return nil, false
@@ -907,7 +911,10 @@ func renderHTTPOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]a
 		return nil, fmt.Errorf("%w: missing naive TLS material", ErrUnrenderable)
 	}
 	if e.Exit.Protocol == ProtocolNaive {
+		// NaiveProxy carries UDP in a TCP stream. Enable it for both HTTPS and
+		// QUIC transports so managed relay exits can forward datagrams.
 		outbound["quic"] = NaiveNetwork(e.Exit.Settings) == "udp"
+		outbound["udp_over_tcp"] = map[string]any{"enabled": true}
 	}
 	return outbound, nil
 }

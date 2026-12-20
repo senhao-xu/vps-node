@@ -402,10 +402,23 @@ func (h *Handler) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		// never be merged into the replacement protocol's configuration.
 		currentSettings, currentSecret = "", nil
 	}
-	settingsJSON, secretEnc, err := h.buildNodeSettings(protocol, req.Settings, currentSettings, currentSecret)
-	if err != nil {
-		writeErr(w, err)
-		return
+	var settingsJSON string
+	var secretEnc []byte
+	if len(req.Settings) == 0 && protocol == current.Protocol {
+		// Metadata-only updates keep the persisted protocol settings and
+		// secrets. Protocol fields are still validated, but TLS material may
+		// have expired since the node was created.
+		settingsJSON, secretEnc, err = h.buildNodeSettingsWithValidation(protocol, nil, currentSettings, currentSecret, true)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+	} else {
+		settingsJSON, secretEnc, err = h.buildNodeSettings(protocol, req.Settings, currentSettings, currentSecret)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 
 	if err := h.repo.UpdateNodeAndBump(r.Context(), id, current.ServerID, address, name, protocol, ipv6Address, ipv6Enabled, port, settingsJSON, secretEnc, rate, string(tagsJSON), req.Status); err != nil {

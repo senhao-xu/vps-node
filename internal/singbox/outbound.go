@@ -39,7 +39,7 @@ func ProxyToOutbound(proxy map[string]any) (map[string]any, error) {
 			tls["server_name"] = name
 		}
 		return map[string]any{"type": ProtocolNaive, "server": server, "server_port": port,
-			"username": SettingString(proxy, "username"), "password": SettingString(proxy, "password"),
+			"username": settingScalarString(proxy, "username"), "password": settingScalarString(proxy, "password"),
 			"quic": network == "udp", "tls": tls}, nil
 	case "trojan":
 		return trojanProxyOutbound(proxy, server, int(port))
@@ -117,7 +117,7 @@ var snellV4ObfsModes = map[string]bool{
 
 func shadowsocksProxyOutbound(proxy map[string]any, server string, port int) (map[string]any, error) {
 	method := SettingString(proxy, "cipher")
-	password := SettingString(proxy, "password")
+	password := settingScalarString(proxy, "password")
 	if method == "" || password == "" {
 		return nil, fmt.Errorf("%w: ss proxy requires cipher and password", ErrUnrenderable)
 	}
@@ -191,7 +191,7 @@ func vlessProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 }
 
 func trojanProxyOutbound(proxy map[string]any, server string, port int) (map[string]any, error) {
-	password := SettingString(proxy, "password")
+	password := settingScalarString(proxy, "password")
 	if password == "" {
 		return nil, fmt.Errorf("%w: trojan proxy requires password", ErrUnrenderable)
 	}
@@ -261,7 +261,7 @@ func vmessProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 }
 
 func hysteria2ProxyOutbound(proxy map[string]any, server string, port int) (map[string]any, error) {
-	password := SettingString(proxy, "password")
+	password := settingScalarString(proxy, "password")
 	if password == "" {
 		return nil, fmt.Errorf("%w: hysteria2 proxy requires password", ErrUnrenderable)
 	}
@@ -280,7 +280,7 @@ func hysteria2ProxyOutbound(proxy map[string]any, server string, port int) (map[
 		"tls":         tls,
 	}
 	if obfs := SettingString(proxy, "obfs"); obfs == "salamander" {
-		if obfsPassword := SettingString(proxy, "obfs-password"); obfsPassword != "" {
+		if obfsPassword := settingScalarString(proxy, "obfs-password"); obfsPassword != "" {
 			outbound["obfs"] = map[string]any{"type": "salamander", "password": obfsPassword}
 		}
 	}
@@ -288,7 +288,7 @@ func hysteria2ProxyOutbound(proxy map[string]any, server string, port int) (map[
 }
 
 func anytlsProxyOutbound(proxy map[string]any, server string, port int) (map[string]any, error) {
-	password := SettingString(proxy, "password")
+	password := settingScalarString(proxy, "password")
 	if password == "" {
 		return nil, fmt.Errorf("%w: anytls proxy requires password", ErrUnrenderable)
 	}
@@ -370,10 +370,10 @@ func socksProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 		"server":      server,
 		"server_port": port,
 	}
-	if username := SettingString(proxy, "username"); username != "" {
+	if username := settingScalarString(proxy, "username"); username != "" {
 		outbound["username"] = username
 	}
-	if password := SettingString(proxy, "password"); password != "" {
+	if password := settingScalarString(proxy, "password"); password != "" {
 		outbound["password"] = password
 	}
 	return outbound, nil
@@ -387,10 +387,10 @@ func httpProxyOutbound(proxy map[string]any, server string, port int) (map[strin
 		"server":      server,
 		"server_port": port,
 	}
-	if username := SettingString(proxy, "username"); username != "" {
+	if username := settingScalarString(proxy, "username"); username != "" {
 		outbound["username"] = username
 	}
-	if password := SettingString(proxy, "password"); password != "" {
+	if password := settingScalarString(proxy, "password"); password != "" {
 		outbound["password"] = password
 	}
 	if proxyBool(proxy, "tls") {
@@ -471,9 +471,12 @@ func v2rayTransport(proxy map[string]any) (map[string]any, error) {
 		}
 		if proxyBool(ws, "v2ray-http-upgrade") || proxy["network"] == "httpupgrade" {
 			transport["type"] = "httpupgrade"
-			if host, ok := headers["Host"]; ok {
-				transport["host"] = host
-				delete(headers, "Host")
+			for key, value := range headers {
+				if strings.EqualFold(key, "Host") {
+					transport["host"] = value
+					delete(headers, key)
+					break
+				}
 			}
 		}
 		if len(headers) > 0 {
@@ -526,6 +529,34 @@ func proxyServerName(proxy map[string]any) string {
 		return serverName
 	}
 	return SettingString(proxy, "sni")
+}
+
+// settingScalarString reads a scalar YAML value as a string. Unquoted numeric
+// passwords and usernames arrive from YAML as numbers, so string-only reads
+// would silently drop them. Booleans and numbers follow the textual form the
+// client expects, nil means absent, and composite values stay unsupported.
+func settingScalarString(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	switch value := m[key].(type) {
+	case string:
+		return value
+	case bool:
+		return strconv.FormatBool(value)
+	case int:
+		return strconv.Itoa(value)
+	case int32:
+		return strconv.FormatInt(int64(value), 10)
+	case int64:
+		return strconv.FormatInt(value, 10)
+	case float64:
+		return strconv.FormatFloat(value, 'f', -1, 64)
+	case nil:
+		return ""
+	default:
+		return ""
+	}
 }
 
 func proxyBool(proxy map[string]any, key string) bool {

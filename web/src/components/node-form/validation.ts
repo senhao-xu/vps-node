@@ -95,8 +95,10 @@ export function validateNodeForm(form: NodeFormValidationSnapshot): string {
   }
   if (form.network === 'ws' || form.network === 'httpupgrade') {
     const path = form.networkPath.trim() || '/'
-    if (!path.startsWith('/') || path.length > 1024 || /[\s?#%]/.test(path)) {
-      return '路径须以 / 开头，最长 1024 个字符，不能包含空格、?、# 或 %'
+    // The backend counts UTF-8 bytes (Go `len(s)`), so the limit must be
+    // checked on encoded bytes rather than JS string length.
+    if (!path.startsWith('/') || new TextEncoder().encode(path).length > 1024 || /[\s?#%]/.test(path)) {
+      return '路径须以 / 开头，最长 1024 字节，不能包含空格、?、# 或 %'
     }
     if (form.networkHost.trim().length > 253 || /[\s/@?#]/.test(form.networkHost.trim())) {
       return '请填写有效的 Host'

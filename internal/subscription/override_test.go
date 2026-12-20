@@ -233,3 +233,55 @@ func TestApplyEntryOverrides(t *testing.T) {
 		t.Fatalf("original proxy was mutated: %v", proxy)
 	}
 }
+
+func TestRewriteShareURINaiveKeepsServerName(t *testing.T) {
+	cases := []struct {
+		label   string
+		raw     string
+		server  string
+		want    string
+		wantSNI string
+	}{
+		{
+			label:   "domain host without sni gains original sni",
+			raw:     "naive+https://user:pass@node.example.com#naive-domain",
+			server:  "203.0.113.10",
+			want:    "naive+https://user:pass@203.0.113.10:443?sni=node.example.com#naive-domain",
+			wantSNI: "node.example.com",
+		},
+		{
+			label:   "explicit sni is preserved",
+			raw:     "naive+quic://user:pass@node.example.com:8443?sni=cert.example.com#naive-explicit",
+			server:  "203.0.113.11",
+			want:    "naive+quic://user:pass@203.0.113.11:8443?sni=cert.example.com#naive-explicit",
+			wantSNI: "cert.example.com",
+		},
+		{
+			label:  "ip host does not gain a sni",
+			raw:    "naive+https://user:pass@198.51.100.7:443#naive-ip",
+			server: "203.0.113.12",
+			want:   "naive+https://user:pass@203.0.113.12:443#naive-ip",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			rewritten, err := RewriteShareURI(tc.raw, "", tc.server)
+			if err != nil {
+				t.Fatalf("rewrite: %v", err)
+			}
+			if rewritten != tc.want {
+				t.Fatalf("rewritten link mismatch:\n got %q\nwant %q", rewritten, tc.want)
+			}
+			parsed, err := ParseShareURI(rewritten)
+			if err != nil {
+				t.Fatalf("re-parse %q: %v", rewritten, err)
+			}
+			if parsed["server"] != tc.server {
+				t.Fatalf("server = %v, want %q", parsed["server"], tc.server)
+			}
+			if gotSNI, _ := parsed["sni"].(string); gotSNI != tc.wantSNI {
+				t.Fatalf("sni = %q, want %q (parsed: %v)", gotSNI, tc.wantSNI, parsed)
+			}
+		})
+	}
+}

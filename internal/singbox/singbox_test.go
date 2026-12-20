@@ -207,6 +207,32 @@ func TestRenderHysteria2Obfs(t *testing.T) {
 	}
 }
 
+func TestRenderNaiveExitAlwaysEnablesUDPOverTCP(t *testing.T) {
+	entry := singbox.Node{ID: 1, Protocol: singbox.ProtocolShadowsocks, Port: 10001,
+		Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm}}
+	for _, network := range []string{"tcp", "udp"} {
+		t.Run(network, func(t *testing.T) {
+			exit := singbox.Node{ID: 2, Protocol: singbox.ProtocolNaive, Port: 443,
+				Settings: map[string]any{"network": network, "tls": map[string]any{"server_name": "naive.example.com"}},
+				Secret:   testTLSSecret}
+			config, err := singbox.Render(testAppKey, []singbox.Node{entry},
+				[]singbox.ExitOutbound{managedExit(3, exit, "naive.example.com")}, nil,
+				[]singbox.RuleSetRender{rulesetDefault(1, []int64{1}, singbox.ExitTarget{Type: singbox.ExitManaged, NodeID: 2})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chain := config["outbounds"].([]map[string]any)[1]
+			if chain["type"] != "naive" || chain["quic"] != (network == "udp") {
+				t.Fatalf("unexpected Naive outbound: %+v", chain)
+			}
+			uot, ok := chain["udp_over_tcp"].(map[string]any)
+			if !ok || uot["enabled"] != true {
+				t.Fatalf("Naive %s exit must enable UDP over TCP: %+v", network, chain)
+			}
+		})
+	}
+}
+
 func TestRenderVLESSMissingMaterialFails(t *testing.T) {
 	noKey := singbox.Node{ID: 1, Protocol: singbox.ProtocolVLESS, Port: 443,
 		Settings: map[string]any{"reality_settings": map[string]any{"server_name": "a.com"}}}
