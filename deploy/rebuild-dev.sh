@@ -14,8 +14,9 @@
 #   3. removes both containers (the panel DB volume deploy_panel-data is
 #      untouched, so data survives) and starts the panel,
 #   4. waits for the panel healthcheck plus an HTTP probe, and only then
-#      starts the agent (--network host --cap-add NET_RAW --init), so the
-#      agent's first config fetch cannot hit a not-yet-listening panel,
+#      starts the agent (--network host --cap-add NET_RAW --cap-add NET_ADMIN
+#      --init), so the agent's first config fetch cannot hit a not-yet-listening
+#      panel,
 #   5. waits for the agent's first config apply.
 #
 # Override the captured agent identity with AGENT_PANEL_URL / AGENT_SERVER_ID /
@@ -113,7 +114,7 @@ fi
 
 echo "==> starting agent (server_id=$AGENT_SERVER_ID)"
 docker run -d --name "$AGENT_NAME" --init --restart unless-stopped \
-    --network host --cap-add NET_RAW \
+    --network host --cap-add NET_RAW --cap-add NET_ADMIN \
     -e AGENT_PANEL_URL="$AGENT_PANEL_URL" \
     -e AGENT_SERVER_ID="$AGENT_SERVER_ID" \
     -e AGENT_KEY="$AGENT_KEY" \

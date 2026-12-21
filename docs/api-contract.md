@@ -472,6 +472,8 @@ Admin only. `{ "ids": [1, 2], "target_version": "v1.2.3" }` confirms the panel b
 { "name": "HK-01", "ip": "103.21.244.18", "region": "HK", "price_cents": 3500, "price_currency": "USD", "traffic_limit_bytes": 1073741824000, "expires_at": "2026-12-31T23:59:59Z" }
 ```
 
+Server creation and updates accept `hy2_backend` with values `auto` (default), `nftables`, `iptables`, or `manual`. Changing it bumps the server revision. Manual mode leaves forwarding to the administrator for all nodes on this server. Server responses and the server reference in node details include the backend and optional `hy2_status` from the latest heartbeat. Server details also return the expected `hy2_rules` when present.
+
 All inventory fields are optional. Empty IP, IPv6 and region mean unspecified; zero traffic limit means unlimited; empty expiry means no expiry. Price is stored in minor currency units. `billing_cycle` is one of `monthly`, `quarterly`, `semiannual`, `yearly`, or `one_time`. `traffic_accounting` is `max` or `sum`, and `traffic_reset_day` is `1..31` with short months clamped to their last day. `traffic_used_bytes` is a read-only lifetime counter. Monthly fields are computed from durable daily totals in the active UTC billing window. Detailed traffic retention and row caps do not reduce these totals. Upgrade backfills available history; traffic already purged before the upgrade cannot be recovered. Lists are ordered by `sort_order`, then id. `public_visible` and `offline_notify` persist preferences for future public-page and notification integrations. `last_apply_error` is the most recent config-apply failure message reported by the agent's heartbeat; empty string means the last apply succeeded.
 
 Response `201`: server DTO plus `agent_key`, the plaintext Agent Key issued automatically on creation. `status` starts as `active`. The key uses the same mechanism as `POST /api/servers/:id/agent-key` and can be read back via `GET /api/servers/:id/agent-key`. No server revision is bumped (identity is not runtime config).
@@ -597,7 +599,7 @@ For VLESS, Trojan and VMess, `network` defaults to `tcp`. WebSocket (`ws`) and V
 - `trojan` requires the PEM pair and `tls.server_name`. Optional `tls.allow_insecure` controls client certificate verification. Each user's UUID is their password.
 - `vmess` uses the user UUID, `alterId: 0` and `cipher: auto`. Omit TLS for plaintext or supply the PEM pair and `tls.server_name` with optional `tls.allow_insecure`.
 - `naive` requires the PEM pair and `tls.server_name`. Choose `network: "tcp"` for HTTPS (default) or `"udp"` for QUIC. Clients must trust the certificate. Each user authenticates with `u-<user id>` and their UUID as password. General subscriptions and previews use `naive+https://` or `naive+quic://`. Clash Meta exports skip NaiveProxy entries. Upgrade the entry Agent before using a NaiveProxy chain exit. Its share links use `network: tcp|udp` in parsed proxy mappings.
-- `hysteria2`: required secret `certificate`/`private_key` (matching PEM pair covering `tls.server_name`) and `tls.server_name`; optional secret `password`, `version` (integer, must be `2`), `bandwidth{up,down}` (non-negative integers), `obfs{open,type,password}` (`type` empty or `salamander`, `password` at most 64 characters), `tls.allow_insecure`, and `hop_interval` (`start-end`, ports within 1-65535; subscription-only, never rendered into the inbound; send an empty string to clear a saved range).
+- `hysteria2`: required secret `certificate`/`private_key` (matching PEM pair covering `tls.server_name`) and `tls.server_name`; optional secret `password`, `version` (integer, must be `2`), `bandwidth{up,down}` (non-negative integers), `obfs{open,type,password}` (`type` empty or `salamander`, `password` at most 64 characters), `tls.allow_insecure`, `hop_interval` (a `start-end` port range within 1–65535), and `hop_mode`. Existing ranges default to `manual` and publish immediately. For Agent-managed forwarding use `custom` with a range, or `auto` with an empty range to allocate 1000 ports. Retain the assigned range on edits. Send `{"hop_mode":"manual","hop_interval":""}` to disable hopping. Conflicts with active ranges or node ports return `409`. Subscriptions and share links use the primary port until the Agent confirms the matching managed rule.
 - `anytls`: required secret `certificate`/`private_key` (matching PEM pair covering `tls.server_name`) and `tls.server_name`; optional secret `password`, `tls.allow_insecure`, and `padding_scheme` (string or array of strings).
 - `socks`: no protocol settings — `settings` must be `{}` (or omitted) and any supplied key returns `422 validation`. Each authorized user authenticates on the inbound with `username = u-<user id>` and `password = <user uuid>`; the sing-box inbound type is `socks` and the shared link scheme/Clash type are `socks` / `socks5`.
 - `http`: optional TLS — a plaintext HTTP proxy accepts `{}` (or omitted); supplying TLS requires `tls.server_name` together with the secret `certificate`/`private_key` (matching PEM pair covering `tls.server_name`, validated exactly like hysteria2/anytls), plus optional `tls.allow_insecure` (client-side only). Supplying only a server name, only part of the pair, or a mismatched pair returns `422 validation`. Each authorized user authenticates with `username = u-<user id>` and `password = <user uuid>`; the sing-box inbound / Clash proxy type are both `http`. Once TLS is enabled it cannot be reverted to plaintext through the UI (blank secret fields keep the stored value).
@@ -1189,9 +1191,11 @@ Agent bearer required. Only the current assigned task in its download phase can 
 
 ## GET /api/agent/config?version=<applied-revision>
 
+The Agent reports optional `hy2_status` on heartbeat with `backend`, `ipv4`, `ipv6`, optional `error`, and applied `rules`. Each rule contains integer `node_id`, `start`, `end` and `port` (the HY2 listener). The panel keeps reports in memory for three minutes. A full response includes `hy2_forwarding` alongside `config` with the selected backend and desired rules. An empty rule list clears managed redirects. A `current` response carries only the backend hint for bootstrapping empty servers.
+
 Returns the server-scoped rendered configuration. Before comparing revisions, the panel reconciles natural expiry using a persistent per-server watermark; expired users remain absent without changing their stored status. Crossing a user’s quota bumps every authorized server revision in the traffic transaction. This upgrade also bumps existing server revisions once so running agents fetch the corrected configuration.
 
-- If `version` equals the current server revision: `200` with `{ "status": "current", "revision": 1024 }` and no config payload.
+- If `version` equals the current server revision: `200` with `{ "status": "current", "revision": 1024, "hy2_forwarding": { "backend": "auto" } }` and no config payload.
 - Otherwise: `200` with:
 
 ```json
@@ -1199,6 +1203,7 @@ Returns the server-scoped rendered configuration. Before comparing revisions, th
   "status": "updated",
   "revision": 1024,
   "renderer_version": "singbox-render-v4",
+  "hy2_forwarding": { "backend": "auto" },
   "config": { "singbox": { } },
   "users": [
     {

@@ -227,6 +227,7 @@ func (handler *Handler) replaceBusinessData(ctx context.Context, upload backupUp
 	handler.identityKey = identity
 	handler.publicIPRefresh = publicIPRefreshTracker{}
 	handler.agentUpdates.reset()
+	handler.hopping.reports.Clear()
 	handler.subCache = newSubscriptionCache(handler.subCache.now)
 	repo.BumpContentEpoch()
 	return path, nil

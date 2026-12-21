@@ -30,26 +30,56 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     GOOS=$TARGETOS GOARCH=$TARGETARCH \
     sh deploy/agent-go.sh go build -tags with_quic,with_utls,with_wireguard,with_gvisor,with_naive_outbound,with_musl,netgo,osusergo -trimpath -ldflags "-s -w -X main.agentVersion=${APP_VERSION} -X main.agentDigest=${digest} -X vps-node/internal/agentupdate.publicKey=${AGENT_UPDATE_PUBLIC_KEY}" -o /out/panel-agent ./cmd/agent
 
-# mtr (mtr-tiny + its mtr-packet helper and shared libraries) enables the
-# back-route detection probe; back-route runs degrade to a per-run failure
-# when the binary is absent. Keep this stage on $TARGETPLATFORM (not
-# $BUILDPLATFORM) so mtr and its shared libraries match the target image arch.
-FROM debian:bookworm-slim AS mtr
+# The runtime helpers the agent shells out to, copied into the scratch image
+# together with the shared libraries they link against. Keep this stage on
+# $TARGETPLATFORM (not $BUILDPLATFORM) so the binaries and libraries match
+# the target image arch.
+#  - mtr (mtr-tiny + its mtr-packet helper) enables the back-route detection
+#    probe; back-route runs degrade to a per-run failure when it is absent.
+#  - iptables enables HY2 port hopping. The Debian package ships exactly two
+#    executables, xtables-nft-multi and xtables-legacy-multi; every other
+#    name (iptables, iptables-legacy, *-restore, *-save, ...) is a relative
+#    symlink to one of them. The two suffix-free names are normally created
+#    by update-alternatives, which does not run in a scratch image, so they
+#    are linked here. The agent picks nft or legacy itself and never changes
+#    the host's default firewall. Keep the extensions for existing host
+#    rules too, since iptables -S needs them to read the NAT table.
+FROM debian:bookworm-slim AS runtime
 RUN set -eux \
  && apt-get update \
- && apt-get install -y --no-install-recommends mtr-tiny \
+ && apt-get install -y --no-install-recommends iptables mtr-tiny netbase \
  && rm -rf /var/lib/apt/lists/* \
- && mkdir -p /out/usr/bin \
+ && mkdir -p /out/usr/bin /out/usr/sbin /out/run /out/etc \
+ && cp /etc/protocols /out/etc/ \
  && cp /usr/bin/mtr /usr/bin/mtr-packet /out/usr/bin/ \
- && ldd /usr/bin/mtr /usr/bin/mtr-packet > /tmp/libs.txt \
+ && cp /usr/sbin/xtables-nft-multi /usr/sbin/xtables-legacy-multi /out/usr/sbin/ \
+ && cd /out/usr/sbin \
+ && for name in iptables ip6tables; do \
+        ln -s xtables-nft-multi "$name-nft" \
+     && ln -s xtables-nft-multi "$name-nft-restore" \
+     && ln -s xtables-nft-multi "$name-nft-save" \
+     && ln -s xtables-legacy-multi "$name-legacy" \
+     && ln -s xtables-legacy-multi "$name-legacy-restore" \
+     && ln -s xtables-legacy-multi "$name-legacy-save" \
+     && ln -s "$name-nft" "$name" \
+     && ln -s "$name-nft-restore" "$name-restore" \
+     && ln -s "$name-nft-save" "$name-save" \
+    ; done \
+ && cd / \
+ && xtables_dir="$(dirname "$(find /usr/lib -maxdepth 2 -type d -name xtables)")" \
+ && mkdir -p "/out$xtables_dir" \
+ && cp -a "$xtables_dir/xtables" "/out$xtables_dir/" \
+ && ldd /out/usr/bin/mtr /out/usr/bin/mtr-packet \
+          /out/usr/sbin/xtables-nft-multi /out/usr/sbin/xtables-legacy-multi \
+          "$xtables_dir"/xtables/*.so > /tmp/libs.txt \
  && libs="$(awk '{for (i = 1; i <= NF; i++) if ($i ~ /^\// && $i !~ /:$/) print $i}' /tmp/libs.txt | sort -u)" \
  && [ -n "$libs" ] \
  && for lib in $libs; do mkdir -p "/out$(dirname "$lib")" && cp "$lib" "/out$lib"; done \
  && find /out -name 'ld-linux*' | grep -q .
 
 FROM scratch
-ENV PATH=/usr/local/bin:/usr/bin AGENT_UPDATE_DIR=/data
+ENV PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin AGENT_UPDATE_DIR=/data
 COPY --from=build /out/panel-agent /usr/local/bin/panel-agent
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=mtr /out/ /
+COPY --from=runtime /out/ /
 ENTRYPOINT ["/usr/local/bin/panel-agent"]

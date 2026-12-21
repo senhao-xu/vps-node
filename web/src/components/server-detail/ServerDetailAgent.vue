@@ -38,7 +38,7 @@ const installTabItems: Array<{ value: InstallTab; label: string }> = [
 const panelOrigin = window.location.origin
 const installNotes: Record<InstallTab, string> = {
   binary: '一行命令：由面板直接提供安装脚本，在目标 VPS 上下载并校验 Agent 二进制、注册为 systemd 服务并启动；凭据通过环境变量传给安装脚本。更新时重新执行同一命令即可覆盖升级，已有的 /etc/panel-agent/agent.yaml 会保留。',
-  docker: '从 ghcr.io 拉取镜像，使用 host 网络和 NET_RAW 回程探测权限。旧容器首次接入面板更新时需重建，执行前请保留自定义启动参数。命令会清理旧容器与镜像，并挂载 panel-agent-data 卷保存更新版本。后续可在服务器列表更新 Agent。',
+  docker: '从 ghcr.io 拉取镜像，使用 host 网络并授予 NET_RAW 回程探测和 NET_ADMIN 端口转发权限。旧容器首次接入面板更新时需重建，执行前请保留自定义启动参数。命令会清理旧容器与镜像，并挂载 panel-agent-data 卷保存更新版本。后续可在服务器列表更新 Agent。',
 }
 const uninstallNotes: Record<InstallTab, string> = {
   binary: '停止并禁用 panel-agent 服务，移除 service 文件、二进制与 /etc/panel-agent 配置目录，彻底移除 Agent。',
@@ -228,6 +228,9 @@ async function copyAgentKey() {
       </div>
       <p class="form-help install-note">
         {{ installNotes[installTab] }}
+      </p>
+      <p class="form-help install-note">
+        安装命令默认包含 HY2 端口跳跃所需的 NET_ADMIN 权限。旧版本 Agent 升级后需重新执行本页安装命令，否则无法自动配置端口转发。
       </p>
 
       <div class="uninstall-block">

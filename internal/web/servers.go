@@ -71,6 +71,7 @@ func (h *Handler) handleServerList(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleServerCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name              string  `json:"name"`
+		HopBackend        string  `json:"hy2_backend"`
 		Notes             string  `json:"notes"`
 		PublicVisible     *bool   `json:"public_visible"`
 		OfflineNotify     bool    `json:"offline_notify"`
@@ -105,6 +106,7 @@ func (h *Handler) handleServerCreate(w http.ResponseWriter, r *http.Request) {
 	inventory.TrafficAccounting = req.TrafficAccounting
 	inventory.TrafficResetDay = req.TrafficResetDay
 	inventory.BillingCycle = req.BillingCycle
+	inventory.HopBackend = req.HopBackend
 	if err := validateServerDetails(&inventory); err != nil {
 		writeErr(w, err)
 		return
@@ -137,6 +139,7 @@ func (h *Handler) handleServerCreate(w http.ResponseWriter, r *http.Request) {
 // applyPanelBuild adds the panel build identity to a server DTO: its version
 // and whether the server's Agent runs other Agent code than this build.
 func (h *Handler) applyPanelBuild(dto *serverDTO) {
+	dto.HopStatus = h.hopping.get(dto.ID)
 	dto.PanelVersion = h.panelVersion
 	dto.AgentOutdated = h.agentUpdates.outdated(*dto)
 }
@@ -198,6 +201,7 @@ func (h *Handler) handleServerGet(w http.ResponseWriter, r *http.Request) {
 	dto := serverDetailDTO{
 		serverDTO: toServerDTO(s, nodeCounts[id], onlineUsers[id]),
 		Revision:  revision,
+		HopRules:  serverHopRules(nodes, s.HopBackend),
 		Agent:     agent,
 		Nodes:     h.toNodeDTOs(r.Context(), nodes),
 	}
@@ -290,6 +294,7 @@ func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Name              *string `json:"name"`
+		HopBackend        string  `json:"hy2_backend"`
 		Notes             *string `json:"notes"`
 		PublicVisible     *bool   `json:"public_visible"`
 		OfflineNotify     *bool   `json:"offline_notify"`
@@ -383,6 +388,7 @@ func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.BillingCycle != nil {
 		inventory.BillingCycle = *req.BillingCycle
 	}
+	inventory.HopBackend = req.HopBackend
 	if err := validateServerDetails(&inventory); err != nil {
 		writeErr(w, err)
 		return
@@ -394,6 +400,7 @@ func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.Status == repo.ServerStatusDisabled {
 		h.agentUpdates.forget(id)
+		h.hopping.set(id, nil)
 	}
 	nodeCounts, err := h.repo.CountNodesByServerIDs(r.Context(), []int64{id})
 	if err != nil {
@@ -429,6 +436,7 @@ func (h *Handler) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	h.publicIPRefresh.forget(id)
 	h.agentUpdates.forget(id)
+	h.hopping.set(id, nil)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{})
 }
 
@@ -484,6 +492,7 @@ func (h *Handler) handleServerAgentKeyGenerate(w http.ResponseWriter, r *http.Re
 		return
 	}
 	h.agentUpdates.forget(id)
+	h.hopping.set(id, nil)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"agent_key": key})
 }
 
@@ -546,6 +555,11 @@ func (h *Handler) handleServerReorder(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateServerDetails(v *repo.ServerInventory) error {
+	switch v.HopBackend {
+	case "", "auto", "manual", "iptables", "nftables":
+	default:
+		return errValidation("invalid hy2_backend")
+	}
 	v.Notes = strings.TrimSpace(v.Notes)
 	v.IPv6 = strings.TrimSpace(v.IPv6)
 	if v.TrafficAccounting == "" {

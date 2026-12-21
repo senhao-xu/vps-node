@@ -5,6 +5,7 @@ import { errorMessage } from '@/api/http'
 import { fetchAllPages } from '@/api/pagination'
 import { listServers } from '@/api/servers'
 import type {
+  Hy2HopMode,
   Hysteria2BandwidthInput,
   Hysteria2ObfsInput,
   NodeBrief,
@@ -98,6 +99,8 @@ const hy2Up = ref<number | null>(null)
 const hy2Down = ref<number | null>(null)
 const hy2ObfsOpen = ref(false)
 const hy2ObfsPassword = ref('')
+const hy2HopOpen = ref(false)
+const hy2HopMode = ref<Hy2HopMode>('auto')
 const hy2HopInterval = ref('')
 const hy2AllowInsecure = ref(false)
 
@@ -135,6 +138,19 @@ const serverV4 = computed(() => (selectedServer.value ? selectedServer.value.ip 
  * refreshed by the detail response.
  */
 const nodeServer = ref<ServerRef | null>(null)
+
+// 节点所在服务器的 HY2 端口转发管理方式；创建时取表单所选服务器。
+const activeServer = computed<ServerRef | null>(() => (
+  isEdit.value ? nodeServer.value : selectedServer.value
+))
+const serverHy2Backend = computed(() => activeServer.value?.hy2_backend ?? 'auto')
+
+watch(serverHy2Backend, (next, prev) => {
+  // 创建节点时从 manual 服务器切到自动/指定后端服务器，若已手填范围则转为 custom，避免被锁为“已分配范围”。
+  if (!isEdit.value && prev === 'manual' && next !== 'manual' && hy2HopMode.value === 'auto' && hy2HopInterval.value) {
+    hy2HopMode.value = 'custom'
+  }
+})
 
 // IPv6 prefill source: the picked (or preset) server while creating, the
 // node's own server while editing.
@@ -212,6 +228,8 @@ function resetProtocolFields(serverPort: string | number | null) {
   hy2Down.value = null
   hy2ObfsOpen.value = false
   hy2ObfsPassword.value = ''
+  hy2HopOpen.value = false
+  hy2HopMode.value = 'auto'
   hy2HopInterval.value = ''
   hy2AllowInsecure.value = false
   anytlsPaddingScheme.value = ''
@@ -251,6 +269,8 @@ function protocolFieldValues(): unknown[] {
     hy2Down.value,
     hy2ObfsOpen.value,
     hy2ObfsPassword.value,
+    hy2HopOpen.value,
+    hy2HopMode.value,
     hy2HopInterval.value,
     hy2AllowInsecure.value,
     anytlsPaddingScheme.value,
@@ -302,7 +322,12 @@ function applyNodeSettings(settings: NodeSettings) {
     const obfs = typeof settings.obfs === 'object' ? settings.obfs : undefined
     hy2ObfsOpen.value = obfs?.open ?? false
     hy2ObfsPassword.value = obfs?.password ?? ''
-    hy2HopInterval.value = settings.hop_interval ?? ''
+    // 旧数据没有 hop_mode：已有范围按手动转发保留；没有范围的旧节点视为关闭，
+    // 再次开启时回到 auto（新节点默认值）。已保存 hop_mode=auto 且范围为空（例如复制的禁用节点）保持开启，启用时自动分配。
+    const storedHopInterval = settings.hop_interval ?? ''
+    hy2HopMode.value = settings.hop_mode ?? (storedHopInterval ? 'manual' : 'auto')
+    hy2HopInterval.value = storedHopInterval
+    hy2HopOpen.value = storedHopInterval !== '' || settings.hop_mode === 'auto'
   } else if (protocol.value === 'anytls') {
     const tls = typeof settings.tls === 'object' ? settings.tls : undefined
     tlsServerName.value = tls?.server_name ?? ''
@@ -443,7 +468,11 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
     if (hy2ObfsPassword.value) obfs.password = hy2ObfsPassword.value
     payload.obfs = obfs
 
-    payload.hop_interval = hy2HopInterval.value.trim()
+    // 关闭跳跃显式提交 manual + 空范围，确保后端清理已保存的转发配置。
+    // 服务器为 manual 时节点只能是手动转发，但范围仍然要下发到订阅。
+    const hopMode = serverHy2Backend.value === 'manual' ? 'manual' : hy2HopMode.value
+    payload.hop_mode = hy2HopOpen.value ? hopMode : 'manual'
+    payload.hop_interval = hy2HopOpen.value ? hy2HopInterval.value.trim() : ''
     if (tlsCertificate.value) payload.certificate = tlsCertificate.value
     if (tlsPrivateKey.value) payload.private_key = tlsPrivateKey.value
   } else if (protocol.value === 'anytls') {
@@ -495,6 +524,7 @@ const validationMessage = computed(() =>
     rate: rate.value,
     tags: tagsPayload.value,
     protocol: protocol.value,
+    serverHy2Backend: serverHy2Backend.value,
     ssCipher: ssCipher.value,
     needsNewSettings: isStream.value ? needsStreamSettings.value : needsNewSettings.value,
     network: network.value,
@@ -510,6 +540,8 @@ const validationMessage = computed(() =>
     hy2Up: hy2Up.value,
     hy2Down: hy2Down.value,
     hy2ObfsPassword: hy2ObfsPassword.value,
+    hy2HopOpen: hy2HopOpen.value,
+    hy2HopMode: hy2HopMode.value,
     hy2HopInterval: hy2HopInterval.value,
     tlsServerName: tlsServerName.value,
     tlsCertificate: tlsCertificate.value,
@@ -688,12 +720,18 @@ async function submit() {
             v-model:certificate="tlsCertificate"
             v-model:down="hy2Down"
             v-model:hop-interval="hy2HopInterval"
+            v-model:hop-mode="hy2HopMode"
+            v-model:hop-open="hy2HopOpen"
             v-model:obfs-open="hy2ObfsOpen"
             v-model:obfs-password="hy2ObfsPassword"
             v-model:private-key="tlsPrivateKey"
             v-model:server-name="tlsServerName"
             v-model:up="hy2Up"
             :is-edit="isEdit"
+            :node-id="props.node?.id"
+            :port="port"
+            :server-hy2-backend="serverHy2Backend"
+            :hy2-status="activeServer?.hy2_status"
           />
 
           <AnytlsSection

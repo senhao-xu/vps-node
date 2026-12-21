@@ -74,7 +74,28 @@ func (e *APIError) Retryable() bool {
 		e.Status >= 500
 }
 
+type HopRule struct {
+	NodeID int64 `json:"node_id"`
+	Start  int   `json:"start"`
+	End    int   `json:"end"`
+	Port   int   `json:"port"`
+}
+
+type HopConfig struct {
+	Backend string    `json:"backend"`
+	Rules   []HopRule `json:"rules,omitempty"`
+}
+
+type HopStatus struct {
+	Backend string    `json:"backend"`
+	IPv4    bool      `json:"ipv4"`
+	IPv6    bool      `json:"ipv6"`
+	Error   string    `json:"error,omitempty"`
+	Rules   []HopRule `json:"rules,omitempty"`
+}
+
 type HeartbeatRequest struct {
+	HopStatus    *HopStatus          `json:"hy2_status,omitempty"`
 	UpdateArch   string              `json:"update_arch,omitempty"`
 	UpdateStatus *agentupdate.Status `json:"update_status,omitempty"`
 	Version      string              `json:"version"`
@@ -147,9 +168,10 @@ type User struct {
 }
 
 type ConfigResponse struct {
-	Status          string `json:"status"`
-	Revision        int64  `json:"revision"`
-	RendererVersion string `json:"renderer_version"`
+	Hopping         *HopConfig `json:"hy2_forwarding,omitempty"`
+	Status          string     `json:"status"`
+	Revision        int64      `json:"revision"`
+	RendererVersion string     `json:"renderer_version"`
 	Config          *struct {
 		Singbox json.RawMessage `json:"singbox"`
 	} `json:"config"`

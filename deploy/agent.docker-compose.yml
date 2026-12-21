@@ -4,32 +4,36 @@ services:
     container_name: vps-node-agent
     restart: unless-stopped
     init: true
+    # host networking: the agent embeds sing-box and binds node ports
+    # directly, and HY2 port hopping forwards a UDP range to a listen port
+    # through the host firewall, which only sees host-network traffic.
+    network_mode: host
     volumes:
       - panel-agent-data:/data
     # NET_RAW lets the bundled mtr probe back-route paths (raw TCP traceroute).
-    # Without it, or if mtr is missing, back-route detection fails per run and
-    # everything else keeps working.
+    # NET_ADMIN lets the agent manage its own nftables table / iptables chain
+    # for HY2 port hopping. Missing either only fails the feature that needs
+    # it; node serving keeps working.
     cap_add:
       - NET_RAW
+      - NET_ADMIN
     environment:
       AGENT_PANEL_URL: "${AGENT_PANEL_URL:?set AGENT_PANEL_URL, e.g. https://panel.example.com}"
       AGENT_SERVER_ID: "${AGENT_SERVER_ID:?set AGENT_SERVER_ID to the server id shown in the panel}"
       AGENT_KEY: "${AGENT_KEY:?set AGENT_KEY from the Server detail page}"
       AGENT_LOG_LEVEL: ${AGENT_LOG_LEVEL:-info}
-    ports:
-      - "${NODE_PORT:-8388}:8388/tcp"
-      - "${NODE_PORT:-8388}:8388/udp"
 
 volumes:
   panel-agent-data:
 #
 # Port mapping notes:
-# - The example publishes one port for a single shadowsocks/hysteria2 node
-#   (8388 tcp+udp). Map one entry per node protocol/port that the server owns,
-#   or use network_mode: host when exposing many ports.
-# - Ports <=1024 additionally require the container to run as root (it does by default).
+# - The service uses network_mode: host, so every node port the agent binds
+#   is exposed on the host directly and no `ports:` mapping is needed. Remove
+#   `network_mode: host` and add `ports:` entries only if you specifically
+#   need bridge networking; HY2 port hopping forwarding does not work there.
 #
-# Back-route detection: the image ships mtr (mtr-packet needs raw sockets), so
-# keep cap_add: [NET_RAW]. The compose `docker run` command emitted by the panel
-# should get --cap-add NET_RAW as well. Missing capability or binary only fails
-# back-route runs; IP/unlock detection and node serving are unaffected.
+# Capabilities: the image ships mtr (mtr-packet needs raw sockets, NET_RAW)
+# and iptables/nftables tooling for HY2 port hopping (NET_ADMIN). The `docker
+# run` command emitted by the panel passes both. Missing NET_RAW only fails
+# back-route runs; missing NET_ADMIN only fails HY2 port hopping setup. IP/
+# unlock detection and node serving are unaffected either way.

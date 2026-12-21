@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"vps-node/internal/agentclient"
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 	"vps-node/internal/secrets"
@@ -22,6 +23,12 @@ func (h *Handler) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	now := h.repo.CurrentTime()
+	revision, err := h.repo.ReconcileServerExpiry(r.Context(), serverID, now)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	server, err := h.repo.GetServer(r.Context(), serverID)
 	if err != nil {
 		writeErr(w, err)
@@ -31,16 +38,11 @@ func (h *Handler) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errForbidden("config sync is disabled for this server"))
 		return
 	}
-	now := h.repo.CurrentTime()
-	revision, err := h.repo.ReconcileServerExpiry(r.Context(), serverID, now)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
 	if applied == revision {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{
-			"status":   "current",
-			"revision": revision,
+			"status":         "current",
+			"hy2_forwarding": agentclient.HopConfig{Backend: server.HopBackend},
+			"revision":       revision,
 		})
 		return
 	}
@@ -55,6 +57,7 @@ func (h *Handler) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
 		"revision":         revision,
 		"renderer_version": singbox.ContractVersion,
 		"config":           map[string]any{"singbox": payload.Config},
+		"hy2_forwarding":   payload.Hopping,
 		"users":            payload.Users,
 	})
 }
@@ -92,8 +95,9 @@ type agentUserDTO struct {
 }
 
 type agentConfigPayload struct {
-	Config map[string]any
-	Users  []agentUserDTO
+	Hopping agentclient.HopConfig
+	Config  map[string]any
+	Users   []agentUserDTO
 }
 
 func (h *Handler) buildAgentConfigPayload(ctx context.Context, server repo.Server, now time.Time) (agentConfigPayload, error) {
@@ -189,7 +193,8 @@ func (h *Handler) buildAgentConfigPayload(ctx context.Context, server repo.Serve
 		})
 	}
 
-	return agentConfigPayload{Config: config, Users: out}, nil
+	hopping := agentclient.HopConfig{Backend: server.HopBackend, Rules: serverHopRules(active, server.HopBackend)}
+	return agentConfigPayload{Config: config, Users: out, Hopping: hopping}, nil
 }
 
 // routingConfig resolves the effective routing rulesets for one server and

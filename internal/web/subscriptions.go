@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -233,7 +235,7 @@ func (h *Handler) renderSubscriptionBody(ctx context.Context, u repo.User, flag 
 	}
 	nodes := make([]subscription.Node, 0, len(repoNodes))
 	for _, n := range repoNodes {
-		subNode, ok, err := h.renderableSubscriptionNode(n.Node)
+		subNode, ok, err := h.renderableSubscriptionNode(n.Node, n.HopBackend)
 		if err != nil {
 			return nil, err
 		}
@@ -267,7 +269,7 @@ func (h *Handler) renderSubscriptionBody(ctx context.Context, u repo.User, flag 
 // renderer's input, decrypting its secret material. ok is false when a TLS
 // protocol is missing its server name or a complete
 // certificate/private-key pair, matching the renderer's skip rule.
-func (h *Handler) renderableSubscriptionNode(n repo.Node) (subscription.Node, bool, error) {
+func (h *Handler) renderableSubscriptionNode(n repo.Node, backend string) (subscription.Node, bool, error) {
 	settings, secret := map[string]any{}, map[string]any{}
 	if err := json.Unmarshal([]byte(n.ProtocolSettings), &settings); err != nil {
 		return subscription.Node{}, false, err
@@ -292,11 +294,28 @@ func (h *Handler) renderableSubscriptionNode(n repo.Node) (subscription.Node, bo
 	if needsTLS && (sni == "" || secret["certificate"] == nil || secret["private_key"] == nil) {
 		return subscription.Node{}, false, nil
 	}
-	ipv6Address := ""
+	node := subscription.Node{ID: n.ID, Name: n.Name, Protocol: n.Protocol, Address: n.Address, Port: n.Port, Settings: settings, Secret: secret}
 	if n.IPv6Enabled {
-		ipv6Address = n.IPv6Address
+		node.IPv6Address = n.IPv6Address
 	}
-	return subscription.Node{ID: n.ID, Name: n.Name, Protocol: n.Protocol, Address: n.Address, IPv6Address: ipv6Address, Port: n.Port, Settings: settings, Secret: secret}, true, nil
+	if n.Protocol == repo.ProtocolHysteria2 && backend != "manual" {
+		if rule, ok := managedHop(n.ID, n.Port, settings); ok {
+			primary, ipv6 := h.hopping.ready(n.ServerID, backend, rule)
+			if ip := net.ParseIP(n.Address); ip != nil && ip.To4() == nil {
+				primary = ipv6
+			}
+			if n.IPv6Enabled && primary != ipv6 {
+				node.IPv6Settings = maps.Clone(settings)
+				if !ipv6 {
+					delete(node.IPv6Settings, "hop_interval")
+				}
+			}
+			if !primary {
+				delete(settings, "hop_interval")
+			}
+		}
+	}
+	return node, true, nil
 }
 
 func subscriptionUserinfo(u repo.User) string {

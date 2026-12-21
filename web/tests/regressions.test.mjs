@@ -220,21 +220,241 @@ test('stream edits preserve stored keys and only submit the selected security an
   assert.equal(ui.settingsPayload.value.reality_settings.short_id, 'abcd')
 })
 
-test('clearing Hysteria2 hopping explicitly removes the saved value', t => {
-  const ui = component(t, 'NodeFormDialog', { open: true, node: { id: 1 } }, {
+function hy2Form(t, mocks = {}, expose = []) {
+  const ui = component(t, 'NodeFormDialog', { open: true, node: { id: 1, protocol: 'hysteria2' } }, {
     SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],
     protocolLabel: value => value,
     useToastStore: () => ({ show: () => {} }),
     listWarpAccounts: async () => [],
     registerWarpAccount: async () => ({}),
     ...loadModule('components/node-form/validation'),
-  }, ['isEdit', 'detailLoaded', 'protocol', 'applyNodeSettings', 'hy2HopInterval', 'settingsPayload'])
-  ui.isEdit.value = true
-  ui.detailLoaded.value = true
+    ...mocks,
+  }, [
+    'isEdit', 'detailLoaded', 'protocol', 'nodeServer', 'applyNodeSettings', 'validationMessage',
+    'name', 'address', 'port',
+    'hy2HopOpen', 'hy2HopMode', 'hy2HopInterval', 'settingsPayload', ...expose,
+  ])
+  ui.isEdit.value = ui.detailLoaded.value = true
   ui.protocol.value = 'hysteria2'
+  ui.name.value = 'hy2'
+  ui.address.value = 'hk01.example.com'
+  ui.port.value = 443
+  ui.nodeServer.value = hy2Server
+  return ui
+}
+
+const hy2Server = { id: 1, name: 'HK-1', ip: '', observed_ip: '', hy2_backend: 'auto' }
+
+test('legacy Hysteria2 nodes without hop_mode keep manual forwarding and require a range', t => {
+  const ui = hy2Form(t)
   ui.applyNodeSettings({ tls: { server_name: 'example.com' }, hop_interval: '30000-40000' })
+  assert.equal(ui.hy2HopOpen.value, true)
+  assert.equal(ui.hy2HopMode.value, 'manual')
+  assert.equal(ui.settingsPayload.value.hop_mode, 'manual')
+  assert.equal(ui.settingsPayload.value.hop_interval, '30000-40000')
+
+  // manual 必须有范围，清空后不能提交
   ui.hy2HopInterval.value = ''
+  assert.equal(ui.validationMessage.value, '手动端口跳跃需要填写端口范围')
+
+  // 关闭跳跃显式发 manual + 空范围，让后端清理已保存的转发
+  ui.hy2HopOpen.value = false
+  assert.equal(ui.validationMessage.value, '')
+  assert.deepEqual(
+    { hop_mode: ui.settingsPayload.value.hop_mode, hop_interval: ui.settingsPayload.value.hop_interval },
+    { hop_mode: 'manual', hop_interval: '' },
+  )
+})
+
+test('a legacy node saved without a range reopens hopping in auto mode', t => {
+  const ui = hy2Form(t)
+  ui.applyNodeSettings({ tls: { server_name: 'example.com' } })
+  assert.equal(ui.hy2HopOpen.value, false)
+  assert.equal(ui.hy2HopMode.value, 'auto')
+  ui.hy2HopOpen.value = true
+  assert.equal(ui.settingsPayload.value.hop_mode, 'auto')
   assert.equal(ui.settingsPayload.value.hop_interval, '')
+  assert.equal(ui.validationMessage.value, '')
+})
+
+test('custom hopping validates the range and auto keeps an allocated range on edit', t => {
+  const ui = hy2Form(t)
+  ui.applyNodeSettings({ tls: { server_name: 'example.com' }, hop_mode: 'custom' })
+  ui.hy2HopOpen.value = true
+  assert.equal(ui.validationMessage.value, '自定义端口跳跃需要填写端口范围')
+  ui.hy2HopInterval.value = '40000-30000'
+  assert.equal(ui.validationMessage.value, '端口跳跃范围必须在 1-65535 之间且起始端口不大于结束端口')
+  ui.hy2HopInterval.value = '30000-30999'
+  assert.equal(ui.validationMessage.value, '')
+  assert.equal(ui.settingsPayload.value.hop_mode, 'custom')
+  assert.equal(ui.settingsPayload.value.hop_interval, '30000-30999')
+
+  // auto 编辑已分配范围：范围保留，仍然校验格式
+  ui.applyNodeSettings({ tls: { server_name: 'example.com' }, hop_mode: 'auto', hop_interval: '31000-31999' })
+  assert.equal(ui.hy2HopMode.value, 'auto')
+  assert.equal(ui.settingsPayload.value.hop_mode, 'auto')
+  assert.equal(ui.settingsPayload.value.hop_interval, '31000-31999')
+  ui.hy2HopInterval.value = 'bad'
+  assert.equal(ui.validationMessage.value, '端口跳跃格式应为 start-end，例如 30000-40000')
+
+  // 复制的禁用节点保留 hop_mode=auto 但清空范围：打开编辑时保持开启且等待分配
+  ui.applyNodeSettings({ tls: { server_name: 'example.com' }, hop_mode: 'auto' })
+  assert.equal(ui.hy2HopOpen.value, true)
+  assert.equal(ui.hy2HopMode.value, 'auto')
+  assert.equal(ui.hy2HopInterval.value, '')
+  assert.equal(ui.validationMessage.value, '')
+})
+
+test('a manual server forces manual mode for both validation and payload', t => {
+  const ui = hy2Form(t)
+  ui.isEdit.value = ui.detailLoaded.value = true
+  ui.protocol.value = 'hysteria2'
+  ui.nodeServer.value = { ...hy2Server, hy2_backend: 'manual' }
+  ui.applyNodeSettings({ tls: { server_name: 'example.com' }, hop_mode: 'auto', hop_interval: '30000-30999' })
+  assert.equal(ui.settingsPayload.value.hop_mode, 'manual')
+  assert.equal(ui.settingsPayload.value.hop_interval, '30000-30999')
+  ui.hy2HopInterval.value = ''
+  assert.equal(ui.validationMessage.value, '手动端口跳跃需要填写端口范围')
+})
+
+test('Hysteria2Section resets hopping only from the explicit toggle event', () => {
+  // 异步回填详情会通过 v-model 改 hopOpen，不能用 watch 监听它来清掉手动配置。
+  const source = readFileSync(new URL('../src/components/node-form/Hysteria2Section.vue', import.meta.url), 'utf8')
+  const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
+  assert.doesNotMatch(script, /watch\(\s*hopOpen/, 'hopOpen must not be watched')
+  assert.match(source, /:model-value="hopOpen"/)
+  assert.match(source, /@update:model-value="onHopOpenUpdate"/)
+  assert.match(script, /hopMode\.value = 'auto'/)
+  assert.match(script, /hopInterval\.value = ''/)
+})
+
+function hy2Section(t, props = {}) {
+  const values = {
+    hopOpen: true, hopMode: 'auto', hopInterval: '30000-30999', serverName: 'example.com',
+    certificate: '', privateKey: '', up: null, down: null, obfsOpen: false, obfsPassword: '', allowInsecure: false,
+  }
+  const models = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, ref(value)]))
+  const scriptProps = {
+    isEdit: true, nodeId: 7, port: 443, serverHy2Backend: 'auto', ...props,
+  }
+  const ui = component(t, 'node-form/Hysteria2Section', scriptProps, {
+    ...loadUtil('hy2'), defineModel: name => models[name],
+  }, ['appliedRule', 'rangeMatches', 'portChanged', 'backendChanged'])
+  return { ...ui, models }
+}
+
+test('Hysteria2Section confirms ranges and detects changed ports and backends', t => {
+  const rule = { node_id: 7, start: 30000, end: 30999, port: 443 }
+  const ui = hy2Section(t, { hy2Status: { backend: 'iptables-nft', ipv4: true, ipv6: false, rules: [rule] } })
+  assert.equal(ui.rangeMatches.value, true)
+  assert.equal(ui.appliedRule.value, true)
+  ui.models.hopInterval.value = '30000-30998'
+  assert.equal(ui.rangeMatches.value, false)
+  ui.models.hopInterval.value = '30000-30999'
+  ui.props.port = 8443
+  assert.equal(ui.portChanged.value, true)
+  assert.equal(ui.appliedRule.value, false)
+  ui.props.port = 443
+  ui.props.serverHy2Backend = 'nftables'
+  assert.equal(ui.backendChanged.value, true)
+  assert.equal(ui.appliedRule.value, false)
+})
+
+function hy2StatusCard(t, overrides = {}) {
+  return component(t, 'server-detail/ServerHy2Status', {
+    backend: 'auto',
+    expectedRules: [],
+    status: undefined,
+    agentConnected: true,
+    ...overrides,
+  }, loadUtil('hy2'), [
+    'pendingRules', 'staleRules', 'needsAgentUpdate', 'allReady', 'ruleApplied', 'backendLabel', 'errorBadgeLabel',
+  ])
+}
+
+const expectedHopRule = { node_id: 7, start: 30000, end: 30999, port: 443 }
+
+test('HY2 status compares expected and reported rules including the target port', t => {
+  const ui = hy2StatusCard(t, {
+    expectedRules: [expectedHopRule],
+    status: { backend: 'iptables-nft', ipv4: true, ipv6: false, rules: [expectedHopRule] },
+  })
+  assert.equal(ui.ruleApplied(expectedHopRule), true)
+  assert.equal(ui.allReady.value, true)
+  assert.equal(ui.pendingRules.value.length, 0)
+  assert.equal(ui.staleRules.value.length, 0)
+  assert.equal(ui.backendLabel.value, 'iptables-nft')
+
+  // 端口变化：Agent 仍按 8443 转发，规则不算生效，且旧规则被识别为待收敛
+  ui.props.status = {
+    backend: 'iptables-nft',
+    ipv4: true,
+    ipv6: false,
+    rules: [{ node_id: 7, start: 30000, end: 30999, port: 8443 }],
+  }
+  assert.equal(ui.ruleApplied(expectedHopRule), false)
+  assert.equal(ui.allReady.value, false)
+  assert.equal(ui.pendingRules.value.length, 1)
+  assert.equal(ui.staleRules.value.length, 1)
+
+  // 范围变化同样不算生效
+  ui.props.status = {
+    backend: 'iptables-nft',
+    ipv4: true,
+    ipv6: false,
+    rules: [{ node_id: 7, start: 31000, end: 31999, port: 443 }],
+  }
+  assert.equal(ui.ruleApplied(expectedHopRule), false)
+  assert.equal(ui.pendingRules.value.length, 1)
+})
+
+test('HY2 status requires a matching backend and at least one active family', t => {
+  const ui = hy2StatusCard(t, {
+    backend: 'nftables',
+    expectedRules: [expectedHopRule],
+    status: { backend: 'iptables-legacy', ipv4: true, ipv6: false, rules: [expectedHopRule] },
+  })
+  assert.equal(ui.ruleApplied(expectedHopRule), false)
+  assert.equal(ui.allReady.value, false)
+  ui.props.backend = 'iptables'
+  assert.equal(ui.allReady.value, true)
+  ui.props.status.ipv4 = false
+  assert.equal(ui.ruleApplied(expectedHopRule), false)
+  assert.equal(ui.allReady.value, false)
+})
+
+test('HY2 status flags an old Agent and never reports manual servers as failing', t => {
+  const ui = hy2StatusCard(t, { expectedRules: [expectedHopRule] })
+  assert.equal(ui.needsAgentUpdate.value, true, 'managed rules with no Agent report need an update')
+  ui.props.agentConnected = false
+  assert.equal(ui.needsAgentUpdate.value, false, 'offline server is not an Agent version problem')
+  ui.props.agentConnected = true
+  ui.props.backend = 'manual'
+  assert.equal(ui.needsAgentUpdate.value, false)
+  assert.equal(ui.allReady.value, false)
+
+  ui.props.backend = 'auto'
+  ui.props.status = { backend: 'nftables', ipv4: true, ipv6: true, error: 'permission denied', rules: [] }
+  assert.equal(ui.allReady.value, false, 'an Agent error must not show as ready')
+  assert.equal(ui.errorBadgeLabel.value, '转发失败')
+
+  // 上报的规则全是旧规则时不能误报为“部分生效”
+  ui.props.status = {
+    backend: 'nftables',
+    ipv4: true,
+    ipv6: true,
+    error: 'port busy',
+    rules: [{ node_id: 99, start: 28000, end: 28999, port: 8443 }],
+  }
+  assert.equal(ui.errorBadgeLabel.value, '转发失败')
+
+  // 存在至少一条匹配预期规则且仍有错误时才显示“部分生效”
+  ui.props.status = { backend: 'nftables', ipv4: true, ipv6: true, error: 'other node busy', rules: [expectedHopRule] }
+  assert.equal(ui.errorBadgeLabel.value, '部分生效')
+
+  // 无预期规则但清理失败时显示“转发清理异常”
+  ui.props.expectedRules = []
+  assert.equal(ui.errorBadgeLabel.value, '转发清理异常')
 })
 
 test('submit() validates through the real validateNodeForm and emits saved on success', async t => {
@@ -651,6 +871,9 @@ test('docker uninstall stops and removes the container then the image', () => {
   assert.ok(runIdx > 0, 'install command must contain docker run')
   assert.match(install.slice(runIdx), /--init --restart unless-stopped/)
   assert.match(install.slice(runIdx), /-v panel-agent-data:\/data /)
+  // host 网络直连节点端口；NET_RAW 供 mtr 回程探测，NET_ADMIN 供 HY2 端口跳跃管理防火墙规则
+  assert.match(install.slice(runIdx), /--network host /)
+  assert.match(install.slice(runIdx), /--cap-add NET_RAW --cap-add NET_ADMIN /)
   assert.doesNotMatch(install + uninstall, /docker\.sock|docker volume rm/)
   for (const line of uninstall.split('\n')) {
     const guarded = `${line} 2>/dev/null || true`

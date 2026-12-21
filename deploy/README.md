@@ -1,6 +1,6 @@
 # Deploy
 
-- `panel.service` / `panel-agent.service` — hardened systemd units (non-root users, `ProtectSystem=strict`). The agent unit grants `CAP_NET_BIND_SERVICE` so embedded sing-box can listen on ports ≤1024 and `CAP_NET_RAW` so the bundled `mtr` back-route probe can open raw sockets.
+- `panel.service` / `panel-agent.service` — hardened systemd units (non-root users, `ProtectSystem=strict`). The agent unit grants `CAP_NET_BIND_SERVICE` so embedded sing-box can listen on ports ≤1024, `CAP_NET_RAW` so the bundled `mtr` back-route probe can open raw sockets, and `CAP_NET_ADMIN` so the agent can manage its own nftables table / iptables chain for HY2 port hopping.
 - `install-panel.sh` — one-line panel installer for binary deployments (release download with checksum verification, systemd service, config bootstrap, health check with automatic rollback, `uninstall`). Usage below.
 - `install-agent.sh` — idempotent agent installer (arch detection, release tarball download, config bootstrap, systemd enable). Usage below.
 - `release` Makefile target builds the Linux release archives for both binaries, copies both installers next to them and writes one `SHA256SUMS`: `panel-<version>-linux-{amd64,arm64}.tar.gz` (with the web UI embedded) and `panel-agent-<version>-linux-{amd64,arm64,386}.tar.gz`. `release-panel` and `release-agent` build only their own.
@@ -32,7 +32,7 @@ Two workflows publish to GHCR and can be run by hand with **Run workflow**:
 | `docker.yml` (docker panel) | `vps-node-panel` | Every push to `main`, every `v*` tag. |
 | `docker-agent.yml` (docker agent) | `vps-node-agent` | Only when the Agent code changes: `cmd/agent`, the packages compiled into it (`internal/agentclient`, `agentruntime`, `agentstate`, `agentupdate`, `config`, `kernel`, `logx`), `go.mod`/`go.sum`, `Dockerfile.agent`, `agent-go.sh` or the digest script. Test files do not count. Every `v*` tag still builds, so both images of a release carry the release version. |
 
-So a panel-only release publishes no new agent image and never asks running Agents to update. The agent workflow's path list is exactly the input set of `deploy/agent-digest.sh`; `go test ./deploy` fails when the two drift apart. The agent image also bundles `mtr` and the Go toolchain of its base images, which change without a source change: run **docker agent** manually after such an update (or bump `GO_VERSION` in `Dockerfile.agent`) to pick them up.
+So a panel-only release publishes no new agent image and never asks running Agents to update. The agent workflow's path list is exactly the input set of `deploy/agent-digest.sh`; `go test ./deploy` fails when the two drift apart. The agent image also bundles `mtr`, `iptables` (nft and legacy backends) and runtime libraries from its base images, which change without a source change: run **docker agent** manually after such an update (or bump `GO_VERSION` in `Dockerfile.agent`) to pick them up.
 
 ## install-panel.sh
 
@@ -156,7 +156,7 @@ Installer environment variables:
 
 `.github/workflows/release.yml` publishes versioned archives and `latest` aliases for Linux amd64/arm64/386 Agents and amd64/arm64 Panels, both standalone installers and a `SHA256SUMS` whenever a `v*` tag is pushed. Binary installation requires these published assets; the scripts in a release always match the archives next to them. `make release VERSION=1.2.3` builds the same archives locally (`AGENT_RELEASE_ARCHES` / `PANEL_RELEASE_ARCHES` narrow the matrix); to install from such a directory instead of GitHub, point the one-line command at it and pin the version: `curl -fsSL <mirror>/install-panel.sh | PANEL_DOWNLOAD_BASE=<mirror> PANEL_VERSION=1.2.3 sh`.
 
-`.github/workflows/docker.yml` (panel) and `.github/workflows/docker-agent.yml` (agent) publish multi-arch Docker images (`linux/amd64` and `linux/arm64`) to GHCR (see [Docker images](#docker-images) for when each one runs), so ARM64 hosts pull the default image tags automatically. For local cross-arch builds, pass `DOCKER_PLATFORM=linux/arm64` to `make docker-panel` or `make docker-agent` (cross-building the agent image requires QEMU `arm64` binfmt support for the target-platform `mtr` stage).
+`.github/workflows/docker.yml` (panel) and `.github/workflows/docker-agent.yml` (agent) publish multi-arch Docker images (`linux/amd64` and `linux/arm64`) to GHCR (see [Docker images](#docker-images) for when each one runs), so ARM64 hosts pull the default image tags automatically. For local cross-arch builds, pass `DOCKER_PLATFORM=linux/arm64` to `make docker-panel` or `make docker-agent` (cross-building the agent image requires QEMU `arm64` binfmt support for the target-platform `runtime` stage).
 
 ## Environment variables
 
@@ -187,7 +187,6 @@ Agent (`agent.docker-compose.yml`; for the binary installer, see [install-agent.
 | `AGENT_SERVER_ID` | *(required)* | Server id shown in the panel. |
 | `AGENT_KEY` | *(required)* | Long-lived agent key from the Server detail page. The agent is stateless, so this is the only identity to keep. |
 | `AGENT_LOG_LEVEL` | `info` | Agent log level. |
-| `NODE_PORT` | `8388` | Host port published for the first node (tcp+udp; compose only). |
 | `AGENT_IMAGE` | `vps-node-agent:latest` | Image override for node deployments that pull a prebuilt image. |
 
 YAML alternatives (`agent.example.yaml` → `/etc/panel-agent/agent.yaml`) contain the full key reference and collection switches.
@@ -219,4 +218,22 @@ The Agent embeds sing-box and rebuilds its instance on startup and on each confi
 
 For local Linux Agent builds and `make test-integration`, install Zig 0.14.1 on `PATH` or set `ZIG` to its executable path. The Makefile and Agent Dockerfile use `deploy/agent-go.sh` to link Cronet statically with musl for a single-file Agent. The release build uses `with_quic,with_utls,with_wireguard,with_gvisor,with_naive_outbound,with_musl,netgo,osusergo`. The Docker build and release workflows install Zig automatically.
 
-Back-route detection probes carrier paths with the system `mtr` (`mtr --tcp --port 80 --report --report-cycles 5 --json <ip>`, raw sockets required). The agent Docker image bundles `mtr`/`mtr-packet` and `agent.docker-compose.yml` grants `cap_add: [NET_RAW]`; the panel-emitted `docker run` command passes `--cap-add NET_RAW` for the same reason. Binary/systemd installs must install `mtr-tiny` (Debian) or `mtr` (RHEL) themselves; `panel-agent.service` grants `CAP_NET_RAW` so `mtr-packet` can open raw sockets (add it to your own unit's `CapabilityBoundingSet`/`AmbientCapabilities` if you use a custom one). When `mtr` is missing or the capability is absent, only back-route runs fail with an explanatory error — IP/unlock detection and node serving are unaffected.
+## HY2 port hopping
+
+When a Hysteria 2 node has port hopping enabled, the Agent forwards the configured UDP range to the node's listen port through the host firewall, so clients can hop across the range while sing-box keeps listening on a single port. The Agent picks the backend itself: native nftables over Netlink when the kernel supports it, otherwise `iptables`/`ip6tables` (it prefers whichever of the nft or legacy flavour the host already uses and never runs `update-alternatives` or changes the system default). It only ever touches its own table/chain, reconciles it on every config revision and on start, and reports the result on the Server detail page.
+
+Requirements, all satisfied by the shipped deployment files:
+
+- **Capability**: `CAP_NET_ADMIN` (`--cap-add NET_ADMIN` for Docker, `AmbientCapabilities=` in the unit). Without it the Agent reports a permission error for port hopping and everything else keeps working.
+- **Network**: `network_mode: host` for Docker. Port hopping forwards traffic that arrives on the host, so a bridge-network container cannot receive it.
+- **Binaries**: the Docker image bundles `iptables`, `iptables-legacy`, `ip6tables`, `ip6tables-legacy` and every `*-restore` from the Debian `iptables` package, the xtables extensions needed to read existing NAT rules, and `/etc/protocols` for `iptables-restore`. On Debian Bookworm amd64 these tools and their additional libraries add about 2.7 MB to the `scratch` image (about 0.6 MB gzipped). The binary installer requires the distribution's default `iptables`, `ip6tables` and their restore helpers, and installs the package only when one is missing.
+- **`/run/xtables.lock`** (systemd only): `iptables-legacy` takes an `flock` on this file before changing rules. The service runs as the unprivileged `panel-agent` user, so the installer creates the lock as `root:panel-agent 0660` and installs a `tmpfiles.d` entry that recreates it on every boot, because `/run` is a tmpfs. The nft backend does not use the lock.
+
+**Upgrading existing deployments.** Older Agent images lack the iptables binaries and older units lack `CAP_NET_ADMIN`; both must be refreshed once, re-running the regular install command is enough:
+
+- Docker: re-run the **Docker install** command from the Server detail page (it removes the old container and image first). If you keep your own Compose file, add `cap_add: [NET_ADMIN]` and `network_mode: host` and recreate the container; a container created from an old image keeps the old binaries until it is recreated. Agents updated through the in-panel **Update Agent** flow alone still need this one-time recreate, because that flow replaces the Agent program inside the volume and leaves the image's base binaries and container capabilities as they were.
+- systemd: re-run the **Binary install** command. It installs the new unit (`CAP_NET_ADMIN`), installs `iptables` when missing and prepares the lock file. If you use a custom unit, add `CAP_NET_ADMIN` to `CapabilityBoundingSet`/`AmbientCapabilities` yourself and make sure `/run/xtables.lock` is writable by the service user.
+
+Cloud security groups still need the UDP range opened; the Agent only manages the host firewall.
+
+Back-route detection probes carrier paths with the system `mtr` (`mtr --tcp --port 80 --report --report-cycles 5 --json <ip>`, raw sockets required). The agent Docker image bundles `mtr`/`mtr-packet` and `agent.docker-compose.yml` grants `cap_add: [NET_RAW, NET_ADMIN]`; the panel-emitted `docker run` command passes `--cap-add NET_RAW --cap-add NET_ADMIN` for the same reason. Binary/systemd installs must install `mtr-tiny` (Debian) or `mtr` (RHEL) themselves; `panel-agent.service` grants `CAP_NET_RAW` so `mtr-packet` can open raw sockets (add it to your own unit's `CapabilityBoundingSet`/`AmbientCapabilities` if you use a custom one). When `mtr` is missing or the capability is absent, only back-route runs fail with an explanatory error — IP/unlock detection and node serving are unaffected.

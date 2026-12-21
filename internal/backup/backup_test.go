@@ -99,7 +99,7 @@ func TestSnapshotRoundTripAndReExport(test *testing.T) {
 		INSERT INTO traffic_records(user_id,node_id,server_id,u,d,created_at) VALUES(1,2,1,4,5,86401),(1,3,7,2,3,86402);
 		UPDATE servers SET traffic_used_bytes=791;
 		UPDATE server_traffic_daily SET u=135,d=174 WHERE server_id=1;
-		INSERT INTO settings VALUES('app_key','not-portable',1),('subscribe_path','test-subscription',2);
+		INSERT INTO settings VALUES('app_key','not-portable',1),('subscribe_path','test-subscription',2),('hy2_backend.1','manual',2);
 		INSERT INTO detection_runs(server_id,type,requested_at,state) VALUES(1,'ip',1,'completed'),(1,'ip',2,'pending');
 		INSERT INTO routing_rulesets(name,created_at,updated_at,rules) VALUES('demo',1,2,'[{"exit":{"type":"reject"},"ip_is_private":true}]');
 		INSERT INTO routing_ruleset_exits(ruleset_id,rule_index,exit_type) VALUES(1,-1,'direct');
@@ -112,13 +112,13 @@ func TestSnapshotRoundTripAndReExport(test *testing.T) {
 	execute(test, source, `INSERT INTO traffic_batches VALUES(1,42,100,5)`)
 	archive := mustExport(test, source, initialKey)
 	info, err := Preview(ctx, bytes.NewReader(archive), testPassword)
-	if err != nil || info.Counts["detection_runs"] != 1 || info.Counts["traffic_records"] != 2 || info.Counts["settings"] != 1 || info.PanelVersion != "current" {
+	if err != nil || info.Counts["detection_runs"] != 1 || info.Counts["traffic_records"] != 2 || info.Counts["settings"] != 2 || info.PanelVersion != "current" {
 		test.Fatalf("preview: %+v %v", info, err)
 	}
 	for iteration := 0; iteration < 2; iteration++ {
 		destination := testDatabase(test)
 		key := bytes.Repeat([]byte{byte(21 + iteration)}, 32)
-		execute(test, destination, `INSERT INTO settings VALUES('app_key','target',1),('setup_completed','true',1),('subscribe_name','stale',2);
+		execute(test, destination, `INSERT INTO settings VALUES('app_key','target',1),('setup_completed','true',1),('subscribe_name','stale',2),('hy2_backend.1','iptables',2);
 			INSERT INTO servers(id,name,created_at,updated_at) VALUES(1,'old',1,1);
 			INSERT INTO server_revisions(server_id,revision,updated_at) VALUES(1,18,1);`)
 		identity, err := Restore(ctx, destination, key, bytes.NewReader(archive), testPassword)
@@ -130,6 +130,7 @@ func TestSnapshotRoundTripAndReExport(test *testing.T) {
 		}
 		assertQuery(test, destination, `SELECT value FROM settings WHERE key='app_key'`, "target")
 		assertQuery(test, destination, `SELECT value FROM settings WHERE key='subscribe_path'`, "test-subscription")
+		assertQuery(test, destination, `SELECT value FROM settings WHERE key='hy2_backend.1'`, "manual")
 		assertQuery(test, destination, `SELECT COUNT(*) FROM settings WHERE key='subscribe_name'`, int64(0))
 		assertQuery(test, destination, `SELECT u FROM users`, int64(9007199254740993))
 		assertQuery(test, destination, `SELECT online_count FROM users`, int64(0))

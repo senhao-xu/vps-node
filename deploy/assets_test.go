@@ -13,6 +13,22 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Limit install tests to the mocks and the file utilities they need. A new
+// installer dependency must never fall through to the host package manager.
+func installerPath(t *testing.T, dir string) string {
+	t.Helper()
+	for _, name := range []string{"awk", "cat", "chmod", "cp", "dirname", "install", "mkdir", "mktemp", "rm", "sed", "sha256sum", "touch", "tr"} {
+		binary, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(binary, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return "PATH=" + dir
+}
+
 func TestInstallerReleaseSelectionAndRequiredCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		name, version, mirror, arch, wantURL string
@@ -38,7 +54,7 @@ func TestInstallerReleaseSelectionAndRequiredCredentials(t *testing.T) {
 				}
 			}
 			cmd := exec.Command("/bin/sh", filepath.Join(dir, "installer"))
-			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "PANEL_VERSION=" + tc.version, "PANEL_DOWNLOAD_BASE=" + tc.mirror}
+			cmd.Env = []string{installerPath(t, dir), "PANEL_VERSION=" + tc.version, "PANEL_DOWNLOAD_BASE=" + tc.mirror}
 			if tc.credentials {
 				cmd.Env = append(cmd.Env, "PANEL_URL=https://panel.example", "SERVER_ID=1", "AGENT_KEY=test-key")
 			}
@@ -83,6 +99,8 @@ func TestInstallerPreservesExistingConfigAndRepairsPermissions(t *testing.T) {
 			script := strings.ReplaceAll(AgentInstallScript, "ETC_DIR=/etc/panel-agent", "ETC_DIR="+configDir)
 			script = strings.ReplaceAll(script, "BIN_DIR=/usr/local/bin", "BIN_DIR="+binDir)
 			script = strings.ReplaceAll(script, "/etc/systemd/system", filepath.Join(dir, "systemd"))
+			script = strings.ReplaceAll(script, "XTABLES_LOCK=/run/xtables.lock", "XTABLES_LOCK="+filepath.Join(dir, "run", "xtables.lock"))
+			script = strings.ReplaceAll(script, "XTABLES_LOCK_TMPFILES=/etc/tmpfiles.d/panel-agent.conf", "XTABLES_LOCK_TMPFILES="+filepath.Join(dir, "tmpfiles.d", "panel-agent.conf"))
 			fixtures := map[string]string{
 				"installer": script,
 				"uname":     "#!/bin/sh\nprintf 'x86_64\\n'\n",
@@ -91,6 +109,15 @@ func TestInstallerPreservesExistingConfigAndRepairsPermissions(t *testing.T) {
 				"tar":       "#!/bin/sh\nprintf '#!/bin/sh\\nexit 0\\n' > \"$4/panel-agent\"\n",
 				"chown":     "#!/bin/sh\nprintf 'repair:%s:%s\\n' \"$1\" \"$2\"\n",
 				"systemctl": "#!/bin/sh\nexit 0\n",
+				// Every firewall tool present, so the installer must not
+				// reach for a package manager.
+				"iptables":          "#!/bin/sh\nexit 0\n",
+				"iptables-legacy":   "#!/bin/sh\nexit 0\n",
+				"iptables-restore":  "#!/bin/sh\nexit 0\n",
+				"ip6tables":         "#!/bin/sh\nexit 0\n",
+				"ip6tables-legacy":  "#!/bin/sh\nexit 0\n",
+				"ip6tables-restore": "#!/bin/sh\nexit 0\n",
+				"apt-get":           "#!/bin/sh\necho 'UNEXPECTED apt-get' >&2\nexit 99\n",
 			}
 			for file, contents := range fixtures {
 				if err := os.WriteFile(filepath.Join(dir, file), []byte(contents), 0700); err != nil {
@@ -98,7 +125,7 @@ func TestInstallerPreservesExistingConfigAndRepairsPermissions(t *testing.T) {
 				}
 			}
 			cmd := exec.Command("/bin/sh", filepath.Join(dir, "installer"))
-			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+			cmd.Env = []string{installerPath(t, dir)}
 			if !existing {
 				cmd.Env = append(cmd.Env, "PANEL_URL=https://new.example/path", "SERVER_ID=8", "AGENT_KEY=key'with: punctuation")
 			}
@@ -133,6 +160,9 @@ func TestInstallerPreservesExistingConfigAndRepairsPermissions(t *testing.T) {
 			}
 			if !strings.Contains(string(output), "repair:panel-agent:panel-agent:"+configPath) {
 				t.Fatal("config ownership not repaired")
+			}
+			if !strings.Contains(string(output), "firewall tools present") {
+				t.Fatalf("expected firewall tools to be detected as present, got: %s", output)
 			}
 		})
 	}
@@ -193,14 +223,22 @@ esac
 		script := strings.ReplaceAll(AgentInstallScript, "ETC_DIR=/etc/panel-agent", "ETC_DIR="+configDir)
 		script = strings.ReplaceAll(script, "BIN_DIR=/usr/local/bin", "BIN_DIR="+binDir)
 		script = strings.ReplaceAll(script, "/etc/systemd/system", filepath.Join(dir, "systemd"))
+		script = strings.ReplaceAll(script, "XTABLES_LOCK=/run/xtables.lock", "XTABLES_LOCK="+filepath.Join(dir, "run", "xtables.lock"))
+		script = strings.ReplaceAll(script, "XTABLES_LOCK_TMPFILES=/etc/tmpfiles.d/panel-agent.conf", "XTABLES_LOCK_TMPFILES="+filepath.Join(dir, "tmpfiles.d", "panel-agent.conf"))
 		fixtures := map[string]string{
-			"installer": script,
-			"uname":     "#!/bin/sh\nprintf 'x86_64\\n'\n",
-			"id":        "#!/bin/sh\nprintf '0\\n'\n",
-			"curl":      mockCurl,
-			"tar":       "#!/bin/sh\nprintf '#!/bin/sh\\nexit 0\\n' > \"$4/panel-agent\"\n",
-			"chown":     "#!/bin/sh\nexit 0\n",
-			"systemctl": "#!/bin/sh\nexit 0\n",
+			"installer":         script,
+			"uname":             "#!/bin/sh\nprintf 'x86_64\\n'\n",
+			"id":                "#!/bin/sh\nprintf '0\\n'\n",
+			"curl":              mockCurl,
+			"tar":               "#!/bin/sh\nprintf '#!/bin/sh\\nexit 0\\n' > \"$4/panel-agent\"\n",
+			"chown":             "#!/bin/sh\nexit 0\n",
+			"systemctl":         "#!/bin/sh\nexit 0\n",
+			"iptables":          "#!/bin/sh\nexit 0\n",
+			"iptables-legacy":   "#!/bin/sh\nexit 0\n",
+			"iptables-restore":  "#!/bin/sh\nexit 0\n",
+			"ip6tables":         "#!/bin/sh\nexit 0\n",
+			"ip6tables-legacy":  "#!/bin/sh\nexit 0\n",
+			"ip6tables-restore": "#!/bin/sh\nexit 0\n",
 		}
 		for file, contents := range fixtures {
 			if err := os.WriteFile(filepath.Join(dir, file), []byte(contents), 0700); err != nil {
@@ -209,7 +247,7 @@ esac
 		}
 		cmd := exec.Command("/bin/sh", filepath.Join(dir, "installer"))
 		cmd.Env = []string{
-			"PATH=" + dir + ":/usr/bin:/bin",
+			installerPath(t, dir),
 			"PANEL_URL=https://panel.example",
 			"SERVER_ID=1",
 			"AGENT_KEY=test-key",
@@ -274,4 +312,104 @@ esac
 			t.Fatalf("expected missing entry error, got:\n%s", out)
 		}
 	})
+}
+
+// The firewall helper must only reach for a package manager when a binary is
+// actually missing, must not touch update-alternatives, and must prepare the
+// xtables lock for the unprivileged service user.
+func TestInstallerInstallsMissingFirewallToolsAndPreparesXtablesLock(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		present      []string
+		wantAptInsts int
+	}{
+		{name: "all-present", present: []string{"iptables", "iptables-legacy", "iptables-restore", "ip6tables", "ip6tables-legacy", "ip6tables-restore"}},
+		{name: "default-tools-suffice", present: []string{"iptables", "iptables-restore", "ip6tables", "ip6tables-restore"}},
+		{name: "nothing-present-installs-package", wantAptInsts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			binDir := filepath.Join(dir, "bin")
+			configDir := filepath.Join(dir, "config")
+			for _, path := range []string{binDir, configDir, filepath.Join(dir, "run")} {
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			aptLog := filepath.Join(dir, "apt.log")
+			lockPath := filepath.Join(dir, "run", "xtables.lock")
+			tmpfilesPath := filepath.Join(dir, "tmpfiles.d", "panel-agent.conf")
+
+			script := strings.ReplaceAll(AgentInstallScript, "ETC_DIR=/etc/panel-agent", "ETC_DIR="+configDir)
+			script = strings.ReplaceAll(script, "BIN_DIR=/usr/local/bin", "BIN_DIR="+binDir)
+			script = strings.ReplaceAll(script, "/etc/systemd/system", filepath.Join(dir, "systemd"))
+			script = strings.ReplaceAll(script, "XTABLES_LOCK=/run/xtables.lock", "XTABLES_LOCK="+lockPath)
+			script = strings.ReplaceAll(script, "XTABLES_LOCK_TMPFILES=/etc/tmpfiles.d/panel-agent.conf", "XTABLES_LOCK_TMPFILES="+tmpfilesPath)
+
+			fixtures := map[string]string{
+				"installer": script,
+				"uname":     "#!/bin/sh\nprintf 'x86_64\\n'\n",
+				"id":        "#!/bin/sh\nprintf '0\\n'\n",
+				"curl":      "#!/bin/sh\nexit 0\n",
+				"tar":       "#!/bin/sh\nprintf '#!/bin/sh\\nexit 0\\n' > \"$4/panel-agent\"\n",
+				"chown":     "#!/bin/sh\nexit 0\n",
+				"systemctl": "#!/bin/sh\nexit 0\n",
+				// The mock package manager records the call and then creates
+				// the binaries it was asked for, like a real install would.
+				"apt-get": "#!/bin/sh\ncase \"$1\" in install)\n" +
+					"  printf 'install\\n' >> " + aptLog + "\n" +
+					"  for t in iptables iptables-legacy iptables-restore ip6tables ip6tables-legacy ip6tables-restore; do\n" +
+					"    printf '#!/bin/sh\\nexit 0\\n' > " + filepath.Join(dir, "$t") + "\n" +
+					"    chmod 0755 " + filepath.Join(dir, "$t") + "\n" +
+					"  done ;;\n" +
+					"esac\nexit 0\n",
+				// Any alternatives change is a bug: the installer must leave
+				// the host's default firewall flavour alone.
+				"update-alternatives": "#!/bin/sh\necho 'UNEXPECTED update-alternatives' >&2\nexit 99\n",
+			}
+			for _, name := range tc.present {
+				fixtures[name] = "#!/bin/sh\nexit 0\n"
+			}
+			for file, contents := range fixtures {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(contents), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Pre-existing config so no credentials are needed.
+			if err := os.WriteFile(filepath.Join(configDir, "agent.yaml"), []byte("panel_url: https://old.example\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := exec.Command("/bin/sh", filepath.Join(dir, "installer"))
+			cmd.Env = []string{installerPath(t, dir)}
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("installer: %v\n%s", err, output)
+			}
+
+			aptBytes, _ := os.ReadFile(aptLog)
+			aptInsts := strings.Count(string(aptBytes), "install\n")
+			if aptInsts != tc.wantAptInsts {
+				t.Fatalf("apt install calls = %d, want %d\napt log:\n%s\noutput:\n%s", aptInsts, tc.wantAptInsts, aptBytes, output)
+			}
+			if strings.Contains(string(output), "UNEXPECTED") {
+				t.Fatalf("installer touched update-alternatives:\n%s", output)
+			}
+			info, err := os.Stat(lockPath)
+			if err != nil {
+				t.Fatalf("xtables lock not created: %v\n%s", err, output)
+			}
+			if info.Mode().Perm() != 0660 {
+				t.Fatalf("xtables lock mode = %o, want 660", info.Mode().Perm())
+			}
+			tmpfiles, err := os.ReadFile(tmpfilesPath)
+			if err != nil {
+				t.Fatalf("tmpfiles.d entry not written: %v\n%s", err, output)
+			}
+			want := "f " + lockPath + " 0660 root panel-agent -\n"
+			if string(tmpfiles) != want {
+				t.Fatalf("tmpfiles.d entry = %q, want %q", tmpfiles, want)
+			}
+		})
+	}
 }

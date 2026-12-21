@@ -113,6 +113,11 @@ func insertNodeExec(ctx context.Context, q execer, n NewNode) (int64, error) {
 	if n.Tags == "" {
 		n.Tags = "[]"
 	}
+	settings, err := prepareHopRange(ctx, q, n.ServerID, 0, n.Protocol, n.Port, n.ProtocolSettings, n.Status)
+	if err != nil {
+		return 0, err
+	}
+	n.ProtocolSettings = settings
 	now := nowUnix()
 	res, err := q.ExecContext(ctx,
 		`INSERT INTO nodes (server_id, address, ipv6_enabled, ipv6_address, name, protocol, port, protocol_settings, rate, tags, secret_enc, status, created_at, updated_at)

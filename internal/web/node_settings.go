@@ -70,9 +70,16 @@ var nodeSettingsSchemas = map[string]map[string]settingField{
 		"tls.server_name":    {validate: requiredStringField("settings.tls.server_name", 253)},
 		"tls.allow_insecure": {validate: boolField("settings.tls.allow_insecure")},
 		"hop_interval":       {validate: hopIntervalField},
-		"password":           {secret: true, validate: secretStringField("settings.password")},
-		"certificate":        {secret: true, validate: pemField("settings.certificate")},
-		"private_key":        {secret: true, validate: pemField("settings.private_key")},
+		"hop_mode": {validate: func(value any) (any, error) {
+			switch value {
+			case "auto", "manual", "custom":
+				return value, nil
+			}
+			return nil, errValidation("settings.hop_mode must be auto, custom or manual")
+		}},
+		"password":    {secret: true, validate: secretStringField("settings.password")},
+		"certificate": {secret: true, validate: pemField("settings.certificate")},
+		"private_key": {secret: true, validate: pemField("settings.private_key")},
 	},
 	repo.ProtocolAnyTLS: {
 		"padding_scheme":  {validate: stringOrListField("settings.padding_scheme")},
@@ -284,6 +291,14 @@ func applySetting(plain, secretFields map[string]any, path string, value any, is
 }
 
 func normaliseNodeSettings(protocol string, plain, secretFields map[string]any, leaves map[string]any) error {
+	if protocol == repo.ProtocolHysteria2 {
+		if _, explicit := leaves["hop_mode"]; !explicit && leaves["hop_interval"] == "" {
+			plain["hop_mode"] = "manual"
+		}
+		if plain["hop_mode"] == "custom" && singbox.SettingString(plain, "hop_interval") == "" {
+			return errValidation("自定义端口跳跃需要填写端口范围")
+		}
+	}
 	if protocol != repo.ProtocolVLESS || singbox.VLESSMode(plain) != singbox.VLESSReality {
 		return nil
 	}

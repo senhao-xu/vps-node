@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"vps-node/internal/agentclient"
 	"vps-node/internal/repo"
 )
 
@@ -103,12 +104,14 @@ func toUserDetailDTO(u repo.User, nodeCount int64) userDetailDTO {
 }
 
 type nodeRefDTO struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	IP           string `json:"ip"`
-	IPv6         string `json:"ipv6"`
-	ObservedIP   string `json:"observed_ip"`
-	ObservedIPv6 string `json:"observed_ipv6"`
+	HopBackend   string                 `json:"hy2_backend,omitempty"`
+	HopStatus    *agentclient.HopStatus `json:"hy2_status,omitempty"`
+	ID           int64                  `json:"id"`
+	Name         string                 `json:"name"`
+	IP           string                 `json:"ip"`
+	IPv6         string                 `json:"ipv6"`
+	ObservedIP   string                 `json:"observed_ip"`
+	ObservedIPv6 string                 `json:"observed_ipv6"`
 }
 
 type chainRefDTO struct {
@@ -211,26 +214,28 @@ type agentInfoDTO struct {
 }
 
 type serverDTO struct {
-	ID                   int64   `json:"id"`
-	Name                 string  `json:"name"`
-	Notes                string  `json:"notes"`
-	PublicVisible        bool    `json:"public_visible"`
-	OfflineNotify        bool    `json:"offline_notify"`
-	IPv6                 string  `json:"ipv6"`
-	ObservedIP           string  `json:"observed_ip"`
-	ObservedIPv6         string  `json:"observed_ipv6"`
-	TrafficAccounting    string  `json:"traffic_accounting"`
-	TrafficResetDay      int     `json:"traffic_reset_day"`
-	BillingCycle         string  `json:"billing_cycle"`
-	MonthlyUploadBytes   int64   `json:"monthly_upload_bytes"`
-	MonthlyDownloadBytes int64   `json:"monthly_download_bytes"`
-	MonthlyUsedBytes     int64   `json:"monthly_used_bytes"`
-	Status               string  `json:"status"`
-	CPUPercent           float64 `json:"cpu_percent"`
-	MemoryPercent        float64 `json:"memory_percent"`
-	DiskPercent          float64 `json:"disk_percent"`
-	UptimeSeconds        int64   `json:"uptime_seconds"`
-	AgentVersion         string  `json:"agent_version"`
+	HopBackend           string                 `json:"hy2_backend,omitempty"`
+	HopStatus            *agentclient.HopStatus `json:"hy2_status,omitempty"`
+	ID                   int64                  `json:"id"`
+	Name                 string                 `json:"name"`
+	Notes                string                 `json:"notes"`
+	PublicVisible        bool                   `json:"public_visible"`
+	OfflineNotify        bool                   `json:"offline_notify"`
+	IPv6                 string                 `json:"ipv6"`
+	ObservedIP           string                 `json:"observed_ip"`
+	ObservedIPv6         string                 `json:"observed_ipv6"`
+	TrafficAccounting    string                 `json:"traffic_accounting"`
+	TrafficResetDay      int                    `json:"traffic_reset_day"`
+	BillingCycle         string                 `json:"billing_cycle"`
+	MonthlyUploadBytes   int64                  `json:"monthly_upload_bytes"`
+	MonthlyDownloadBytes int64                  `json:"monthly_download_bytes"`
+	MonthlyUsedBytes     int64                  `json:"monthly_used_bytes"`
+	Status               string                 `json:"status"`
+	CPUPercent           float64                `json:"cpu_percent"`
+	MemoryPercent        float64                `json:"memory_percent"`
+	DiskPercent          float64                `json:"disk_percent"`
+	UptimeSeconds        int64                  `json:"uptime_seconds"`
+	AgentVersion         string                 `json:"agent_version"`
 	// PanelVersion is the serving panel's build version; "dev"/empty means unknown.
 	PanelVersion string `json:"panel_version"`
 	// AgentOutdated is true when the Agent runs other Agent code than this
@@ -261,6 +266,7 @@ type serverCreateDTO struct {
 }
 
 type serverDetailDTO struct {
+	HopRules []agentclient.HopRule `json:"hy2_rules,omitempty"`
 	serverDTO
 	Revision int64         `json:"revision"`
 	Agent    *agentInfoDTO `json:"agent"`
@@ -272,6 +278,7 @@ type serverDetailDTO struct {
 
 func toServerDTO(s repo.Server, nodeCount, onlineUsers int64) serverDTO {
 	return serverDTO{
+		HopBackend:        s.HopBackend,
 		ID:                s.ID,
 		Name:              s.Name,
 		Notes:             s.Notes,

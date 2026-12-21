@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"vps-node/internal/adminauth"
+	"vps-node/internal/agentclient"
 	"vps-node/internal/agentupdate"
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
@@ -76,8 +77,9 @@ func agentServerIDFrom(ctx context.Context) int64 {
 }
 
 type heartbeatRequest struct {
-	Version    string   `json:"version"`
-	CPUPercent *float64 `json:"cpu_percent"`
+	HopStatus  *agentclient.HopStatus `json:"hy2_status"`
+	Version    string                 `json:"version"`
+	CPUPercent *float64               `json:"cpu_percent"`
 	// Digest identifies the Agent code (deploy/agent-digest.sh); empty for
 	// Agents built without one.
 	Digest         string   `json:"digest"`
@@ -152,6 +154,7 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	h.hopping.set(serverID, req.HopStatus)
 	if serverStatusFlipped(beforeStatus, afterStatus) {
 		h.events.publish()
 	}

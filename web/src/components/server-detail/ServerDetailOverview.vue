@@ -4,6 +4,7 @@ import type { ServerDetail, TrafficQueryParams, TrafficSeries } from '@/api/type
 import CopyText from '@/components/CopyText.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import ServerPublicIPRefreshButton from '@/components/ServerPublicIPRefreshButton.vue'
+import ServerHy2Status from '@/components/server-detail/ServerHy2Status.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TrafficTrendCard from '@/components/TrafficTrendCard.vue'
 import { regionCode } from '@/utils/avatar'
@@ -191,6 +192,14 @@ function trafficPercent(s: ServerDetail): number {
           </dd>
         </dl>
       </section>
+
+      <ServerHy2Status
+        v-if="server.hy2_rules?.length || server.hy2_status?.rules?.length || server.hy2_status?.error"
+        :backend="server.hy2_backend"
+        :expected-rules="server.hy2_rules ?? []"
+        :status="server.hy2_status"
+        :agent-connected="server.status === 'active' && Boolean(server.agent?.last_seen_at)"
+      />
 
       <section class="card">
         <div class="card-head section-hd">

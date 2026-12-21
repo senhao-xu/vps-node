@@ -119,6 +119,8 @@ func finalize(ctx context.Context, transaction *sql.Tx, appKey []byte, manifest 
 func validateBusiness(ctx context.Context, transaction *sql.Tx) error {
 	checks := []string{
 		`SELECT 1 FROM pragma_foreign_key_check`,
+		`SELECT 1 FROM settings WHERE key GLOB 'hy2_backend.[1-9]*'
+			AND NOT EXISTS (SELECT 1 FROM servers WHERE settings.key = 'hy2_backend.' || servers.id)`,
 		`SELECT 1 FROM sqlite_sequence WHERE typeof(seq)<>'integer' OR seq<0 OR seq=9223372036854775807`,
 		`SELECT 1 FROM sqlite_sequence GROUP BY name HAVING COUNT(*)>1`,
 		`SELECT 1 FROM server_revisions WHERE revision < 0 OR revision >= 9223372036854775807`,

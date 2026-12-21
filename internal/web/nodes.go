@@ -192,6 +192,10 @@ func (h *Handler) handleNodeCreate(w http.ResponseWriter, r *http.Request) {
 		SecretEnc:        secretEnc,
 	})
 	if err != nil {
+		if errors.Is(err, repo.ErrHopConflict) {
+			writeErr(w, errConflict(err.Error()))
+			return
+		}
 		if err == repo.ErrConflict {
 			writeErr(w, errConflict("a node with this port is already enabled on this server"))
 			return
@@ -308,7 +312,7 @@ func (h *Handler) handleNodeGet(w http.ResponseWriter, r *http.Request) {
 		nodeDTO:     toNodeDTO(n),
 		UserCount:   userCount,
 		OnlineUsers: onlineUsers[id],
-		Server:      nodeRefDTO{ID: server.ID, Name: server.Name, IP: server.IP, IPv6: server.IPv6, ObservedIP: server.ObservedIP, ObservedIPv6: server.ObservedIPv6},
+		Server:      nodeRefDTO{HopBackend: server.HopBackend, HopStatus: h.hopping.get(server.ID), ID: server.ID, Name: server.Name, IP: server.IP, IPv6: server.IPv6, ObservedIP: server.ObservedIP, ObservedIPv6: server.ObservedIPv6},
 		Settings:    settings,
 	})
 }
@@ -422,6 +426,10 @@ func (h *Handler) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.repo.UpdateNodeAndBump(r.Context(), id, current.ServerID, address, name, protocol, ipv6Address, ipv6Enabled, port, settingsJSON, secretEnc, rate, string(tagsJSON), req.Status); err != nil {
+		if errors.Is(err, repo.ErrHopConflict) {
+			writeErr(w, errConflict(err.Error()))
+			return
+		}
 		if err == repo.ErrConflict {
 			writeErr(w, errConflict("a node with this port is already enabled on this server"))
 			return
@@ -484,6 +492,20 @@ func (h *Handler) handleNodeCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	copiedSettings := current.ProtocolSettings
+	if current.Protocol == repo.ProtocolHysteria2 && copiedSettings != "" {
+		// Clear auto-allocated hopping ranges on the disabled copy so enabling
+		// it later allocates a fresh non-conflicting block instead of 409ing.
+		var fields map[string]json.RawMessage
+		if json.Unmarshal([]byte(copiedSettings), &fields) == nil {
+			var mode string
+			if json.Unmarshal(fields["hop_mode"], &mode) == nil && mode == "auto" {
+				delete(fields, "hop_interval")
+				if encoded, encErr := json.Marshal(fields); encErr == nil {
+					copiedSettings = string(encoded)
+				}
+			}
+		}
+	}
 	newID, err := h.repo.CreateNode(r.Context(), repo.NewNode{
 		ServerID:         current.ServerID,
 		Address:          current.Address,
@@ -499,6 +521,10 @@ func (h *Handler) handleNodeCopy(w http.ResponseWriter, r *http.Request) {
 		Status:           repo.NodeStatusDisabled,
 	})
 	if err != nil {
+		if errors.Is(err, repo.ErrHopConflict) {
+			writeErr(w, errConflict(err.Error()))
+			return
+		}
 		if err == repo.ErrConflict {
 			writeErr(w, errConflict("a node with this port is already enabled on this server"))
 			return
@@ -556,7 +582,12 @@ func (h *Handler) handleNodeShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	subNode, ok, err := h.renderableSubscriptionNode(node)
+	server, err := h.repo.GetServer(r.Context(), node.ServerID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	subNode, ok, err := h.renderableSubscriptionNode(node, server.HopBackend)
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -158,14 +158,15 @@ rules:
 `
 
 type Node struct {
-	ID          int64
-	Name        string
-	Protocol    string
-	Address     string
-	IPv6Address string
-	Port        int
-	Settings    map[string]any
-	Secret      map[string]any
+	ID           int64
+	Name         string
+	Protocol     string
+	Address      string
+	IPv6Address  string
+	IPv6Settings map[string]any // Optional override when only one address family supports hopping.
+	Port         int
+	Settings     map[string]any
+	Secret       map[string]any
 }
 
 // User carries the subscriber identity used to derive per-user credentials.
@@ -177,8 +178,8 @@ type User struct {
 }
 
 // expandIPv6 returns the render targets for a node: the node itself plus, when
-// an IPv6 address is configured, a second entry differing only in the
-// client-facing host and name. Both entries share the sing-box inbound, so
+// an IPv6 address is configured, a second entry for that address.
+// Both entries share the sing-box inbound, so
 // traffic and logs stay attributed to the same node.
 func expandIPv6(n Node) []Node {
 	if n.IPv6Address == "" || n.IPv6Address == n.Address {
@@ -186,6 +187,9 @@ func expandIPv6(n Node) []Node {
 	}
 	v6 := n
 	v6.Address = n.IPv6Address
+	if n.IPv6Settings != nil {
+		v6.Settings = n.IPv6Settings
+	}
 	v6.Name = n.Name + "-v6"
 	v6.IPv6Address = ""
 	return []Node{n, v6}

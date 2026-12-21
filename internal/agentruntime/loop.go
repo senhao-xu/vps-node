@@ -51,6 +51,7 @@ type trafficDrainer interface {
 }
 
 type Loop struct {
+	hops     hopManager
 	cfg      *config.Agent
 	client   *agentclient.Client
 	state    *agentstate.State
@@ -126,6 +127,7 @@ func NewLoop(o LoopOptions) *Loop {
 		o.State = &agentstate.State{}
 	}
 	return &Loop{
+		hops:        hopManager{sync: syncHops},
 		cfg:         o.Config,
 		client:      o.Client,
 		state:       o.State,
@@ -179,6 +181,7 @@ func (l *Loop) Run(ctx context.Context) error {
 	}
 	l.logger.Info("agent identity ready", "server_id", l.state.ServerID)
 
+	defer l.stopHops()
 	l.startDetectionWorker(ctx)
 
 	syncNow := make(chan struct{}, 1)
@@ -362,6 +365,7 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	now := l.nowTime()
 	l.mu.Lock()
 	lastErr := l.lastApplyError
+	hopStatus := l.hops.status
 	probe := l.publicIPRefreshPending && now.Sub(l.lastPublicIPRefresh) >= publicIPRefreshMinInterval
 	if probe {
 		l.publicIPRefreshPending = false
@@ -379,6 +383,7 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		DiskPercent:    m.DiskPercent,
 		UptimeSeconds:  m.UptimeSeconds,
 		LastApplyError: lastErr,
+		HopStatus:      hopStatus,
 	}
 	req.UpdateArch, req.UpdateStatus = l.updates.Report()
 	if probe && l.publicIP != nil {
@@ -508,10 +513,27 @@ func (l *Loop) syncPass(ctx context.Context) {
 	}
 	resp, err := l.client.Config(ctx, applied)
 	if err != nil {
+		var apiErr *agentclient.APIError
+		if errors.As(err, &apiErr) && (apiErr.Status == 401 || apiErr.Status == 403) {
+			if !force {
+				l.stopHops()
+				l.mu.Lock()
+				l.forceApply = true
+				l.mu.Unlock()
+			} else {
+				l.refreshHops(ctx, false)
+			}
+		} else {
+			l.refreshHops(ctx, false)
+		}
 		l.logger.Warn("config poll failed; keeping last applied revision", "applied_revision", l.state.AppliedRevision, "error", err)
 		return
 	}
 	if resp.Config == nil || len(resp.Config.Singbox) == 0 {
+		if force && resp.Status == "current" && resp.Revision == 0 && resp.Hopping != nil {
+			l.hops.desired = &agentclient.HopConfig{Backend: resp.Hopping.Backend}
+		}
+		l.refreshHops(ctx, false)
 		if force && resp.Revision == 0 && resp.Status == "current" && l.updates != nil && l.updates.Applied(0) && l.nudgeHeartbeat != nil {
 			l.nudgeHeartbeat()
 		}
@@ -583,6 +605,7 @@ func (l *Loop) syncPass(ctx context.Context) {
 	l.retryFailedAfter = time.Time{}
 	l.mu.Unlock()
 	l.state.AppliedRevision = resp.Revision
+	l.applyHops(ctx, resp)
 	if l.updates != nil && l.updates.Applied(resp.Revision) && l.nudgeHeartbeat != nil {
 		l.nudgeHeartbeat()
 	}

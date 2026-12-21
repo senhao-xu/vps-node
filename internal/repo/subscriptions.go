@@ -15,6 +15,7 @@ type UserSubscription struct {
 }
 
 type SubscriptionNode struct {
+	HopBackend string
 	Node
 }
 
@@ -113,9 +114,9 @@ func (r *Repo) ResolveSubscription(ctx context.Context, tokenHash string) (User,
 }
 
 func (r *Repo) ListSubscriptionNodes(ctx context.Context, userID int64) ([]SubscriptionNode, error) {
-	rows, err := r.DB.QueryContext(ctx, `SELECT n.id, n.server_id, n.address, n.ipv6_enabled, n.ipv6_address, n.name, n.protocol, n.port, n.protocol_settings, n.secret_enc, n.status, n.created_at, n.updated_at
-		FROM nodes n JOIN `+effectiveUserNodesSQL+` un ON un.node_id = n.id JOIN servers s ON s.id = n.server_id
-		WHERE un.user_id = ? AND n.status = 'active' AND s.status = 'active' ORDER BY n.id`, userID)
+	rows, err := r.DB.QueryContext(ctx, `SELECT n.id, n.server_id, n.address, n.ipv6_enabled, n.ipv6_address, n.name, n.protocol, n.port, n.protocol_settings, n.secret_enc, n.status, n.created_at, n.updated_at, `+hopBackendSQL+`
+		FROM nodes n JOIN `+effectiveUserNodesSQL+` un ON un.node_id = n.id JOIN servers ON servers.id = n.server_id
+		WHERE un.user_id = ? AND n.status = 'active' AND servers.status = 'active' ORDER BY n.id`, userID)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -125,7 +126,7 @@ func (r *Repo) ListSubscriptionNodes(ctx context.Context, userID int64) ([]Subsc
 		var n SubscriptionNode
 		var created, updated int64
 		var ipv6Enabled int
-		if err := rows.Scan(&n.ID, &n.ServerID, &n.Address, &ipv6Enabled, &n.IPv6Address, &n.Name, &n.Protocol, &n.Port, &n.ProtocolSettings, &n.SecretEnc, &n.Status, &created, &updated); err != nil {
+		if err := rows.Scan(&n.ID, &n.ServerID, &n.Address, &ipv6Enabled, &n.IPv6Address, &n.Name, &n.Protocol, &n.Port, &n.ProtocolSettings, &n.SecretEnc, &n.Status, &created, &updated, &n.HopBackend); err != nil {
 			return nil, mapErr(err)
 		}
 		n.IPv6Enabled = ipv6Enabled != 0

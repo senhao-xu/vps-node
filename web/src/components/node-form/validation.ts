@@ -1,5 +1,5 @@
 import { SHADOWSOCKS_METHODS } from '@/utils/labels'
-import type { Protocol } from '@/api/types'
+import type { Hy2Backend, Hy2HopMode, Protocol } from '@/api/types'
 
 /**
  * Plain-value snapshot of the node form, assembled by NodeFormDialog.vue
@@ -20,6 +20,8 @@ export type NodeFormValidationSnapshot = {
   rate: number | null
   tags: string[]
   protocol: Protocol
+  /** 节点所在服务器的 HY2 端口转发管理方式；manual 时节点只能是手动转发。 */
+  serverHy2Backend: Hy2Backend
   ssCipher: string
   needsNewSettings: boolean
   vlessMode: number
@@ -35,6 +37,8 @@ export type NodeFormValidationSnapshot = {
   hy2Up: number | null
   hy2Down: number | null
   hy2ObfsPassword: string
+  hy2HopOpen: boolean
+  hy2HopMode: Hy2HopMode
   hy2HopInterval: string
   tlsServerName: string
   tlsCertificate: string
@@ -139,7 +143,9 @@ export function validateNodeForm(form: NodeFormValidationSnapshot): string {
       }
     }
     if (form.hy2ObfsPassword.length > 64) return 'obfs 混淆密码最长 64 个字符'
-    const hop = form.hy2HopInterval.trim()
+    // 关闭跳跃时范围不提交；auto 模式由后端分配，允许留空。
+    const hop = form.hy2HopOpen ? form.hy2HopInterval.trim() : ''
+    const hopMode = form.serverHy2Backend === 'manual' ? 'manual' : form.hy2HopMode
     if (hop) {
       const match = /^(\d+)-(\d+)$/.exec(hop)
       if (!match) return '端口跳跃格式应为 start-end，例如 30000-40000'
@@ -148,6 +154,9 @@ export function validateNodeForm(form: NodeFormValidationSnapshot): string {
       if (start < 1 || end > 65535 || start > end) {
         return '端口跳跃范围必须在 1-65535 之间且起始端口不大于结束端口'
       }
+    }
+    if (form.hy2HopOpen && (hopMode === 'custom' || hopMode === 'manual') && !hop) {
+      return hopMode === 'manual' ? '手动端口跳跃需要填写端口范围' : '自定义端口跳跃需要填写端口范围'
     }
     if (form.needsNewSettings && !form.tlsServerName.trim()) return '请填写 Hysteria2 Server Name'
     if (form.needsNewSettings && (!form.tlsCertificate || !form.tlsPrivateKey)) {

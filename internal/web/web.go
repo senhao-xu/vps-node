@@ -91,6 +91,7 @@ type Options struct {
 }
 
 type Handler struct {
+	hopping      hopReports
 	db           *sql.DB
 	repo         *repo.Repo
 	sessions     *adminauth.Sessions

@@ -464,7 +464,16 @@ func bumpServersExec(ctx context.Context, q execer, serverIDs ...int64) error {
 
 func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, address, name, protocol, ipv6Address string, ipv6Enabled bool, port int, settings string, secretEnc []byte, rate float64, tags string, status *string) error {
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		if _, err := getNodeExec(ctx, tx, nodeID); err != nil {
+		current, err := getNodeExec(ctx, tx, nodeID)
+		if err != nil {
+			return err
+		}
+		nextStatus := current.Status
+		if status != nil {
+			nextStatus = *status
+		}
+		settings, err = prepareHopRange(ctx, tx, current.ServerID, nodeID, protocol, port, settings, nextStatus)
+		if err != nil {
 			return err
 		}
 		// Node spec changes are visible to every enabled ruleset targeting
@@ -583,7 +592,7 @@ func (r *Repo) UpdateServerAndBump(ctx context.Context, id int64, name, status s
 	if inventory.ExpiresAt != nil {
 		expiresAt = inventory.ExpiresAt.Unix()
 	}
-	statusChanged := false
+	configChanged := false
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		existing, err := getServerExec(ctx, tx, id)
 		if err != nil {
@@ -598,12 +607,14 @@ func (r *Repo) UpdateServerAndBump(ctx context.Context, id int64, name, status s
 		if rowsAffected(res) == 0 {
 			return ErrNotFound
 		}
-		// Status is the only server field the agent config payload reads
-		// (disabled → 403 on config pull), and the only one the subscription
-		// render reads too (a disabled server's nodes leave every sub), so
-		// only a status change forces a resync or a content-epoch bump.
-		if existing.Status != status {
-			statusChanged = true
+		backendChanged := inventory.HopBackend != "" && inventory.HopBackend != existing.HopBackend
+		if backendChanged {
+			if err := setHopBackend(ctx, tx, id, inventory.HopBackend); err != nil {
+				return err
+			}
+		}
+		if existing.Status != status || backendChanged {
+			configChanged = true
 			if err := bumpRevisionExec(ctx, tx, id); err != nil {
 				return err
 			}
@@ -614,7 +625,7 @@ func (r *Repo) UpdateServerAndBump(ctx context.Context, id int64, name, status s
 	if err != nil {
 		return Server{}, err
 	}
-	if statusChanged {
+	if configChanged {
 		BumpContentEpoch()
 	}
 	return s, nil
@@ -677,6 +688,9 @@ func (r *Repo) DeleteServerCascade(ctx context.Context, id int64) error {
 			return mapErr(err)
 		}
 
+		if err := setHopBackend(ctx, tx, id, ""); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id)
 		if err != nil {
 			return mapErr(err)

@@ -5,10 +5,12 @@ const props = withDefaults(
     modelValue: T
     ariaLabel?: string
     block?: boolean
+    disabled?: boolean
   }>(),
   {
     ariaLabel: undefined,
     block: false,
+    disabled: false,
   },
 )
 
@@ -17,6 +19,7 @@ const emit = defineEmits<{
 }>()
 
 function select(value: T) {
+  if (props.disabled) return
   if (value !== props.modelValue) emit('update:modelValue', value)
 }
 </script>
@@ -27,6 +30,7 @@ function select(value: T) {
     :class="{ block: props.block }"
     role="group"
     :aria-label="props.ariaLabel"
+    :aria-disabled="props.disabled ? 'true' : undefined"
   >
     <button
       v-for="item in props.items"
@@ -35,6 +39,7 @@ function select(value: T) {
       class="segment"
       :class="{ active: item.value === props.modelValue }"
       :aria-pressed="item.value === props.modelValue"
+      :disabled="props.disabled"
       @click="select(item.value)"
     >
       {{ item.label }}
@@ -77,6 +82,11 @@ function select(value: T) {
 .segmented.block .segment {
   flex: 1;
   min-height: 28px;
+}
+
+.segment:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
 }
 
 .segment:hover {

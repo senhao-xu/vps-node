@@ -42,7 +42,7 @@ var settings = []string{
 	"subscribe_name", "clash_meta_template", "warp_api_params",
 }
 
-var settingsFilter = ` WHERE key IN ('` + strings.Join(settings, `','`) + `')`
+var settingsFilter = ` WHERE key IN ('` + strings.Join(settings, `','`) + `') OR key GLOB 'hy2_backend.[1-9]*'`
 
 type column struct {
 	name     string
@@ -275,6 +275,11 @@ func (table tableSpec) valid(values []any) bool {
 	switch table.name {
 	case "settings":
 		key, _ := values[0].(string)
+		if suffix, ok := strings.CutPrefix(key, "hy2_backend."); ok {
+			id, err := strconv.ParseInt(suffix, 10, 64)
+			return err == nil && id > 0 && strconv.FormatInt(id, 10) == suffix &&
+				(values[1] == "manual" || values[1] == "iptables" || values[1] == "nftables")
+		}
 		return slices.Contains(settings, key)
 	case "agents", "user_subscriptions":
 		var token []byte

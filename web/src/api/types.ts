@@ -69,11 +69,27 @@ export type NodeRef = {
   name: string
 }
 
+export type Hy2Backend = 'auto' | 'nftables' | 'iptables' | 'manual'
+export type Hy2HopMode = 'auto' | 'custom' | 'manual'
+
+export type Hy2Status = {
+  backend: string
+  ipv4: boolean
+  ipv6: boolean
+  error?: string
+  rules?: Hy2Rule[]
+}
+
+/** Panel 预期下发给 Agent 的 HY2 转发规则（仅启用中的托管节点）。 */
+export type Hy2Rule = { node_id: number; start: number; end: number; port: number }
+
 export type ServerRef = NodeRef & {
   ip: string
   ipv6: string
   observed_ip: string
   observed_ipv6: string
+  hy2_backend?: Hy2Backend
+  hy2_status?: Hy2Status
 }
 
 export type NodeBrief = {
@@ -258,22 +274,17 @@ export type AgentUpdate = {
 export type AgentUpdateRequest = { ids: number[]; target_version: string }
 export type AgentUpdateResult = { queued: number; skipped: number }
 
-export type Server = {
-  id: number
-  name: string
+export type Server = ServerRef & {
+  hy2_backend: Hy2Backend
   notes: string
   public_visible: boolean
   offline_notify: boolean
-  ipv6: string
-  observed_ip: string
-  observed_ipv6: string
   traffic_accounting: TrafficAccounting
   traffic_reset_day: number
   billing_cycle: BillingCycle
   monthly_upload_bytes: number
   monthly_download_bytes: number
   monthly_used_bytes: number
-  ip: string
   region: string
   price_cents: number
   price_currency: string
@@ -311,6 +322,7 @@ export type ServerDetail = Server & {
   revision: number
   agent: AgentInfo | null
   nodes: NodeBrief[]
+  hy2_rules?: Hy2Rule[]
   /**
    * When the agent last completed an on-demand public IP refresh (RFC3339Nano,
    * UTC). Null until the first one in the current panel process.
@@ -445,6 +457,7 @@ export type NodeSettings = {
   // hysteria2
   version?: number
   bandwidth?: Hysteria2BandwidthInput
+  hop_mode?: Hy2HopMode
   hop_interval?: string
   // anytls
   padding_scheme?: string | string[]
@@ -550,6 +563,7 @@ export type BatchUserDeleteResult = {
 }
 
 export type ServerInventoryInput = {
+  hy2_backend?: Hy2Backend
   notes?: string
   public_visible?: boolean
   offline_notify?: boolean

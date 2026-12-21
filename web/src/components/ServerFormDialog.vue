@@ -2,7 +2,7 @@
 import { computed, ref, useId, watch } from 'vue'
 import { createServer, updateServer } from '@/api/servers'
 import { errorMessage } from '@/api/http'
-import type { BillingCycle, Server, ServerStatus, TrafficAccounting } from '@/api/types'
+import type { BillingCycle, Hy2Backend, Server, ServerStatus, TrafficAccounting } from '@/api/types'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
@@ -39,6 +39,7 @@ const accounting = ref<TrafficAccounting>('sum')
 const resetDay = ref(1)
 const publicVisible = ref(true)
 const offlineNotify = ref(false)
+const hy2Backend = ref<Hy2Backend>('auto')
 const status = ref<ServerStatus>('active')
 const submitting = ref(false)
 const error = ref('')
@@ -56,6 +57,13 @@ const cycleOptions: Array<{ value: BillingCycle; label: string }> = [
 const accountingOptions: Array<{ value: TrafficAccounting; label: string }> = [
   { value: 'sum', label: '双向合计' },
   { value: 'max', label: '取较大值' },
+]
+
+const hy2BackendOptions: Array<{ value: Hy2Backend; label: string }> = [
+  { value: 'auto', label: '自动检测' },
+  { value: 'nftables', label: 'nftables' },
+  { value: 'iptables', label: 'iptables' },
+  { value: 'manual', label: '手动管理' },
 ]
 
 watch(() => props.open, (open) => {
@@ -78,6 +86,7 @@ watch(() => props.open, (open) => {
   resetDay.value = server?.traffic_reset_day ?? 1
   publicVisible.value = server?.public_visible ?? true
   offlineNotify.value = server?.offline_notify ?? false
+  hy2Backend.value = server?.hy2_backend ?? 'auto'
   status.value = server?.status === 'disabled' ? 'disabled' : 'active'
 })
 
@@ -120,6 +129,7 @@ async function submit() {
     traffic_reset_day: resetDay.value,
     public_visible: publicVisible.value,
     offline_notify: offlineNotify.value,
+    hy2_backend: hy2Backend.value,
   }
   try {
     if (props.server) {
@@ -306,6 +316,18 @@ async function submit() {
         >
       </div>
 
+      <div class="field">
+        <label>HY2 端口转发管理方式</label>
+        <AppSelect
+          v-model="hy2Backend"
+          :options="hy2BackendOptions"
+          label="HY2 端口转发管理方式"
+        />
+        <p class="field-hint">
+          Agent 按此方式为 HY2 节点自动配置端口跳跃转发。选择「手动管理」后需在服务器上自行配置 NAT。
+        </p>
+      </div>
+
       <div class="switch-list">
         <div class="toggle-row">
           <div class="toggle-row-text">
@@ -451,6 +473,13 @@ async function submit() {
 
 .switch-list .toggle-row:last-child {
   padding-bottom: 2px;
+}
+
+.field-hint {
+  margin: 6px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 @media (max-width: 560px) {
