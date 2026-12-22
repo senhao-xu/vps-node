@@ -71,6 +71,7 @@ const {
   loadServerTraffic,
   resetSession,
   applyServerUpdate,
+  applyAgentKey,
 } = useServerDetailData(serverId, router)
 
 const activeTab = ref<ServerTab>('overview')
@@ -81,9 +82,9 @@ const showDeleteConfirm = ref(false)
 const deleting = ref(false)
 const statusUpdating = ref(false)
 
-const generatingAgentKey = ref(false)
+const rotatingAgentKey = ref(false)
 const showResetKeyConfirm = ref(false)
-const resettingAgentKey = ref(false)
+let agentKeyMutationSeq = 0
 
 const installTab = ref<InstallTab>('docker')
 
@@ -152,40 +153,26 @@ async function toggleNodeStatus(node: NodeBrief) {
   }
 }
 
-async function generateAgentKeyNow() {
+async function rotateAgentKey(action: 'generate' | 'reset') {
   const current = server.value
-  if (!current) return
-  generatingAgentKey.value = true
+  if (!current || current.id !== serverId.value || rotatingAgentKey.value) return
+  const seq = ++agentKeyMutationSeq
+  rotatingAgentKey.value = true
   agentKeyError.value = ''
   try {
-    const nextKey = (await generateAgentKey(current.id)).agent_key
-    if (serverId.value !== current.id) return
-    agentKey.value = nextKey
-    toast.show('已生成新的 Agent Key', 'success')
+    const { agent_key } = await generateAgentKey(current.id)
+    if (seq !== agentKeyMutationSeq || current.id !== serverId.value) return
+    applyAgentKey(agent_key)
+    if (action === 'reset') {
+      showResetKeyConfirm.value = false
+      toast.show('Agent Key 已重置，请同步更新节点配置')
+    } else {
+      toast.show('已生成新的 Agent Key', 'success')
+    }
   } catch (err) {
-    if (serverId.value !== current.id) return
-    agentKeyError.value = errorMessage(err)
+    if (seq === agentKeyMutationSeq) agentKeyError.value = errorMessage(err)
   } finally {
-    if (serverId.value === current.id) generatingAgentKey.value = false
-  }
-}
-
-async function confirmResetAgentKey() {
-  const current = server.value
-  if (!current) return
-  resettingAgentKey.value = true
-  agentKeyError.value = ''
-  try {
-    const nextKey = (await generateAgentKey(current.id)).agent_key
-    if (serverId.value !== current.id) return
-    agentKey.value = nextKey
-    showResetKeyConfirm.value = false
-    toast.show('Agent Key 已重置，请同步更新节点配置')
-  } catch (err) {
-    if (serverId.value !== current.id) return
-    agentKeyError.value = errorMessage(err)
-  } finally {
-    if (serverId.value === current.id) resettingAgentKey.value = false
+    if (seq === agentKeyMutationSeq) rotatingAgentKey.value = false
   }
 }
 
@@ -223,8 +210,8 @@ async function confirmDeleteNode() {
 }
 
 watch(serverId, () => {
-  generatingAgentKey.value = false
-  resettingAgentKey.value = false
+  agentKeyMutationSeq += 1
+  rotatingAgentKey.value = false
   showResetKeyConfirm.value = false
   resetSession()
   syncTabFromQuery()
@@ -420,8 +407,8 @@ onMounted(() => {
         :agent-key="agentKey"
         :agent-key-loading="agentKeyLoading"
         :agent-key-error="agentKeyError"
-        :generating-agent-key="generatingAgentKey"
-        @generate="generateAgentKeyNow"
+        :generating-agent-key="rotatingAgentKey"
+        @generate="rotateAgentKey('generate')"
         @request-reset="showResetKeyConfirm = true"
         @dismiss-key-error="agentKeyError = ''"
       />
@@ -461,6 +448,7 @@ onMounted(() => {
     <NodeFormDialog
       :open="showNodeDialog"
       :server-id="server?.id"
+      :preset-server="server ?? undefined"
       @close="showNodeDialog = false"
       @saved="load"
     />
@@ -507,9 +495,9 @@ onMounted(() => {
       message="重置后旧 Agent Key 将立即失效，正在运行的 Agent 需要更新 Key 后才能重新连接。"
       danger
       confirm-text="重置"
-      :loading="resettingAgentKey"
+      :loading="rotatingAgentKey"
       @cancel="showResetKeyConfirm = false"
-      @confirm="confirmResetAgentKey"
+      @confirm="rotateAgentKey('reset')"
     />
   </section>
 </template>

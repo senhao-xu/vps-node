@@ -144,6 +144,17 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
     server.value = detail
   }
 
+  // The panel discards the old Agent's report when it issues a new key.
+  // Supersede both pending reads before they can restore stale data.
+  function applyAgentKey(key: string) {
+    agentKeySeq += 1
+    agentKeyLoading.value = false
+    agentKeyError.value = ''
+    agentKey.value = key
+    if (server.value) server.value.hy2_status = undefined
+    void load()
+  }
+
   return {
     server,
     loading,
@@ -165,5 +176,6 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
     loadServerTraffic,
     resetSession,
     applyServerUpdate,
+    applyAgentKey,
   }
 }

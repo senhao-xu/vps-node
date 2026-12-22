@@ -95,7 +95,21 @@ func TestHY2ManagedRangesAndSubscription(t *testing.T) {
 		}
 	}
 	put("/api/nodes/"+formatID(first), map[string]any{"port": 29000}, 409)
-	put("/api/nodes/"+formatID(first), map[string]any{"ipv6_enabled": true, "ipv6_address": "2001:db8::1"}, 200)
+	// The primary hostname can resolve to either family. Test both single-
+	// family reports before the Agent confirms the full range for both.
+	put("/api/nodes/"+formatID(first), map[string]any{"address": "hy.example.com"}, 200)
+	for _, families := range []struct{ v4, v6 bool }{{true, false}, {false, true}, {true, true}} {
+		report["ipv4"], report["ipv6"] = families.v4, families.v6
+		heartbeat()
+		check(families.v4 && families.v6)
+	}
+	put("/api/nodes/"+formatID(first), map[string]any{"address": "2001:db8::2"}, 200)
+	for _, ipv6 := range []bool{true, false} {
+		report["ipv4"], report["ipv6"] = !ipv6, ipv6
+		heartbeat()
+		check(ipv6)
+	}
+	put("/api/nodes/"+formatID(first), map[string]any{"address": "192.0.2.1", "ipv6_enabled": true, "ipv6_address": "2001:db8::1"}, 200)
 	for _, ipv4 := range []bool{true, false} {
 		report["ipv4"], report["ipv6"] = ipv4, !ipv4
 		heartbeat()
@@ -109,6 +123,16 @@ func TestHY2ManagedRangesAndSubscription(t *testing.T) {
 		if strings.Count(clash, "30000-30999") != 1 {
 			t.Fatal("only the confirmed family should receive a range")
 		}
+	}
+	// Only IPv6 is confirmed. The explicitly designated IPv6 entry can hop
+	// even though the primary hostname still needs IPv4 confirmation.
+	put("/api/nodes/"+formatID(first), map[string]any{"address": "hy.example.com", "ipv6_address": "hy6.example.com"}, 200)
+	report["ipv4"], report["ipv6"] = false, true
+	heartbeat()
+	_, shared := e.do(t, "GET", fmt.Sprintf("/api/nodes/%d/share?user_id=%d", first, user), nil, cookie)
+	links := jsonMap(t, shared)["links"].([]any)
+	if len(links) != 2 || strings.Contains(links[0].(string), "mport=") || !strings.Contains(links[1].(string), "mport=30000-30999") {
+		t.Fatalf("wrong address families for shared links: %v", links)
 	}
 	put("/api/nodes/"+formatID(first), map[string]any{"port": 444}, 200)
 	check(false)

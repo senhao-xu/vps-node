@@ -300,9 +300,17 @@ func (h *Handler) renderableSubscriptionNode(n repo.Node, backend string) (subsc
 	}
 	if n.Protocol == repo.ProtocolHysteria2 && backend != "manual" {
 		if rule, ok := managedHop(n.ID, n.Port, settings); ok {
-			primary, ipv6 := h.hopping.ready(n.ServerID, backend, rule)
-			if ip := net.ParseIP(n.Address); ip != nil && ip.To4() == nil {
-				primary = ipv6
+			ipv4, ipv6 := h.hopping.ready(n.ServerID, backend, rule)
+			// A hostname carries no address family, so both families must be
+			// confirmed before its link advertises hopping. An IP literal
+			// follows its own family. An explicit ipv6_address is always the
+			// IPv6 target per the API contract.
+			primary := ipv4 && ipv6
+			if ip := net.ParseIP(n.Address); ip != nil {
+				primary = ipv4
+				if ip.To4() == nil {
+					primary = ipv6
+				}
 			}
 			if n.IPv6Enabled && primary != ipv6 {
 				node.IPv6Settings = maps.Clone(settings)

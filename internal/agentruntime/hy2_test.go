@@ -258,3 +258,93 @@ func TestHY2StopRetriesAfter403CleanupFailure(t *testing.T) {
 		t.Fatalf("settled 403 cleanup ran again: calls=%d", calls)
 	}
 }
+
+func TestHY2RestartForbiddenPollClearsStaleRules(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(code)
+			}))
+			defer srv.Close()
+			client, err := agentclient.New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loop := newTestLoop(t, client, &stubKernel{}, nil)
+			loop.cfg.ServerID = 7
+			now := time.Now()
+			loop.now = func() time.Time { return now }
+			calls := 0
+			loop.hops.sync = func(_ context.Context, id int64, cfg agentclient.HopConfig) agentclient.HopStatus {
+				if id != 7 || cfg.Backend != "manual" || len(cfg.Rules) != 0 {
+					t.Fatalf("unexpected cleanup for server %d: %+v", id, cfg)
+				}
+				calls++
+				if calls == 1 {
+					return agentclient.HopStatus{Error: "clear failed"}
+				}
+				return agentclient.HopStatus{Backend: cfg.Backend}
+			}
+			for _, want := range []int{1, 1, 2, 2, 2} {
+				loop.syncPass(t.Context())
+				if calls != want || !loop.forceApply || (loop.hops.status.Error != "") != (want == 1) {
+					t.Fatalf("cleanup calls=%d want=%d status=%+v", calls, want, loop.hops.status)
+				}
+				now = now.Add(30 * time.Second)
+			}
+		})
+	}
+}
+
+func TestHY2AppliedRulesKeepRefreshingDuringApplyFailures(t *testing.T) {
+	applied := agentclient.HopRule{NodeID: 9, Start: 20000, End: 20999, Port: 443}
+	replacement := agentclient.HopRule{NodeID: 9, Start: 21000, End: 21999, Port: 443}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rule, revision := applied, 5
+		if r.URL.Query().Get("version") == "5" {
+			rule, revision = replacement, 6
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"status": "updated", "revision": revision,
+			"config":         map[string]any{"singbox": json.RawMessage(`{"inbounds":[{"type":"hysteria2","tag":"hysteria2-9","listen_port":443}]}`)},
+			"hy2_forwarding": agentclient.HopConfig{Backend: "auto", Rules: []agentclient.HopRule{rule}},
+		})
+	}))
+	defer srv.Close()
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel := &stubKernel{}
+	loop := newTestLoop(t, client, kernel, nil)
+	now := time.Now()
+	loop.now = func() time.Time { return now }
+	var synced []agentclient.HopRule
+	loop.hops.sync = func(_ context.Context, _ int64, cfg agentclient.HopConfig) agentclient.HopStatus {
+		synced = append(synced, cfg.Rules...)
+		if len(synced) == 2 {
+			return agentclient.HopStatus{Error: "port busy"}
+		}
+		return agentclient.HopStatus{Backend: cfg.Backend, Rules: cfg.Rules, IPv4: true}
+	}
+	loop.syncPass(t.Context())
+	kernel.failTimes = 3
+	// After three failed starts the retry delay exceeds the refresh interval.
+	for range 3 {
+		now = now.Add(time.Minute)
+		loop.syncPass(t.Context())
+		if len(synced) == 2 && loop.hops.status.Error == "" {
+			t.Fatal("refresh failure must invalidate the last success")
+		}
+	}
+	now = now.Add(time.Minute)
+	loop.syncPass(t.Context())
+	if loop.state.AppliedRevision != 5 || !slices.Equal(synced, []agentclient.HopRule{applied, applied, applied, applied, applied}) {
+		t.Fatalf("wrong rules during backoff: revision=%d synced=%+v", loop.state.AppliedRevision, synced)
+	}
+	now = now.Add(time.Minute)
+	loop.syncPass(t.Context())
+	if loop.state.AppliedRevision != 6 || len(synced) != 6 || synced[5] != replacement {
+		t.Fatalf("new rules missing after recovery: %+v", synced)
+	}
+}

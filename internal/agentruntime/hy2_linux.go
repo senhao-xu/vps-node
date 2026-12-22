@@ -3,6 +3,7 @@ package agentruntime
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -11,31 +12,68 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/mdlayher/netlink"
 	"github.com/sagernet/nftables"
 	"golang.org/x/sys/unix"
 
 	"vps-node/internal/agentclient"
 )
 
-func ephemeralPortRange() (int, int) {
-	data, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+// INET_DIAG_BC_AUTO checks how a port was bound, even when a fixed
+// listener and auto-assigned UDP relay sockets share the same port range.
+func boundUDPPorts() (map[int]bool, error) {
+	conn, err := netlink.Dial(unix.NETLINK_SOCK_DIAG, nil)
 	if err != nil {
-		return 32768, 60999
+		return nil, err
 	}
-	fields := strings.Fields(string(data))
-	if len(fields) != 2 {
-		return 32768, 60999
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		return nil, err
 	}
-	lo, err1 := strconv.Atoi(fields[0])
-	hi, err2 := strconv.Atoi(fields[1])
-	if err1 != nil || err2 != nil || lo < 1 || hi > 65535 || lo > hi {
-		return 32768, 60999
+
+	// linux/inet_diag.h: an explicitly bound port skips the JMP and lands
+	// exactly at the end (accept). An automatic bind jumps past it (reject).
+	const (
+		inetDiagReqV2Size   = 56
+		inetDiagReqBytecode = 1
+		inetDiagBCAuto      = 6
+		inetDiagBCJump      = 1
+	)
+	filter := []byte{inetDiagBCAuto, 4, 0, 0, inetDiagBCJump, 4, 0, 0}
+	binary.NativeEndian.PutUint16(filter[2:4], 8)
+	binary.NativeEndian.PutUint16(filter[6:8], 8)
+	attrs, err := netlink.MarshalAttributes([]netlink.Attribute{{Type: inetDiagReqBytecode, Data: filter}})
+	if err != nil {
+		return nil, err
 	}
-	return lo, hi
+	req := make([]byte, inetDiagReqV2Size)
+	req[1] = unix.IPPROTO_UDP
+	binary.NativeEndian.PutUint32(req[4:8], 1<<unix.BPF_TCP_CLOSE) // unconnected UDP
+	req = append(req, attrs...)
+	busy := make(map[int]bool)
+	for _, family := range []byte{unix.AF_INET, unix.AF_INET6} {
+		req[0] = family
+		messages, err := conn.Execute(netlink.Message{
+			Header: netlink.Header{Type: unix.SOCK_DIAG_BY_FAMILY, Flags: netlink.Request | netlink.Dump},
+			Data:   req,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, msg := range messages {
+			if len(msg.Data) < 6 || msg.Header.Flags&netlink.DumpInterrupted != 0 {
+				return nil, errors.New("incomplete UDP socket dump")
+			}
+			port := binary.BigEndian.Uint16(msg.Data[4:6]) // inet_diag_msg.id.idiag_sport
+			busy[int(port)] = true
+		}
+	}
+	return busy, nil
 }
 
-func parseBusyUDPPorts(r io.Reader, ephemeralLo, ephemeralHi int, busy map[int]bool) error {
+func parseBusyUDPPorts(r io.Reader, busy map[int]bool) error {
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
@@ -47,32 +85,28 @@ func parseBusyUDPPorts(r io.Reader, ephemeralLo, ephemeralHi int, busy map[int]b
 			continue
 		}
 		if port, err := strconv.ParseUint(raw, 16, 16); err == nil {
-			p := int(port)
-			if p >= ephemeralLo && p <= ephemeralHi {
-				continue
-			}
-			busy[p] = true
+			busy[int(port)] = true
 		}
 	}
 	return scanner.Err()
 }
 
-// Check non-ephemeral unconnected UDP sockets in our network namespace.
-// Unconnected outbound sockets (including sing-box UDP relay, QUIC, and DNS)
-// bind ephemeral ports in state 07 and their replies match conntrack before
-// nat/PREROUTING, so they must not tear down active hopping rules.
 func busyUDPPorts() (map[int]bool, error) {
+	if ports, err := boundUDPPorts(); err == nil {
+		return ports, nil
+	}
+	// Without UDP diagnostics, /proc cannot distinguish explicit binds from
+	// automatic ones. Protect listeners even inside ip_local_port_range.
 	busy := map[int]bool{}
-	ephemeralLo, ephemeralHi := ephemeralPortRange()
 	for _, file := range []string{"/proc/net/udp", "/proc/net/udp6"} {
 		f, err := os.Open(file)
-		if errors.Is(err, os.ErrNotExist) {
+		if file == "/proc/net/udp6" && errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		err = parseBusyUDPPorts(f, ephemeralLo, ephemeralHi, busy)
+		err = parseBusyUDPPorts(f, busy)
 		f.Close()
 		if err != nil {
 			return nil, err
@@ -182,9 +216,7 @@ func clearUnusedHops(ctx context.Context, id int64, keep string) error {
 			present, e := hasLegacyNAT(ipv6)
 			if present {
 				bin := iptablesBinary(ctx, "iptables-legacy", ipv6)
-				if _, lookErr := exec.LookPath(bin); lookErr == nil {
-					e = syncIPTables(ctx, bin, id, nil)
-				}
+				e = syncIPTables(ctx, bin, id, nil)
 			}
 			err = errors.Join(err, e)
 		}
@@ -271,6 +303,12 @@ func applyHopTables(ctx context.Context, id int64, backend string, rules []agent
 			status, keep = candidate, mode
 		}
 		failure = errors.Join(failure, err)
+	}
+	// A partial iptables update keeps this backend. Its failed family may
+	// still redirect the previous revision's ports after a failed restore.
+	if keep != "" && ipv6 && status.IPv4 != status.IPv6 {
+		bin := iptablesBinary(ctx, keep, !status.IPv6)
+		failure = errors.Join(failure, syncIPTables(ctx, bin, id, nil))
 	}
 	// A failed switch must still retire old redirects, including deleted nodes.
 	if cleanupErr := clearUnusedHops(ctx, id, keep); cleanupErr != nil {

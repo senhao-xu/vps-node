@@ -1102,10 +1102,16 @@ header is always recomputed from the database on every request, including cache 
 render failures) are never cached.
 
 A node with `ipv6_enabled` and a non-empty `ipv6_address` different from `address` renders a
-second entry named `{name}-v6` whose host is `ipv6_address`; `port`, protocol parameters and
-credentials are identical to the primary entry. Both entries share the node's single inbound, so
+second entry named `{name}-v6` whose host is `ipv6_address`. Both entries share the same
+listener port, credentials and inbound, so
 traffic and visit logs stay attributed to that node (the visit `client_ip` distinguishes the
 families).
+
+Subscriptions and share links advertise managed HY2 hopping only for confirmed address
+families. A primary IP literal uses its own family. A primary hostname requires both IPv4
+and IPv6 confirmation because clients may resolve it to either family. The separate
+`ipv6_address` entry uses IPv6 confirmation even when its host is a domain. Manual ranges
+are published immediately.
 
 Protocol credentials: a `socks` node renders `socks://<base64url("u-<user id>:<user uuid>")>@host:port#<name>`
 under `flag=general` and `{ type: socks5, username: "u-<user id>", password: "<user uuid>", udp: true }`

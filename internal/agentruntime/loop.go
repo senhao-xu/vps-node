@@ -515,14 +515,10 @@ func (l *Loop) syncPass(ctx context.Context) {
 	if err != nil {
 		var apiErr *agentclient.APIError
 		if errors.As(err, &apiErr) && (apiErr.Status == 401 || apiErr.Status == 403) {
-			if !force {
-				l.stopHops()
-				l.mu.Lock()
-				l.forceApply = true
-				l.mu.Unlock()
-			} else {
-				l.refreshHops(ctx, false)
-			}
+			l.clearHops(!force || l.hops.desired == nil)
+			l.mu.Lock()
+			l.forceApply = true
+			l.mu.Unlock()
 		} else {
 			l.refreshHops(ctx, false)
 		}
@@ -558,6 +554,7 @@ func (l *Loop) syncPass(ctx context.Context) {
 		l.mu.Unlock()
 		l.logger.Debug("skipping failed config revision during backoff",
 			"revision", resp.Revision, "retry_after", retryAfter)
+		l.refreshHops(ctx, false)
 		return
 	}
 	l.mu.Unlock()
@@ -586,6 +583,8 @@ func (l *Loop) syncPass(ctx context.Context) {
 		l.mu.Unlock()
 		l.logger.Error("start embedded sing-box failed; backing off retries for this revision",
 			"revision", resp.Revision, "backoff", backoff.String(), "error", err)
+		// Keep checking the running revision until the replacement starts.
+		l.refreshHops(ctx, false)
 		return
 	}
 

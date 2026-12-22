@@ -1,6 +1,7 @@
 package agentruntime
 
 import (
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sagernet/nftables"
+	"golang.org/x/sys/unix"
 
 	"vps-node/internal/agentclient"
 )
@@ -80,6 +82,35 @@ func TestHY2NativeNamespace(t *testing.T) {
 	if _, err := c.ListTableOfFamily(table.Name, table.Family); err == nil {
 		t.Fatal("table survived cleanup")
 	}
+}
+
+func TestHY2BusyPortNamespace(t *testing.T) {
+	requireHopNamespace(t)
+	pid := hopPeer(t)
+	t.Cleanup(func() {
+		if err := syncNFTables(789, nil); err != nil {
+			t.Error(err)
+		}
+	})
+	conflict := agentclient.HopRule{NodeID: 1, Start: 51800, End: 51900, Port: 1443}
+	other := agentclient.HopRule{NodeID: 2, Start: 22000, End: 22010, Port: 2443}
+	cfg := agentclient.HopConfig{Backend: "nftables", Rules: []agentclient.HopRule{conflict, other}}
+	if status := syncHops(t.Context(), 789, cfg); len(status.Rules) != 2 || status.Error != "" {
+		t.Fatal(status)
+	}
+
+	// A fixed service starts inside a range that was already forwarded.
+	service, err := net.ListenUDP("udp4", &net.UDPAddr{Port: 51820})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := syncHops(t.Context(), 789, cfg)
+	service.Close()
+	if !strings.Contains(status.Error, "51820") || len(status.Rules) != 1 || status.Rules[0] != other {
+		t.Fatalf("expected only the conflicting redirect to be retired: %+v", status)
+	}
+	testRedirect(t, pid, "192.0.2.1", 51820, 51820)
+	testRedirect(t, pid, "192.0.2.1", 22000, 2443)
 }
 
 func TestHY2IPTablesNamespace(t *testing.T) {
@@ -239,25 +270,56 @@ s.sendto(b"test",(ip,int(sys.argv[2])))`
 	}
 }
 
-func TestHY2ParseBusyUDPPortsSkipsEphemeralAndConnected(t *testing.T) {
-	// 0x4E20 = 20000 (non-ephemeral, state 07 -> busy)
-	// 0x9000 = 36864 (inside default 32768-60999 ephemeral range, state 07 -> ignored)
-	// 0x2710 = 10000 (non-ephemeral, state 01 connected -> ignored)
+func TestHY2BoundUDPPortsDistinguishesAutomaticAndExplicitBinds(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		t.Run(host, func(t *testing.T) {
+			auto, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(host)})
+			if err != nil {
+				t.Skipf("loopback UDP unavailable: %v", err)
+			}
+			addr := auto.LocalAddr().(*net.UDPAddr)
+			ports, err := boundUDPPorts()
+			auto.Close()
+			if errors.Is(err, unix.EPROTONOSUPPORT) || errors.Is(err, unix.EAFNOSUPPORT) ||
+				errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+				t.Skipf("UDP diagnostics unavailable: %v", err)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ports[addr.Port] {
+				t.Fatalf("automatically bound UDP port %d marked busy", addr.Port)
+			}
+			fixed, err := net.ListenUDP("udp", addr)
+			if err != nil {
+				t.Fatalf("rebind %s: %v", addr, err)
+			}
+			defer fixed.Close()
+			ports, err = boundUDPPorts()
+			if err != nil || !ports[addr.Port] {
+				t.Fatalf("explicit listener on %s missed: %v", addr, err)
+			}
+		})
+	}
+}
+
+func TestHY2ProcFallbackProtectsHighPortsAndSkipsConnected(t *testing.T) {
 	sample := strings.Join([]string{
 		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops",
 		"   0: 00000000:4E20 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 1 2 00000000 0",
-		"   1: 00000000:9000 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 2 2 00000000 0",
+		"   1: 00000000:CA6C 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 2 2 00000000 0",
 		"   2: 0100007F:2710 08080808:0035 01 00000000:00000000 00:00000000 00000000     0        0 3 2 00000000 0",
 	}, "\n")
 	busy := map[int]bool{}
-	if err := parseBusyUDPPorts(strings.NewReader(sample), 32768, 60999, busy); err != nil {
+	if err := parseBusyUDPPorts(strings.NewReader(sample), busy); err != nil {
 		t.Fatal(err)
 	}
 	if !busy[20000] {
 		t.Fatal("non-ephemeral listening UDP port 20000 should be busy")
 	}
-	if busy[36864] {
-		t.Fatal("ephemeral unconnected UDP port 36864 must not be marked busy")
+	rule := agentclient.HopRule{NodeID: 9, Start: 51800, End: 51900, Port: 443}
+	if active, err := availableHops([]agentclient.HopRule{rule}, busy); err == nil || len(active) > 0 {
+		t.Fatal("range containing the UDP listener on port 51820 must be rejected")
 	}
 	if busy[10000] {
 		t.Fatal("connected UDP port 10000 must not be marked busy")

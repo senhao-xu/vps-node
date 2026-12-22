@@ -57,9 +57,10 @@ const props = withDefaults(
   defineProps<{
     open: boolean
     serverId?: number
+    presetServer?: Server
     node?: NodeBrief | null
   }>(),
-  { node: null, serverId: undefined },
+  { node: null, serverId: undefined, presetServer: undefined },
 )
 
 const emit = defineEmits<{
@@ -129,6 +130,7 @@ const loadingServers = ref(false)
 const selectedServer = computed<Server | null>(() => {
   const id = props.serverId ?? serverChoice.value
   if (id === null || id === undefined) return null
+  if (props.presetServer?.id === id) return props.presetServer
   return servers.value.find((server) => server.id === id) ?? null
 })
 const serverV4 = computed(() => (selectedServer.value ? selectedServer.value.ip || selectedServer.value.observed_ip : ''))
@@ -143,7 +145,7 @@ const nodeServer = ref<ServerRef | null>(null)
 const activeServer = computed<ServerRef | null>(() => (
   isEdit.value ? nodeServer.value : selectedServer.value
 ))
-const serverHy2Backend = computed(() => activeServer.value?.hy2_backend ?? 'auto')
+const serverHy2Backend = computed(() => activeServer.value?.hy2_backend)
 
 watch(serverHy2Backend, (next, prev) => {
   // 创建节点时从 manual 服务器切到自动/指定后端服务器，若已手填范围则转为 custom，避免被锁为“已分配范围”。
@@ -197,7 +199,9 @@ watch(
     originalSettings.value = null
     if (isEdit.value && props.node) {
       void loadNodeDetail(props.node.id)
-    } else if (!isEdit.value) {
+    } else if (props.presetServer && props.presetServer.id === props.serverId) {
+      address.value = serverV4.value
+    } else {
       void loadServers()
     }
   },
@@ -372,6 +376,7 @@ async function loadNodeDetail(nodeId: number) {
 
 async function loadServers() {
   const session = sessionSeq
+  servers.value = []
   loadingServers.value = true
   try {
     const result = await fetchAllPages((page) => listServers({ page, pageSize: 100 }))
@@ -409,6 +414,18 @@ function parseList(raw: string): string[] {
 }
 
 const tagsPayload = computed(() => parseList(tags.value))
+
+const submittedHopMode = computed<Hy2HopMode>(() => {
+  if (!hy2HopOpen.value) return 'manual'
+  if (serverHy2Backend.value !== 'manual') return hy2HopMode.value
+
+  // 服务器临时改为手动管理时，保留已有节点的托管方式，直到用户修改范围或关闭跳跃。
+  const saved = originalSettings.value
+  const range = hy2HopInterval.value.trim()
+  if (needsNewSettings.value || range !== (saved?.hop_interval ?? '')) return 'manual'
+  if (!range && status.value !== 'disabled') return 'manual'
+  return saved?.hop_mode ?? 'manual'
+})
 
 const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
   if (isEdit.value && !detailLoaded.value) return undefined
@@ -469,9 +486,7 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
     payload.obfs = obfs
 
     // 关闭跳跃显式提交 manual + 空范围，确保后端清理已保存的转发配置。
-    // 服务器为 manual 时节点只能是手动转发，但范围仍然要下发到订阅。
-    const hopMode = serverHy2Backend.value === 'manual' ? 'manual' : hy2HopMode.value
-    payload.hop_mode = hy2HopOpen.value ? hopMode : 'manual'
+    payload.hop_mode = submittedHopMode.value
     payload.hop_interval = hy2HopOpen.value ? hy2HopInterval.value.trim() : ''
     if (tlsCertificate.value) payload.certificate = tlsCertificate.value
     if (tlsPrivateKey.value) payload.private_key = tlsPrivateKey.value
@@ -541,7 +556,7 @@ const validationMessage = computed(() =>
     hy2Down: hy2Down.value,
     hy2ObfsPassword: hy2ObfsPassword.value,
     hy2HopOpen: hy2HopOpen.value,
-    hy2HopMode: hy2HopMode.value,
+    hy2HopMode: submittedHopMode.value,
     hy2HopInterval: hy2HopInterval.value,
     tlsServerName: tlsServerName.value,
     tlsCertificate: tlsCertificate.value,

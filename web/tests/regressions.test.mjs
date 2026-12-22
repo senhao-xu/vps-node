@@ -305,16 +305,88 @@ test('custom hopping validates the range and auto keeps an allocated range on ed
   assert.equal(ui.validationMessage.value, '')
 })
 
-test('a manual server forces manual mode for both validation and payload', t => {
-  const ui = hy2Form(t)
-  ui.isEdit.value = ui.detailLoaded.value = true
-  ui.protocol.value = 'hysteria2'
-  ui.nodeServer.value = { ...hy2Server, hy2_backend: 'manual' }
-  ui.applyNodeSettings({ tls: { server_name: 'example.com' }, hop_mode: 'auto', hop_interval: '30000-30999' })
-  assert.equal(ui.settingsPayload.value.hop_mode, 'manual')
-  assert.equal(ui.settingsPayload.value.hop_interval, '30000-30999')
-  ui.hy2HopInterval.value = ''
+const manualServer = { ...hy2Server, hy2_backend: 'manual', ip: '192.0.2.2' }
+
+test('editing only the name on a manual server preserves managed hopping until the range changes', async t => {
+  for (const mode of ['auto', 'custom']) {
+    const settings = { hop_mode: mode, hop_interval: '30000-30999' }
+    const updates = []
+    const ui = hy2Form(t, {
+      getNode: async () => ({ protocol: 'hysteria2', server: manualServer, settings }),
+      updateNode: async (_, data) => updates.push(data),
+    }, ['loadNodeDetail', 'submit'])
+    await ui.loadNodeDetail(1)
+    ui.name.value = 'renamed'
+    await ui.submit()
+    assert.equal(updates[0].settings.hop_mode, mode)
+    assert.equal(updates[0].settings.hop_interval, settings.hop_interval)
+
+    ui.hy2HopInterval.value = '31000-31999'
+    assert.equal(ui.settingsPayload.value.hop_mode, 'manual')
+    ui.hy2HopInterval.value = ''
+    assert.equal(ui.validationMessage.value, '手动端口跳跃需要填写端口范围')
+    ui.hy2HopInterval.value = settings.hop_interval
+    ui.hy2HopOpen.value = false
+    assert.equal(ui.settingsPayload.value.hop_mode, 'manual')
+    assert.equal(ui.settingsPayload.value.hop_interval, '')
+  }
+})
+
+test('a disabled auto copy on a manual server needs a range only when enabled', async t => {
+  const ui = hy2Form(t, {
+    getNode: async () => ({ protocol: 'hysteria2', server: manualServer, settings: { hop_mode: 'auto' } }),
+  }, ['loadNodeDetail', 'status'])
+  ui.status.value = 'disabled'
+  await ui.loadNodeDetail(1)
+  assert.equal(ui.settingsPayload.value.hop_mode, 'auto')
+  assert.equal(ui.validationMessage.value, '')
+  ui.status.value = 'active'
   assert.equal(ui.validationMessage.value, '手动端口跳跃需要填写端口范围')
+})
+
+test('creating a hopping node uses the preset server and guards against missing backend data', async t => {
+  const servers = deferred()
+  const creates = []
+  const ui = hy2Form(t, {
+    fetchAllPages: () => servers.promise,
+    createNode: async data => creates.push(data),
+  }, ['submit', 'tlsServerName', 'tlsCertificate', 'tlsPrivateKey'])
+  ui.props.node = null
+  ui.props.serverId = manualServer.id
+  async function reopen() {
+    ui.props.open = false
+    await tick()
+    ui.props.open = true
+    await tick()
+    ui.protocol.value = 'hysteria2'
+    ui.name.value = 'new'
+    ui.port.value = 443
+    ui.tlsServerName.value = 'example.com'
+    ui.tlsCertificate.value = 'certificate'
+    ui.tlsPrivateKey.value = 'key'
+    ui.hy2HopOpen.value = true
+  }
+
+  await reopen()
+  ui.address.value = 'example.com'
+  await ui.submit()
+  assert.equal(creates.length, 0)
+  assert.match(ui.validationMessage.value, /HY2 转发信息/)
+  servers.reject(new Error('list failed'))
+  await tick()
+  assert.match(ui.validationMessage.value, /HY2 转发信息/)
+  ui.hy2HopOpen.value = false
+  assert.equal(ui.validationMessage.value, '')
+
+  ui.props.presetServer = manualServer
+  await reopen()
+  assert.equal(ui.address.value, manualServer.ip)
+  assert.equal(ui.validationMessage.value, '手动端口跳跃需要填写端口范围')
+  ui.hy2HopInterval.value = '30000-30999'
+  await ui.submit()
+  assert.equal(creates.length, 1)
+  assert.equal(creates[0].server_id, manualServer.id)
+  assert.equal(creates[0].settings.hop_mode, 'manual')
 })
 
 test('Hysteria2Section resets hopping only from the explicit toggle event', () => {
@@ -497,7 +569,7 @@ test('submit() validates through the real validateNodeForm and emits saved on su
   assert.deepEqual(ui.emitted, [['saved'], ['close']])
 })
 
-function loadModule(relPath) {
+function loadModule(relPath, mocks = {}) {
   // Loads a real src module (e.g. 'utils/clipboard' or
   // 'components/node-form/validation') so tests can inject production logic
   // where a component's sandboxed body expects an import. The module's own
@@ -509,6 +581,7 @@ function loadModule(relPath) {
   }).outputText
   const exports = {}
   const requireFromSrc = specifier => {
+    if (Object.hasOwn(mocks, specifier)) return mocks[specifier]
     if (!specifier.startsWith('@/')) {
       throw new Error(`regression sandbox: cannot resolve import '${specifier}' in ${relPath}.ts — mock it instead`)
     }
@@ -3090,4 +3163,66 @@ test('template and guard regression invariants stay intact', () => {
   assert.match(warp, /role="region"\s+tabindex="0"\s+aria-label="WARP 账户列表"/)
   assert.doesNotMatch(warp, /min-width: 11\d\dpx/)
   assert.doesNotMatch(warp, /\.probe-cell \{[^}]*min-width/)
+})
+
+function serverDetailKeyPage(t, { getServer, getAgentKey, generateAgentKey }) {
+  const { useServerDetailData } = loadModule('composables/useServerDetailData', {
+    vue: { ref, onUnmounted: () => {} },
+    '@/api/servers': { getServer, getAgentKey },
+    '@/api/visits': {},
+    '@/api/http': { errorMessage: err => String(err) },
+  })
+  const ui = component(t, '../pages/ServerDetailPage', {}, {
+    useServerDetailData,
+    useRoute: () => ({ params: { id: '1' }, query: {} }),
+    useRouter: () => ({}),
+    useToastStore: () => ({ show: () => {} }),
+    onMounted: () => {},
+    generateAgentKey,
+  }, [
+    'server', 'agentKey', 'agentKeyError', 'agentKeyLoading', 'loadAgentKey', 'load',
+    'showResetKeyConfirm', 'rotateAgentKey', 'error',
+  ])
+  ui.server.value = { id: 1, hy2_status: { backend: 'nftables', ipv4: true }, hy2_rules: [{ node_id: 1 }] }
+  return ui
+}
+
+for (const action of ['generate', 'reset']) {
+  test(`Agent Key ${action} clears HY2 status even if stale reads finish late and refresh fails`, async t => {
+    const staleDetail = deferred()
+    const staleKey = deferred()
+    const refresh = deferred()
+    const reads = [staleDetail, refresh]
+    const ui = serverDetailKeyPage(t, {
+      getServer: () => reads.shift().promise,
+      getAgentKey: () => staleKey.promise,
+      generateAgentKey: async () => ({ agent_key: 'new-key' }),
+    })
+    ui.showResetKeyConfirm.value = action === 'reset'
+    const pending = [ui.load(), ui.loadAgentKey()]
+    await ui.rotateAgentKey(action)
+    assert.equal(ui.showResetKeyConfirm.value, false)
+    assert.equal(ui.server.value.hy2_status, undefined)
+    assert.equal(ui.server.value.hy2_rules.length, 1)
+    assert.equal(ui.agentKey.value, 'new-key')
+    assert.equal(ui.agentKeyLoading.value, false)
+
+    staleDetail.resolve({ id: 1, hy2_status: { ipv4: true } })
+    staleKey.resolve({ agent_key: 'old-key' })
+    await Promise.all(pending)
+    refresh.reject(new Error('refresh failed'))
+    await tick()
+    assert.match(ui.error.value, /refresh failed/)
+    assert.equal(ui.agentKey.value, 'new-key')
+    assert.equal(ui.server.value.hy2_status, undefined)
+  })
+}
+
+test('a failed Agent Key rotation keeps the last HY2 report', async t => {
+  const ui = serverDetailKeyPage(t, {
+    generateAgentKey: async () => { throw new Error('rotation failed') },
+  })
+  await ui.rotateAgentKey('reset')
+  assert.equal(ui.server.value.hy2_status.ipv4, true)
+  assert.match(ui.agentKeyError.value, /rotation failed/)
 })

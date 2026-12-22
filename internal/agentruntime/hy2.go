@@ -129,13 +129,17 @@ func (l *Loop) reportHops(status agentclient.HopStatus) {
 }
 
 func (l *Loop) stopHops() {
-	if l.hops.desired == nil {
-		return
+	if l.hops.desired != nil {
+		l.clearHops(true)
 	}
+}
+
+// A rejected first poll must also retire rules left by the previous process.
+// Subsequent polls retry failed cleanup on the regular refresh interval.
+func (l *Loop) clearHops(force bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	l.hops.desired = &agentclient.HopConfig{Backend: "manual"}
 	l.hops.validationErr = nil
-	l.hops.emptySettled = false
-	l.refreshHops(ctx, true)
+	l.refreshHops(ctx, force)
 }

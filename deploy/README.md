@@ -234,6 +234,11 @@ Requirements, all satisfied by the shipped deployment files:
 - Docker: re-run the **Docker install** command from the Server detail page (it removes the old container and image first). If you keep your own Compose file, add `cap_add: [NET_ADMIN]` and `network_mode: host` and recreate the container; a container created from an old image keeps the old binaries until it is recreated. Agents updated through the in-panel **Update Agent** flow alone still need this one-time recreate, because that flow replaces the Agent program inside the volume and leaves the image's base binaries and container capabilities as they were.
 - systemd: re-run the **Binary install** command. It installs the new unit (`CAP_NET_ADMIN`), installs `iptables` when missing and prepares the lock file. If you use a custom unit, add `CAP_NET_ADMIN` to `CapabilityBoundingSet`/`AmbientCapabilities` yourself and make sure `/run/xtables.lock` is writable by the service user.
 
+The Agent skips a hopping range that overlaps a fixed UDP listener, including one inside
+`ip_local_port_range`. On hosts where socket diagnostics are unavailable, the Agent uses
+`/proc/net/udp` and `/proc/net/udp6` and treats every unconnected UDP socket as occupied.
+On these hosts, choose a range outside the ephemeral port range to avoid temporary conflicts.
+
 Cloud security groups still need the UDP range opened; the Agent only manages the host firewall.
 
 Back-route detection probes carrier paths with the system `mtr` (`mtr --tcp --port 80 --report --report-cycles 5 --json <ip>`, raw sockets required). The agent Docker image bundles `mtr`/`mtr-packet` and `agent.docker-compose.yml` grants `cap_add: [NET_RAW, NET_ADMIN]`; the panel-emitted `docker run` command passes `--cap-add NET_RAW --cap-add NET_ADMIN` for the same reason. Binary/systemd installs must install `mtr-tiny` (Debian) or `mtr` (RHEL) themselves; `panel-agent.service` grants `CAP_NET_RAW` so `mtr-packet` can open raw sockets (add it to your own unit's `CapabilityBoundingSet`/`AmbientCapabilities` if you use a custom one). When `mtr` is missing or the capability is absent, only back-route runs fail with an explanatory error — IP/unlock detection and node serving are unaffected.

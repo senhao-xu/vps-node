@@ -20,8 +20,8 @@ export type NodeFormValidationSnapshot = {
   rate: number | null
   tags: string[]
   protocol: Protocol
-  /** 节点所在服务器的 HY2 端口转发管理方式；manual 时节点只能是手动转发。 */
-  serverHy2Backend: Hy2Backend
+  /** 服务器详情或列表尚未加载时为 undefined。 */
+  serverHy2Backend?: Hy2Backend
   ssCipher: string
   needsNewSettings: boolean
   vlessMode: number
@@ -136,6 +136,9 @@ export function validateNodeForm(form: NodeFormValidationSnapshot): string {
       return 'Short ID 必须是偶数长度且不超过 16 位的十六进制字符'
     }
   } else if (form.protocol === 'hysteria2') {
+    if (form.hy2HopOpen && form.serverHy2Backend === undefined) {
+      return '服务器 HY2 转发信息尚未加载，请稍后重试或重新打开表单'
+    }
     for (const raw of [form.hy2Up, form.hy2Down]) {
       const parsed = normaliseOptionalNonNegativeInt(raw)
       if (parsed.present && parsed.value === null) {
@@ -145,7 +148,7 @@ export function validateNodeForm(form: NodeFormValidationSnapshot): string {
     if (form.hy2ObfsPassword.length > 64) return 'obfs 混淆密码最长 64 个字符'
     // 关闭跳跃时范围不提交；auto 模式由后端分配，允许留空。
     const hop = form.hy2HopOpen ? form.hy2HopInterval.trim() : ''
-    const hopMode = form.serverHy2Backend === 'manual' ? 'manual' : form.hy2HopMode
+    const hopMode = form.hy2HopMode
     if (hop) {
       const match = /^(\d+)-(\d+)$/.exec(hop)
       if (!match) return '端口跳跃格式应为 start-end，例如 30000-40000'
