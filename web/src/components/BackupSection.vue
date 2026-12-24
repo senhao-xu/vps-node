@@ -186,18 +186,18 @@ function cancelOperation() {
 onBeforeUnmount(() => {
   if (canCancel.value) activeController?.abort()
   if (preview.value && !busy.value) {
-    void cancelBackupPreview().catch(() => {})
+    void cancelBackupPreview(preview.value.confirmation).catch(() => {})
   }
   stopTracking()
 })
 
 function clearPreview(notifyServer = false) {
-  const hadPreview = preview.value !== null
+  const confirmation = preview.value?.confirmation ?? ''
   preview.value = null
   confirming.value = false
   adminPassword.value = ''
-  if (notifyServer && hadPreview) {
-    void cancelBackupPreview().catch(() => {})
+  if (notifyServer && confirmation) {
+    void cancelBackupPreview(confirmation).catch(() => {})
   }
 }
 
@@ -356,12 +356,18 @@ async function restore() {
   confirming.value = false
   let safetyPath = ''
   await run(async () => {
+    let keepPreview = false
     try {
       startTracking('restore', 'processing')
       const result = await restoreBackup(password.value, adminPassword.value, confirmation)
+      clearPreview(false)
       password.value = ''
       safetyPath = result.safety_backup
     } catch (cause) {
+      if (cause instanceof ApiError && (cause.status === 403 || cause.status === 429)) {
+        keepPreview = true
+        throw cause
+      }
       if (
         cause instanceof ApiError &&
         cause.code !== 'aborted' &&
@@ -371,7 +377,7 @@ async function restore() {
       }
       throw cause
     } finally {
-      clearPreview(false)
+      if (!keepPreview) clearPreview(false)
     }
   })
   if (safetyPath) emit('restored', safetyPath)
@@ -678,7 +684,7 @@ async function restore() {
       danger
       :loading="busy"
       @confirm="restore"
-      @cancel="!busy && clearPreview(true)"
+      @cancel="!busy && (confirming = false)"
     />
   </section>
 </template>

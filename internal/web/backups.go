@@ -116,11 +116,17 @@ func (operations *backupOperations) takePending(token string, adminID int64, ses
 	return p, true
 }
 
-func (operations *backupOperations) discardPendingForSession(adminID int64, session string) {
+func (operations *backupOperations) discardPendingForSession(adminID int64, session, token string) {
+	if token == "" {
+		return
+	}
 	operations.pendingMu.Lock()
 	defer operations.pendingMu.Unlock()
 	p := operations.pending
-	if p.token == "" || p.adminID != adminID || p.session != session {
+	if p.token == "" ||
+		p.adminID != adminID ||
+		p.session != session ||
+		subtle.ConstantTimeCompare([]byte(p.token), []byte(token)) != 1 {
 		return
 	}
 	if operations.expiryTimer != nil {
@@ -180,9 +186,22 @@ func (handler *Handler) backupRoute(next func(http.ResponseWriter, *http.Request
 		defer cancel()
 		err = next(writer, request.WithContext(ctx))
 		var tooLarge *http.MaxBytesError
+		var incompatible *backup.IncompatibleVersionError
 		switch {
 		case errors.Is(err, backup.ErrTooLarge), errors.As(err, &tooLarge):
 			writeErr(writer, errTooLarge("备份文件或数据量超过上限"))
+		case errors.As(err, &incompatible):
+			if incompatible.FormatVersion != incompatible.ExpectedFormat {
+				writeErr(writer, errValidation(fmt.Sprintf(
+					"备份文件格式版本不受支持（文件格式 v%d，当前面板需要 v%d）",
+					incompatible.FormatVersion, incompatible.ExpectedFormat,
+				)))
+			} else {
+				writeErr(writer, errValidation(fmt.Sprintf(
+					"备份数据结构版本不兼容（文件 schema v%d，当前面板需要 v%d）",
+					incompatible.SchemaVersion, incompatible.ExpectedSchema,
+				)))
+			}
 		case errors.Is(err, backup.ErrInvalid):
 			writeErr(writer, errValidation("备份密码错误、文件损坏或格式不受支持"))
 		case err != nil:
@@ -309,7 +328,11 @@ func (handler *Handler) previewBackup(writer http.ResponseWriter, request *http.
 
 func (handler *Handler) cancelPreviewBackup(writer http.ResponseWriter, request *http.Request) error {
 	ctx := request.Context()
-	handler.backups.discardPendingForSession(adminIDFrom(ctx), sessionHashFrom(ctx))
+	handler.backups.discardPendingForSession(
+		adminIDFrom(ctx),
+		sessionHashFrom(ctx),
+		request.URL.Query().Get("confirmation"),
+	)
 	writer.WriteHeader(http.StatusNoContent)
 	return nil
 }

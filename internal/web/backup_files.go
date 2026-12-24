@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"vps-node/internal/backup"
@@ -56,8 +57,10 @@ func cleanupStagedFiles(directory string) {
 			continue
 		}
 		name := entry.Name()
-		if (len(name) > len(stagedFilePrefix) && name[:len(stagedFilePrefix)] == stagedFilePrefix) ||
-			(len(name) > len(transferFilePrefix) && name[:len(transferFilePrefix)] == transferFilePrefix) {
+		if !strings.HasSuffix(name, ".vnbak") {
+			continue
+		}
+		if strings.HasPrefix(name, stagedFilePrefix) || strings.HasPrefix(name, transferFilePrefix) {
 			_ = os.Remove(filepath.Join(parent, name))
 		}
 	}

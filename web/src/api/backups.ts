@@ -24,8 +24,11 @@ export function previewBackup(
   return requestUpload<BackupPreview>('/api/backups/preview', body, options)
 }
 
-export function cancelBackupPreview(): Promise<void> {
-  return request<void>('/api/backups/preview', { method: 'DELETE' })
+export function cancelBackupPreview(confirmation: string): Promise<void> {
+  return request<void>('/api/backups/preview', {
+    method: 'DELETE',
+    query: { confirmation },
+  })
 }
 
 export function restoreBackup(

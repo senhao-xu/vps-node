@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -30,6 +31,24 @@ var (
 	ErrTooLarge = errors.New("backup size limit exceeded")
 	ErrInvalid  = errors.New("invalid backup or password")
 )
+
+type IncompatibleVersionError struct {
+	FormatVersion  int
+	SchemaVersion  int
+	ExpectedFormat int
+	ExpectedSchema int
+}
+
+func (err *IncompatibleVersionError) Error() string {
+	return fmt.Sprintf(
+		"incompatible backup version: format=%d schema=%d (want format=%d schema=%d)",
+		err.FormatVersion, err.SchemaVersion, err.ExpectedFormat, err.ExpectedSchema,
+	)
+}
+
+func (err *IncompatibleVersionError) Unwrap() error {
+	return ErrInvalid
+}
 
 type Info struct {
 	FormatVersion int              `json:"format_version"`
@@ -183,9 +202,18 @@ func readSnapshot(ctx context.Context, input io.Reader, password string, transac
 	}
 	decoder := json.NewDecoder(bytes.NewReader(scanner.Bytes()))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&manifest) != nil ||
-		manifest.Format != "vps-node" || manifest.FormatVersion != formatVersion || manifest.SchemaVersion != db.SchemaVersion ||
-		len(manifest.Identity) != 32 || len(manifest.PanelVersion) > 256 || manifest.CreatedAt.IsZero() || !validSequences(manifest.Sequences) {
+	if decoder.Decode(&manifest) != nil || manifest.Format != "vps-node" {
+		return Info{}, header{}, ErrInvalid
+	}
+	if manifest.FormatVersion != formatVersion || manifest.SchemaVersion != db.SchemaVersion {
+		return Info{}, header{}, &IncompatibleVersionError{
+			FormatVersion:  manifest.FormatVersion,
+			SchemaVersion:  manifest.SchemaVersion,
+			ExpectedFormat: formatVersion,
+			ExpectedSchema: db.SchemaVersion,
+		}
+	}
+	if len(manifest.Identity) != 32 || len(manifest.PanelVersion) > 256 || manifest.CreatedAt.IsZero() || !validSequences(manifest.Sequences) {
 		return Info{}, header{}, ErrInvalid
 	}
 	tables, err := catalog()

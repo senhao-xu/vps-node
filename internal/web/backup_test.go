@@ -284,14 +284,23 @@ func TestBackupCrossPanelRestore(test *testing.T) {
 	// Another session cannot restore or discard this session's staged preview.
 	otherCookie := target.login(test)
 	restoreBackup(test, target, otherCookie, confirmation, http.StatusConflict)
-	if resp, _ := target.do(test, "DELETE", "/api/backups/preview", nil, otherCookie); resp.StatusCode != http.StatusNoContent {
+	if resp, _ := target.do(test, "DELETE", "/api/backups/preview?confirmation="+confirmation, nil, otherCookie); resp.StatusCode != http.StatusNoContent {
 		test.Fatalf("cancel preview from other session: got %d", resp.StatusCode)
 	}
 	if len(stagedPreviewFiles(test, targetOptions.BackupDir)) != 1 {
 		test.Fatal("other session must not delete caller's staged preview")
 	}
-	// Cancelling preview from the owning session removes the staged file immediately.
-	if resp, _ := target.do(test, "DELETE", "/api/backups/preview", nil, targetCookie); resp.StatusCode != http.StatusNoContent {
+	// Missing or stale confirmation token cannot discard a newer staged preview.
+	for _, cancelPath := range []string{"/api/backups/preview", "/api/backups/preview?confirmation=stale-token"} {
+		if resp, _ := target.do(test, "DELETE", cancelPath, nil, targetCookie); resp.StatusCode != http.StatusNoContent {
+			test.Fatalf("stale cancel preview %s: got %d", cancelPath, resp.StatusCode)
+		}
+		if len(stagedPreviewFiles(test, targetOptions.BackupDir)) != 1 {
+			test.Fatalf("cancel %s must not delete active staged preview", cancelPath)
+		}
+	}
+	// Cancelling preview with the matching confirmation removes the staged file immediately.
+	if resp, _ := target.do(test, "DELETE", "/api/backups/preview?confirmation="+confirmation, nil, targetCookie); resp.StatusCode != http.StatusNoContent {
 		test.Fatalf("cancel preview: got %d", resp.StatusCode)
 	}
 	if leftover := stagedPreviewFiles(test, targetOptions.BackupDir); len(leftover) != 0 {
@@ -376,7 +385,11 @@ func TestBackupCrossPanelRestore(test *testing.T) {
 	}
 	assertMigrated()
 	orphanStaged := filepath.Join(filepath.Dir(targetOptions.BackupDir), ".staged-preview-orphan.vnbak")
+	unrelatedFile := filepath.Join(filepath.Dir(targetOptions.BackupDir), ".staged-preview-keep.txt")
 	if err := os.WriteFile(orphanStaged, []byte("orphan"), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	if err := os.WriteFile(unrelatedFile, []byte("keep"), 0o600); err != nil {
 		test.Fatal(err)
 	}
 	target.ts.Close()
@@ -386,6 +399,9 @@ func TestBackupCrossPanelRestore(test *testing.T) {
 	}
 	if _, err := os.Stat(orphanStaged); !os.IsNotExist(err) {
 		test.Fatalf("expected startup cleanup to remove orphaned staged file, got err=%v", err)
+	}
+	if _, err := os.Stat(unrelatedFile); err != nil {
+		test.Fatalf("startup cleanup must not remove non-.vnbak files: %v", err)
 	}
 	target.ts = httptest.NewServer(handler)
 	test.Cleanup(target.ts.Close)

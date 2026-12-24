@@ -3001,9 +3001,9 @@ test('backup export accepts short and long independent passwords without trimmin
 })
 
 test('changing files, editing passwords and expiry invalidate backup confirmation', async context => {
-  let cancelCalls = 0
+  const cancelled = []
   const ui = backupSection(context, {
-    cancelBackupPreview: async () => { cancelCalls += 1 },
+    cancelBackupPreview: async token => { cancelled.push(token) },
   })
   ui.mode.value = 'restore'
   ui.file.value = { name: 'one.vnbak' }
@@ -3016,11 +3016,11 @@ test('changing files, editing passwords and expiry invalidate backup confirmatio
   assert.equal(ui.confirming.value, false)
   assert.equal(ui.preview.value, null)
   assert.equal(ui.adminPassword.value, '')
-  assert.equal(cancelCalls, 1)
+  assert.deepEqual(cancelled, ['one-time'])
   await ui.submit()
   ui.password.value = 'another password'
   assert.equal(ui.preview.value, null)
-  assert.equal(cancelCalls, 2)
+  assert.deepEqual(cancelled, ['one-time', 'one-time'])
   await ui.submit()
   ui.preview.value.expires_at = '2000-01-01T00:00:00Z'
   ui.adminPassword.value = 'admin'
@@ -3030,11 +3030,20 @@ test('changing files, editing passwords and expiry invalidate backup confirmatio
 })
 
 test('backup restore requires explicit confirmation, prevents duplicate writes and reports the safety path', async context => {
+  const { ApiError } = loadModule('api/http')
   const pending = deferred()
   const requests = []
+  const cancelled = []
+  let failAuthOnce = true
   const ui = backupSection(context, {
+    ApiError,
+    cancelBackupPreview: async token => { cancelled.push(token) },
     restoreBackup(...args) {
       requests.push(args)
+      if (failAuthOnce) {
+        failAuthOnce = false
+        return Promise.reject(new ApiError(403, 'forbidden', '当前管理员密码错误'))
+      }
       return pending.promise
     },
   })
@@ -3042,19 +3051,33 @@ test('backup restore requires explicit confirmation, prevents duplicate writes a
   ui.file.value = { name: 'one.vnbak', size: 1024 }
   ui.password.value = 'long backup password'
   await ui.submit()
-  ui.adminPassword.value = 'admin'
+  ui.adminPassword.value = 'wrong-admin'
   await ui.restore()
   assert.equal(requests.length, 0)
+  // Wrong admin password (403) preserves preview so user can retry without re-uploading.
+  await ui.submit()
+  await ui.restore()
+  assert.match(ui.error.value, /当前管理员密码错误/)
+  assert.equal(ui.adminPassword.value, '')
+  assert.notEqual(ui.preview.value, null)
+  assert.deepEqual(cancelled, [])
+
+  ui.adminPassword.value = 'admin'
   await ui.submit()
   const first = ui.restore()
   await ui.restore()
   assert.equal(ui.busy.value, true)
-  assert.deepEqual(requests, [['long backup password', 'admin', 'one-time']])
+  assert.deepEqual(requests, [
+    ['long backup password', 'wrong-admin', 'one-time'],
+    ['long backup password', 'admin', 'one-time'],
+  ])
   pending.resolve({ safety_backup: '/data/backups/recovery.vnbak' })
   await first
   assert.equal(ui.preview.value, null)
   assert.equal(ui.password.value, '')
   assert.equal(ui.adminPassword.value, '')
+  // Completing a restore must not fire a spurious DELETE /api/backups/preview.
+  assert.deepEqual(cancelled, [])
   assert.deepEqual(ui.emitted.slice(-2), [['busy', false], ['restored', '/data/backups/recovery.vnbak']])
 })
 
@@ -3143,14 +3166,14 @@ test('backup API keeps binary downloads and multipart uploads separate from JSON
   }
   assert.equal(await (await client.exportBackup('backup', 'admin')).text(), 'ciphertext')
   await client.previewBackup(file, 'backup')
-  await client.cancelBackupPreview()
+  await client.cancelBackupPreview('ticket')
   await client.restoreBackup('backup', 'admin', 'ticket')
   assert.deepEqual(
     requests.map(request => `${request.method} ${request.url}`),
     [
       'POST https://panel.example/api/backups/export',
       'POST https://panel.example/api/backups/preview',
-      'DELETE https://panel.example/api/backups/preview',
+      'DELETE https://panel.example/api/backups/preview?confirmation=ticket',
       'POST https://panel.example/api/backups/restore',
     ],
   )
@@ -3265,7 +3288,7 @@ test('template and guard regression invariants stay intact', () => {
   assert.match(settings, /<BackupSection\s+v-else-if="activeSection === 'backup'"/)
   assert.match(settings, /v-if="activeSection !== 'warp' && activeSection !== 'backup'"/)
   const backup = readFileSync(new URL('../src/components/BackupSection.vue', import.meta.url), 'utf8')
-  assert.match(backup, /<ConfirmDialog\s+:open="confirming"[\s\S]*@confirm="restore"/)
+  assert.match(backup, /<ConfirmDialog\s+:open="confirming"[\s\S]*@confirm="restore"[\s\S]*@cancel="!busy && \(confirming = false\)"/)
 
   const warp = readFileSync(new URL('../src/components/WarpAccountsSection.vue', import.meta.url), 'utf8')
   assert.match(warp, /@cancel="confirmDelete = null"/)

@@ -256,13 +256,17 @@ func TestSnapshotRejectsVersionMismatch(test *testing.T) {
 			}
 
 			ctx := test.Context()
-			if _, err := Preview(ctx, bytes.NewReader(modified.Bytes()), testPassword); !errors.Is(err, ErrInvalid) {
-				test.Errorf("preview: expected ErrInvalid, got %v", err)
+			_, err = Preview(ctx, bytes.NewReader(modified.Bytes()), testPassword)
+			var incompatible *IncompatibleVersionError
+			if !errors.Is(err, ErrInvalid) || !errors.As(err, &incompatible) ||
+				incompatible.FormatVersion != version.format || incompatible.SchemaVersion != version.schema ||
+				incompatible.ExpectedFormat != formatVersion || incompatible.ExpectedSchema != db.SchemaVersion {
+				test.Errorf("preview: expected IncompatibleVersionError(format=%d schema=%d), got %v", version.format, version.schema, err)
 			}
 			destination := testDatabase(test)
 			execute(test, destination, `INSERT INTO settings VALUES('subscribe_name','target',1)`)
-			if _, err := Restore(ctx, destination, key, &modified, testPassword); !errors.Is(err, ErrInvalid) {
-				test.Errorf("restore: expected ErrInvalid, got %v", err)
+			if _, err := Restore(ctx, destination, key, &modified, testPassword); !errors.Is(err, ErrInvalid) || !errors.As(err, &incompatible) {
+				test.Errorf("restore: expected IncompatibleVersionError, got %v", err)
 			}
 			assertQuery(test, destination, `SELECT value FROM settings WHERE key='subscribe_name'`, "target")
 		})
