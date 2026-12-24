@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
+	"strings"
 )
 
 const maxBinarySize = 128 << 20
@@ -116,6 +118,93 @@ func Extract(manifest Manifest, compressed io.Reader, destination io.Writer) err
 		return errInvalidBundle
 	}
 	return nil
+}
+
+type parsedSemver struct {
+	major, minor, patch int
+	prerelease          string
+}
+
+func parseSemver(raw string) (parsedSemver, bool) {
+	if !strings.HasPrefix(raw, "v") {
+		return parsedSemver{}, false
+	}
+	core, pre, _ := strings.Cut(raw[1:], "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return parsedSemver{}, false
+	}
+	nums := make([]int, 3)
+	for i, p := range parts {
+		if p == "" {
+			return parsedSemver{}, false
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return parsedSemver{}, false
+		}
+		nums[i] = n
+	}
+	return parsedSemver{major: nums[0], minor: nums[1], patch: nums[2], prerelease: pre}, true
+}
+
+func comparePrerelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return 1
+	}
+	if b == "" {
+		return -1
+	}
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(as) && i < len(bs); i++ {
+		if as[i] == bs[i] {
+			continue
+		}
+		an, aErr := strconv.Atoi(as[i])
+		bn, bErr := strconv.Atoi(bs[i])
+		switch {
+		case aErr == nil && bErr == nil:
+			if an < bn {
+				return -1
+			}
+			return 1
+		case aErr == nil:
+			return -1
+		case bErr == nil:
+			return 1
+		case as[i] < bs[i]:
+			return -1
+		default:
+			return 1
+		}
+	}
+	if len(as) < len(bs) {
+		return -1
+	}
+	return 1
+}
+
+// isDowngrade reports whether both current and target are semantic versions
+// and target is strictly older than current.
+func isDowngrade(current, target string) bool {
+	cur, okA := parseSemver(current)
+	tgt, okB := parseSemver(target)
+	if !okA || !okB {
+		return false
+	}
+	if tgt.major != cur.major {
+		return tgt.major < cur.major
+	}
+	if tgt.minor != cur.minor {
+		return tgt.minor < cur.minor
+	}
+	if tgt.patch != cur.patch {
+		return tgt.patch < cur.patch
+	}
+	return comparePrerelease(tgt.prerelease, cur.prerelease) < 0
 }
 
 func copyVerified(manifest Manifest, source io.Reader, destination io.Writer) error {

@@ -63,6 +63,8 @@ func ParseShareURI(raw string) (map[string]any, error) {
 		return parseTrojanURI(line)
 	case "vmess":
 		return parseVMessURI(line)
+	case "snell":
+		return parseSnellURI(line)
 	default:
 		return nil, fmt.Errorf("unsupported share link scheme %q", scheme)
 	}
@@ -521,6 +523,54 @@ func parseVMessURI(line string) (map[string]any, error) {
 		}
 	default:
 		return nil, fmt.Errorf("unsupported vmess network %q", network)
+	}
+	return proxy, nil
+}
+
+func parseSnellURI(line string) (map[string]any, error) {
+	u, err := url.Parse(line)
+	if err != nil {
+		return nil, fmt.Errorf("invalid snell link: %w", sanitizeURLError(err))
+	}
+	server, port, err := splitHostPort(u.Host)
+	if err != nil {
+		return nil, fmt.Errorf("invalid snell link: %w", err)
+	}
+	psk := userinfoPassword(u.User)
+	if psk == "" {
+		return nil, fmt.Errorf("invalid snell link: missing psk")
+	}
+	q := u.Query()
+	proxy := map[string]any{
+		"name":   fallbackName(u.Fragment, server, port),
+		"type":   "snell",
+		"server": server,
+		"port":   port,
+		"psk":    psk,
+		"udp":    true,
+	}
+	if rawVersion := q.Get("version"); rawVersion != "" {
+		v, err := strconv.Atoi(rawVersion)
+		if err != nil || (v != 4 && v != 6) {
+			return nil, fmt.Errorf("invalid snell link: unsupported version %q", rawVersion)
+		}
+		proxy["version"] = v
+	}
+	if mode := q.Get("mode"); mode != "" {
+		proxy["mode"] = mode
+	}
+	if userkey := q.Get("userkey"); userkey != "" {
+		proxy["userkey"] = userkey
+	}
+	if queryBool(q, "reuse") {
+		proxy["reuse"] = true
+	}
+	if obfsMode := q.Get("obfs"); obfsMode != "" {
+		obfs := map[string]any{"mode": obfsMode}
+		if obfsHost := q.Get("obfs-host"); obfsHost != "" {
+			obfs["host"] = obfsHost
+		}
+		proxy["obfs-opts"] = obfs
 	}
 	return proxy, nil
 }

@@ -27,30 +27,27 @@ func ApplyEntryOverrides(appKey []byte, links []string, proxies []map[string]any
 	return SelectEntries(appKey, links, proxies, nil, overrides)
 }
 
-// SelectEntries resolves keys against the complete source before filtering.
-// Otherwise an omitted sibling could make an ambiguous previous key look unique.
+// SelectEntries filters links/proxies by allowed entry keys and applies
+// per-entry overrides keyed by each entry's original EntryKey.
 func SelectEntries(appKey []byte, links []string, proxies []map[string]any, allowed map[string]struct{}, overrides map[string]EntryOverride) ([]string, []map[string]any) {
 	if len(allowed) == 0 && len(overrides) == 0 {
 		return links, proxies
 	}
 	var outLinks []string
 	if links != nil {
-		entries, _, _ := resolveEntries(appKey, links, proxies)
-		linkKeys := make(map[string]EntryKeys, len(links))
-		for _, entry := range entries {
-			if entry.Link != "" {
-				linkKeys[entry.Link] = entry.EntryKeys
-			}
-		}
 		outLinks = make([]string, 0, len(links))
 		for _, link := range links {
-			keys := linkKeys[link]
-			if _, ok := LookupEntry(allowed, keys); len(allowed) > 0 && !ok {
-				continue
+			key, ok := LinkEntryKey(appKey, link)
+			if len(allowed) > 0 {
+				if _, match := allowed[key]; !ok || !match {
+					continue
+				}
 			}
-			if ov, ok := LookupEntry(overrides, keys); ok && (ov.Name != "" || ov.Server != "") {
-				if rewritten, err := RewriteShareURI(link, ov.Name, ov.Server); err == nil {
-					link = rewritten
+			if ok {
+				if ov, hasOv := overrides[key]; hasOv && (ov.Name != "" || ov.Server != "") {
+					if rewritten, err := RewriteShareURI(link, ov.Name, ov.Server); err == nil {
+						link = rewritten
+					}
 				}
 			}
 			outLinks = append(outLinks, link)
@@ -74,9 +71,11 @@ func SelectEntries(appKey []byte, links []string, proxies []map[string]any, allo
 }
 
 // CloneProxyWithOverride returns a shallow copy of proxy with non-empty
-// override fields applied.
+// override fields applied. When overriding a non-IP hostname on a TLS-enabled
+// proxy that has no explicit sni/servername, preserve the original hostname as
+// SNI so TLS certificate verification still succeeds against the override IP.
 func CloneProxyWithOverride(proxy map[string]any, ov EntryOverride) map[string]any {
-	cloned := make(map[string]any, len(proxy))
+	cloned := make(map[string]any, len(proxy)+1)
 	for k, v := range proxy {
 		cloned[k] = v
 	}
@@ -84,6 +83,21 @@ func CloneProxyWithOverride(proxy map[string]any, ov EntryOverride) map[string]a
 		cloned["name"] = ov.Name
 	}
 	if ov.Server != "" {
+		origServer := anyToString(proxy["server"])
+		if origServer != "" && net.ParseIP(origServer) == nil && proxyServerName(cloned) == "" {
+			switch anyToString(cloned["type"]) {
+			case "naive", "trojan", "hysteria2", "anytls":
+				cloned["sni"] = origServer
+			case "http":
+				if tls, _ := cloned["tls"].(bool); tls {
+					cloned["sni"] = origServer
+				}
+			case "vless", "vmess":
+				if tls, _ := cloned["tls"].(bool); tls {
+					cloned["servername"] = origServer
+				}
+			}
+		}
 		cloned["server"] = ov.Server
 	}
 	return cloned
@@ -109,7 +123,7 @@ func RewriteShareURI(raw, nameOverride, serverOverride string) (string, error) {
 		return rewriteShadowsocksURI(line, scheme, nameOverride, serverOverride)
 	case "vmess":
 		return rewriteVMessURI(line, nameOverride, serverOverride)
-	case "naive+https", "naive+quic", "vless", "hysteria2", "hy2", "anytls", "http", "https", "socks", "socks5", "trojan":
+	case "naive+https", "naive+quic", "vless", "hysteria2", "hy2", "anytls", "http", "https", "socks", "socks5", "trojan", "snell":
 		return rewriteURLShareURI(line, nameOverride, serverOverride)
 	default:
 		return "", fmt.Errorf("unsupported share link scheme %q", scheme)
@@ -189,6 +203,13 @@ func rewriteVMessURI(line, nameOverride, serverOverride string) (string, error) 
 		return "", errors.New("invalid vmess link payload: empty object")
 	}
 	if serverOverride != "" {
+		if origAdd, _ := doc["add"].(string); origAdd != "" && net.ParseIP(origAdd) == nil {
+			if tlsStr, _ := doc["tls"].(string); tlsStr == "tls" {
+				if curSNI, _ := doc["sni"].(string); curSNI == "" {
+					doc["sni"] = origAdd
+				}
+			}
+		}
 		doc["add"] = serverOverride
 	}
 	if nameOverride != "" {
@@ -208,16 +229,26 @@ func rewriteURLShareURI(line, nameOverride, serverOverride string) (string, erro
 	}
 	if serverOverride != "" {
 		originalHost := u.Hostname()
-		naive := u.Scheme == "naive+https" || u.Scheme == "naive+quic"
+		scheme := strings.ToLower(u.Scheme)
+		naive := scheme == "naive+https" || scheme == "naive+quic"
 		if naive && u.Port() == "" {
 			u.Host = net.JoinHostPort(originalHost, "443")
 		}
-		if naive {
+		query := u.Query()
+		usesTLS := false
+		switch scheme {
+		case "naive+https", "naive+quic", "trojan", "hysteria2", "hy2", "anytls", "https":
+			usesTLS = true
+		case "http":
+			usesTLS = queryBool(query, "tls")
+		case "vless":
+			sec := strings.ToLower(query.Get("security"))
+			usesTLS = sec == "tls" || sec == "reality"
+		}
+		if usesTLS && originalHost != "" && net.ParseIP(originalHost) == nil {
 			// The TLS server name must keep pointing at the certificate
 			// domain even when the dial address is overridden with an IP.
-			// Without an explicit sni the client would verify the IP.
-			query := u.Query()
-			if query.Get("sni") == "" && net.ParseIP(originalHost) == nil {
+			if query.Get("sni") == "" && (scheme != "trojan" || query.Get("peer") == "") {
 				query.Set("sni", originalHost)
 				u.RawQuery = query.Encode()
 			}

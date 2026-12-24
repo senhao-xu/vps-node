@@ -354,12 +354,6 @@ func (h *Handler) validateRuleSetExitTarget(ctx context.Context, target singbox.
 			entries = make(map[string]customExitReference, len(summaries))
 			for _, entry := range summaries {
 				entries[entry.Key] = customExitReference{key: entry.Key, supported: entry.ChainSupported}
-				if entry.PreviousKey != "" {
-					entries[entry.PreviousKey] = customExitReference{key: entry.Key, supported: entry.ChainSupported}
-				}
-				if entry.AmbiguousKey != "" {
-					entries[entry.AmbiguousKey] = customExitReference{}
-				}
 			}
 			customEntries[cn.ID] = entries
 		}
@@ -367,9 +361,6 @@ func (h *Handler) validateRuleSetExitTarget(ctx context.Context, target singbox.
 		// cannot be converted must never be offered or saved as an exit.
 		if entry, found := entries[target.EntryKey]; found && !entry.supported {
 			return target, errValidation("custom entry cannot be used as a routing exit")
-		}
-		if entry, found := entries[target.EntryKey]; found && entry.key != "" {
-			target.EntryKey = entry.key
 		}
 	}
 	return target, nil

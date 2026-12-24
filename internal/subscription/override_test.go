@@ -285,3 +285,34 @@ func TestRewriteShareURINaiveKeepsServerName(t *testing.T) {
 		})
 	}
 }
+
+func TestCloneProxyWithOverridePreservesImplicitSNIAndSnellRoundTrip(t *testing.T) {
+	naive := map[string]any{"type": "naive", "server": "naive.example.com", "port": 443, "username": "u", "password": "p"}
+	overridden := CloneProxyWithOverride(naive, EntryOverride{Server: "198.51.100.1"})
+	if overridden["server"] != "198.51.100.1" || overridden["sni"] != "naive.example.com" {
+		t.Fatalf("naive override must preserve original domain as sni: %v", overridden)
+	}
+
+	vless := map[string]any{"type": "vless", "server": "vless.example.com", "port": 443, "uuid": "u", "tls": true}
+	vlessOver := CloneProxyWithOverride(vless, EntryOverride{Server: "198.51.100.2"})
+	if vlessOver["servername"] != "vless.example.com" {
+		t.Fatalf("vless TLS override must preserve original domain as servername: %v", vlessOver)
+	}
+
+	snellURI := "snell://my-secret-psk@snell.example.com:6160?mode=unshaped&userkey=u1&version=6#SN-1"
+	parsed, err := ParseShareURI(snellURI)
+	if err != nil {
+		t.Fatalf("parse snell: %v", err)
+	}
+	rendered, err := RenderProxyShareLink(parsed)
+	if err != nil {
+		t.Fatalf("render snell: %v", err)
+	}
+	rewritten, err := RewriteShareURI(rendered, "SN-2", "203.0.113.5")
+	if err != nil {
+		t.Fatalf("rewrite snell: %v", err)
+	}
+	if !strings.Contains(rewritten, "@203.0.113.5:6160?") || !strings.HasSuffix(rewritten, "#SN-2") {
+		t.Fatalf("unexpected rewritten snell URI: %q", rewritten)
+	}
+}

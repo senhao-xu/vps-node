@@ -116,6 +116,9 @@ var snellV4ObfsModes = map[string]bool{
 }
 
 func shadowsocksProxyOutbound(proxy map[string]any, server string, port int) (map[string]any, error) {
+	if plugin := SettingString(proxy, "plugin"); plugin != "" {
+		return nil, fmt.Errorf("%w: unsupported ss plugin %q", ErrUnrenderable, plugin)
+	}
 	method := SettingString(proxy, "cipher")
 	password := settingScalarString(proxy, "password")
 	if method == "" || password == "" {
@@ -313,7 +316,7 @@ func anytlsProxyOutbound(proxy map[string]any, server string, port int) (map[str
 // default); only v6 carries the mode field, and only v4 carries the obfs
 // options.
 func snellProxyOutbound(proxy map[string]any, server string, port int) (map[string]any, error) {
-	psk := SettingString(proxy, "psk")
+	psk := settingScalarString(proxy, "psk")
 	if psk == "" {
 		return nil, fmt.Errorf("%w: snell proxy requires psk", ErrUnrenderable)
 	}
@@ -334,7 +337,7 @@ func snellProxyOutbound(proxy map[string]any, server string, port int) (map[stri
 		"version":     version,
 		"psk":         psk,
 	}
-	if userkey := SettingString(proxy, "userkey"); userkey != "" {
+	if userkey := settingScalarString(proxy, "userkey"); userkey != "" {
 		if version == 6 && len(userkey) > 255 {
 			return nil, fmt.Errorf("%w: snell v6 userkey exceeds 255 bytes", ErrUnrenderable)
 		}
@@ -432,7 +435,7 @@ func v2rayTLS(proxy map[string]any) (map[string]any, error) {
 			"enabled":    true,
 			"public_key": publicKey,
 		}
-		if shortID := SettingString(reality, "short-id"); shortID != "" {
+		if shortID := settingScalarString(reality, "short-id"); shortID != "" {
 			if len(shortID) > 16 {
 				return nil, fmt.Errorf("%w: reality short-id must be at most 16 hexadecimal characters", ErrUnrenderable)
 			}
@@ -490,8 +493,10 @@ func v2rayTransport(proxy map[string]any) (map[string]any, error) {
 			transport["service_name"] = service
 		}
 		return transport, nil
-	default:
+	case "", "tcp":
 		return nil, nil
+	default:
+		return nil, fmt.Errorf("%w: unsupported transport network %q", ErrUnrenderable, SettingString(proxy, "network"))
 	}
 }
 

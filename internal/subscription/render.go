@@ -718,7 +718,11 @@ func renderProxy(appKey []byte, user User, n Node) (map[string]any, error) {
 		p["sni"] = singbox.SettingString(singbox.SettingMap(n.Settings, "tls"), "server_name")
 		p["network"] = singbox.NaiveNetwork(n.Settings)
 	case singbox.ProtocolHysteria2:
-		p["password"], p["sni"] = user.UUID, singbox.SettingString(singbox.SettingMap(n.Settings, "tls"), "server_name")
+		serverName := singbox.SettingString(singbox.SettingMap(n.Settings, "tls"), "server_name")
+		if serverName == "" {
+			return nil, fmt.Errorf("hysteria2 node %d has no server name", n.ID)
+		}
+		p["password"], p["sni"] = user.UUID, serverName
 		p["skip-cert-verify"] = tlsAllowInsecure(n)
 		if tlsAllowInsecure(n) {
 			if fingerprint := certFingerprint(n); fingerprint != "" {

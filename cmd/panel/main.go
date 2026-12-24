@@ -113,10 +113,6 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := store.RefreshCustomExitRevisions(ctx); err != nil {
-		return fmt.Errorf("refresh custom exit revisions: %w", err)
-	}
-
 	sessions := adminauth.NewSessions(database.DB, 24*time.Hour, cfg.SecureCookie)
 	limiter := adminauth.NewLimiter(5, 15*time.Minute, 15*time.Minute)
 

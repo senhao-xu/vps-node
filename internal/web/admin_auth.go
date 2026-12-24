@@ -104,11 +104,11 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	h.writeAdminSession(w, http.StatusOK, token, admin.ID, admin.Username)
+	h.writeAdminSession(w, r, http.StatusOK, token, admin.ID, admin.Username)
 }
 
-func (handler *Handler) writeAdminSession(writer http.ResponseWriter, status int, token string, adminID int64, username string) {
-	adminauth.SetSessionCookie(writer, token, handler.sessions.Secure, handler.sessions.TTL)
+func (handler *Handler) writeAdminSession(writer http.ResponseWriter, request *http.Request, status int, token string, adminID int64, username string) {
+	adminauth.SetSessionCookie(writer, token, handler.cookieSecure(request), handler.sessions.TTL)
 	httpx.WriteJSON(writer, status, map[string]any{
 		"admin": map[string]any{"id": adminID, "username": username},
 	})
@@ -122,7 +122,7 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 		h.events.revokeSession(adminauth.HashToken(cookie.Value))
 	}
-	adminauth.ClearSessionCookie(w, h.sessions.Secure)
+	adminauth.ClearSessionCookie(w, h.cookieSecure(r))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{})
 }
 

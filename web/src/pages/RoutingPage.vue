@@ -9,6 +9,7 @@ import {
   updateRoutingRuleSet,
 } from '@/api/routing'
 import { listNodes } from '@/api/nodes'
+import { fetchAllPages } from '@/api/pagination'
 import { getCustomNodeEntries, listCustomNodes } from '@/api/customNodes'
 import { errorMessage } from '@/api/http'
 import { useToastStore } from '@/stores/toast'
@@ -54,7 +55,7 @@ const policyModel = ref<{ default_exit: RoutingExit; rules: RoutingRuleSet['rule
 
 // 自定义线路缓存（无网络 IO 的本地读取），按来源懒加载。
 const entriesBySource = ref<Record<number, CustomNodeEntries | undefined>>({})
-const loadingEntriesFor = ref<number | null>(null)
+const loadingEntriesFor = ref<Set<number>>(new Set())
 
 const confirmDelete = ref<RoutingRuleSet | null>(null)
 const deleting = ref(false)
@@ -64,6 +65,15 @@ const nodeOptions = computed(() =>
     value: n.id,
     label: `${n.server.name} / ${n.name} · ${n.protocol} :${n.port}`,
   })),
+)
+
+const activeNodeOptions = computed(() =>
+  nodes.value
+    .filter((n) => n.status === 'active')
+    .map((n) => ({
+      value: n.id,
+      label: `${n.server.name} / ${n.name} · ${n.protocol} :${n.port}`,
+    })),
 )
 
 const nodeNameByID = computed(() => {
@@ -116,7 +126,7 @@ async function refresh(silent = false): Promise<void> {
   try {
     const [items, nodePage, sources] = await Promise.all([
       listRoutingRuleSets(),
-      listNodes({ page: 1, pageSize: 100 }),
+      fetchAllPages((page) => listNodes({ page, pageSize: 100 })),
       listCustomNodes(),
     ])
     ruleSets.value = items.map(normalizeRuleSet)
@@ -131,14 +141,18 @@ async function refresh(silent = false): Promise<void> {
 }
 
 async function loadEntries(sourceID: number): Promise<void> {
-  if (sourceID < 1 || entriesBySource.value[sourceID] || loadingEntriesFor.value === sourceID) return
-  loadingEntriesFor.value = sourceID
+  if (sourceID < 1 || entriesBySource.value[sourceID] || loadingEntriesFor.value.has(sourceID)) return
+  const next = new Set(loadingEntriesFor.value)
+  next.add(sourceID)
+  loadingEntriesFor.value = next
   try {
     entriesBySource.value[sourceID] = await getCustomNodeEntries(sourceID)
-  } catch {
-    entriesBySource.value[sourceID] = { source_type: 'links', has_cache: false, entries: [], fetched_at: null, traffic: null }
+  } catch (err) {
+    formError.value = errorMessage(err)
   } finally {
-    loadingEntriesFor.value = null
+    const updated = new Set(loadingEntriesFor.value)
+    updated.delete(sourceID)
+    loadingEntriesFor.value = updated
   }
 }
 
@@ -460,7 +474,7 @@ onMounted(() => {
 
         <RuleEditor
           v-model:policy="policyModel"
-          :node-options="nodeOptions"
+          :node-options="activeNodeOptions"
           :custom-sources="customSources"
           :entries-by-source="entriesBySource"
           :loading-entries-for="loadingEntriesFor"
@@ -491,9 +505,11 @@ onMounted(() => {
       :open="confirmDelete !== null"
       title="删除分流规则"
       :message="`确认删除分流规则「${confirmDelete?.name ?? ''}」？其绑定节点将回落直连。`"
+      confirm-text="删除"
+      danger
       :loading="deleting"
       @confirm="removeRuleSet"
-      @close="confirmDelete = null"
+      @cancel="confirmDelete = null"
     />
   </div>
 </template>

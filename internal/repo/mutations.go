@@ -197,7 +197,11 @@ func (r *Repo) UpdateUserAndBump(ctx context.Context, userID int64, p UserPatch)
 				speedLimit = t.SpeedLimit
 				deviceLimit = t.DeviceLimit
 				resetMode = t.TrafficResetMode
-				nextReset = ComputeNextTrafficReset(resetMode, resetAnchor(startedAt, existing.CreatedAt), now)
+				if resetMode == TrafficResetNone {
+					nextReset = nil
+				} else if resetMode != existing.TrafficResetMode || p.SetStartedAt || existing.NextResetAt == nil {
+					nextReset = ComputeNextTrafficReset(resetMode, resetAnchor(startedAt, existing.CreatedAt), now)
+				}
 				recomputeReset = false
 			} else {
 				source = TrafficSourceCustom
@@ -570,6 +574,21 @@ func (r *Repo) DeleteNodeAndBump(ctx context.Context, nodeID, serverID int64) er
 		default:
 			return mapErr(err)
 		}
+		affectedUsers, err := queryInt64s(ctx, tx,
+			`SELECT DISTINCT user_id FROM online_devices WHERE node_id = ?`, nodeID)
+		if err != nil {
+			return err
+		}
+		exitServers, err := queryInt64s(ctx, tx,
+			`SELECT DISTINCT x.server_id
+			 FROM routing_ruleset_nodes rn
+			 JOIN routing_rulesets rs ON rs.id = rn.ruleset_id AND rs.enabled = 1
+			 JOIN routing_ruleset_exits e ON e.ruleset_id = rs.id AND e.exit_type = 'managed'
+			 JOIN nodes x ON x.id = e.node_id
+			 WHERE rn.node_id = ?`, nodeID)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, nodeID)
 		if err != nil {
 			return mapErr(err)
@@ -577,7 +596,13 @@ func (r *Repo) DeleteNodeAndBump(ctx context.Context, nodeID, serverID int64) er
 		if rowsAffected(res) == 0 {
 			return ErrNotFound
 		}
-		return bumpRevisionExec(ctx, tx, serverID)
+		for _, userID := range affectedUsers {
+			if err := refreshOnlineCountExec(ctx, tx, userID); err != nil {
+				return err
+			}
+		}
+		bumpIDs := append([]int64{serverID}, exitServers...)
+		return bumpServersExec(ctx, tx, bumpIDs...)
 	})
 	if err != nil {
 		return err
@@ -661,9 +686,22 @@ func (r *Repo) DeleteServerCascade(ctx context.Context, id int64) error {
 		if err := exitRows.Err(); err != nil {
 			return mapErr(err)
 		}
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM routing_ruleset_exits WHERE node_id IN (SELECT id FROM nodes WHERE server_id = ?)`, id); err != nil {
-			return mapErr(err)
+		// Exit-target servers of enabled rulesets whose entry nodes lived on
+		// this server also need a revision bump to drop stale relay credentials.
+		relayTargets, err := queryInt64s(ctx, tx,
+			`SELECT DISTINCT x.server_id
+			 FROM nodes entry
+			 JOIN routing_ruleset_nodes rn ON rn.node_id = entry.id
+			 JOIN routing_rulesets rs ON rs.id = rn.ruleset_id AND rs.enabled = 1
+			 JOIN routing_ruleset_exits e ON e.ruleset_id = rs.id AND e.exit_type = 'managed'
+			 JOIN nodes x ON x.id = e.node_id AND x.server_id != ?
+			 WHERE entry.server_id = ?`, id, id)
+		if err != nil {
+			return err
+		}
+		referencing = append(referencing, relayTargets...)
+		if err := pruneServerExitRefsExec(ctx, tx, id); err != nil {
+			return err
 		}
 		// The machine's WARP tunnel account returns to the pool unbound.
 		if _, err := tx.ExecContext(ctx, `UPDATE warp_accounts SET server_id = NULL, updated_at = ? WHERE server_id = ?`, nowUnix(), id); err != nil {

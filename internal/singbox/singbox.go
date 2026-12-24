@@ -217,7 +217,16 @@ type WarpExit struct {
 func Render(appKey []byte, nodes []Node, exits []ExitOutbound, warp *WarpExit, rulesets []RuleSetRender) (map[string]any, error) {
 	inbounds := make([]map[string]any, 0, len(nodes))
 	for _, n := range nodes {
-		if (n.Protocol == ProtocolNaive || n.Protocol == ProtocolHTTP || n.Protocol == ProtocolSocks || n.Protocol == ProtocolSnell) && len(n.Users) == 0 && len(n.Relays) == 0 {
+		if n.Protocol == ProtocolShadowsocks {
+			cipher := SettingString(n.Settings, "cipher")
+			if cipher == SSMethod2022Chacha20 {
+				return nil, fmt.Errorf("%w: shadowsocks node %d uses %s which does not support multi-user mode", ErrUnrenderable, n.ID, SSMethod2022Chacha20)
+			}
+			if !IsSS2022(cipher) {
+				return nil, fmt.Errorf("%w: unsupported shadowsocks method %q on node %d", ErrUnrenderable, cipher, n.ID)
+			}
+		}
+		if (n.Protocol == ProtocolShadowsocks || n.Protocol == ProtocolNaive || n.Protocol == ProtocolHTTP || n.Protocol == ProtocolSocks || n.Protocol == ProtocolSnell) && len(n.Users) == 0 && len(n.Relays) == 0 {
 			continue
 		}
 		inbound, err := renderInbound(appKey, n)
@@ -331,13 +340,21 @@ func Render(appKey []byte, nodes []Node, exits []ExitOutbound, warp *WarpExit, r
 	}
 
 	for _, rs := range rulesets {
+		resolvedForRuleset := false
 		for _, rule := range rs.Rules {
-			if ruleNeedsDNS(rule) {
-				dnsNeeded = true
-			}
 			r, ok := resolve(rule.Exit, rs.InboundTags)
 			if !ok {
 				continue
+			}
+			if ruleNeedsDNS(rule) {
+				dnsNeeded = true
+				if !resolvedForRuleset {
+					rules = append(rules, map[string]any{
+						"inbound": rs.InboundTags,
+						"action":  "resolve",
+					})
+					resolvedForRuleset = true
+				}
 			}
 			if matchers := buildRuleMatchers(rule, addRuleSet); len(matchers) > 0 {
 				for key, value := range matchers {

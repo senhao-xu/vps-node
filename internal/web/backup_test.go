@@ -322,3 +322,27 @@ func TestBackupCrossPanelRestore(test *testing.T) {
 	restoreBackup(test, target, targetCookie, string(safetyArchive), confirmation, http.StatusOK)
 	assertTargetOriginal()
 }
+
+func TestBackupExportSucceedsAfterDeletingReferencedExitServer(t *testing.T) {
+	env := newTestEnvWithOptions(t, func(options *web.Options) { options.BackupDir = t.TempDir() })
+	cookie := env.login(t)
+	serverA := env.seedServer(t, "entry-srv")
+	serverB := env.seedServer(t, "exit-srv")
+	entryID := seedSSNode(t, env, cookie, serverA, "entry-node", 10101)
+	exitID := seedSSNode(t, env, cookie, serverB, "exit-node", 10102)
+	seedRuleSet(t, env, cookie, "rs-cross", []int64{entryID},
+		map[string]any{"type": "managed", "node_id": exitID},
+		[]any{map[string]any{"exit": map[string]any{"type": "managed", "node_id": exitID}, "domains_suffix": []any{"example.com"}}})
+
+	resp, body := env.do(t, "DELETE", "/api/servers/"+formatID(serverB), nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete exit server: %d %s", resp.StatusCode, body)
+	}
+	resp, body = env.do(t, "POST", "/api/backups/export", map[string]any{
+		"admin_password": testAdminPass,
+		"password":       backupPassword,
+	}, cookie)
+	if resp.StatusCode != http.StatusOK || len(body) == 0 {
+		t.Fatalf("backup export after deleting referenced exit server: %d %s", resp.StatusCode, body)
+	}
+}

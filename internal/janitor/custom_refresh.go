@@ -70,8 +70,8 @@ func (r *CustomNodeRefresher) Run(ctx context.Context) {
 
 func (r *CustomNodeRefresher) RefreshDue(ctx context.Context) error {
 	r.repo.Maintenance.RLock()
-	defer r.repo.Maintenance.RUnlock()
 	nodes, err := r.repo.ListAutoRefreshCustomNodes(ctx)
+	r.repo.Maintenance.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -145,8 +145,11 @@ func (r *CustomNodeRefresher) refreshOneIfDue(ctx context.Context, listed repo.C
 
 	// Re-read the row right before dialing upstream: the listing snapshot may
 	// be stale — the node may have been edited, disabled, or already refreshed
-	// by a concurrent manual or lazy fetch in the meantime.
+	// by a concurrent manual or lazy fetch in the meantime. Release Maintenance
+	// before making the blocking network call so backup restore never stalls.
+	r.repo.Maintenance.RLock()
 	cn, err := r.repo.GetCustomNode(ctx, listed.ID)
+	r.repo.Maintenance.RUnlock()
 	if err != nil {
 		r.clearFailure(listed.ID)
 		r.logger.Warn("custom node auto-refresh reload failed", "custom_node_id", listed.ID, "error", err)
@@ -189,7 +192,9 @@ func (r *CustomNodeRefresher) refreshOneIfDue(ctx context.Context, listed repo.C
 	// The optimistic transactional write keeps manual refresh, lazy render
 	// fetches, and this worker consistent: the winner lands cache + chained
 	// revision bump in one commit; losers leave the row untouched.
+	r.repo.Maintenance.RLock()
 	err = r.repo.UpdateCustomNodeCacheAndBump(ctx, cn.ID, cn, fetched.Content, userinfo, fetchedAt.Unix())
+	r.repo.Maintenance.RUnlock()
 	if errors.Is(err, repo.ErrStaleCustomNodeCache) {
 		r.clearFailure(cn.ID)
 		r.logger.Info("custom node auto-refresh skipped stale cache write", "custom_node_id", cn.ID)

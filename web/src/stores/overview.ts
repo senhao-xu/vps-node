@@ -18,6 +18,7 @@ export const useOverviewStore = defineStore('overview', () => {
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let polling = false
   let events: DashboardEventsHandle | null = null
+  let eventsHealthy = false
   let eventsRetryTimer: ReturnType<typeof setTimeout> | null = null
   let eventsFailed = false
 
@@ -59,7 +60,7 @@ export const useOverviewStore = defineStore('overview', () => {
 
   function scheduleNext() {
     clearPollTimer()
-    if (!polling || document.hidden) return
+    if (!polling || document.hidden || eventsHealthy) return
     pollTimer = setTimeout(() => {
       void refresh()
         .catch(() => undefined)
@@ -92,6 +93,7 @@ export const useOverviewStore = defineStore('overview', () => {
   }
 
   function closeEvents() {
+    eventsHealthy = false
     if (!events) return
     events.close()
     events = null
@@ -100,9 +102,11 @@ export const useOverviewStore = defineStore('overview', () => {
   function openEvents(isRetry = false) {
     if (eventsFailed || events || !polling) return
     let receivedSnapshot = false
+    eventsHealthy = false
     events = openDashboardEvents({
       snapshot: (payload) => {
         receivedSnapshot = true
+        eventsHealthy = true
         applySnapshot(payload)
         clearPollTimer()
       },
@@ -134,6 +138,14 @@ export const useOverviewStore = defineStore('overview', () => {
     openEvents()
   }
 
+  function reconnectEvents() {
+    if (!polling) return
+    eventsFailed = false
+    clearEventsRetryTimer()
+    closeEvents()
+    openEvents()
+  }
+
   function stopPolling() {
     if (!polling) return
     polling = false
@@ -153,6 +165,7 @@ export const useOverviewStore = defineStore('overview', () => {
     unavailable,
     refresh,
     startPolling,
+    reconnectEvents,
     stopPolling,
   }
 })

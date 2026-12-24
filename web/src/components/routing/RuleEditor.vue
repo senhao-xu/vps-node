@@ -15,8 +15,8 @@ const props = defineProps<{
   customSources: CustomNode[]
   /** 按来源缓存的无网络 IO 线路列表；页面在 source-selected 时加载。 */
   entriesBySource: Record<number, CustomNodeEntries | undefined>
-  /** 正在加载线路的来源 id（null = 无）。 */
-  loadingEntriesFor: number | null
+  /** 正在加载线路的来源 id 或集合（null = 无）。 */
+  loadingEntriesFor: number | Set<number> | null
 }>()
 
 const emit = defineEmits<{
@@ -84,8 +84,11 @@ function exitKind(exit: RoutingExit): ExitKind {
 function setExitKind(rule: RoutingRule, kind: ExitKind): void {
   if (!rule || typeof rule !== 'object') return
   if (kind === 'managed') rule.exit = { type: 'managed', node_id: firstNodeID() }
-  else if (kind === 'custom') rule.exit = { type: 'custom', custom_node_id: firstSourceID(), entry_key: firstEntryKey() }
-  else if (kind === 'reject') rule.exit = { type: 'reject' }
+  else if (kind === 'custom') {
+    const sourceID = firstSourceID()
+    rule.exit = { type: 'custom', custom_node_id: sourceID, entry_key: firstEntryKey() }
+    if (sourceID > 0) emit('source-selected', sourceID)
+  } else if (kind === 'reject') rule.exit = { type: 'reject' }
   else rule.exit = { type: kind }
 }
 
@@ -113,8 +116,15 @@ function setDefaultExitKind(kind: DefaultExitKind): void {
   const current = ensurePolicy()
   if (kind === 'managed') current.default_exit = { type: 'managed', node_id: firstNodeID() }
   else if (kind === 'custom') {
-    current.default_exit = { type: 'custom', custom_node_id: firstSourceID(), entry_key: firstEntryKey() }
+    const sourceID = firstSourceID()
+    current.default_exit = { type: 'custom', custom_node_id: sourceID, entry_key: firstEntryKey() }
+    if (sourceID > 0) emit('source-selected', sourceID)
   } else current.default_exit = { type: kind }
+}
+
+function isLoadingEntries(sourceID: number): boolean {
+  if (props.loadingEntriesFor instanceof Set) return props.loadingEntriesFor.has(sourceID)
+  return props.loadingEntriesFor === sourceID
 }
 
 function defaultNodeID(): number {
@@ -143,7 +153,7 @@ function setDefaultSourceID(id: number): void {
 
 function defaultEntryKey(): string {
   const exit = defaultExit.value
-  return exit.type === 'custom' ? currentEntryKey(exit.custom_node_id, exit.entry_key) : ''
+  return exit.type === 'custom' ? exit.entry_key : ''
 }
 
 function setDefaultEntryKey(key: string): void {
@@ -161,11 +171,6 @@ function firstSourceID(): number {
 
 function firstEntryKey(): string {
   return entriesFor(firstSourceID()).find(entry => entry.chain_supported)?.key ?? ''
-}
-
-function currentEntryKey(sourceID: number, key: string): string {
-  if (!key) return ''
-  return entriesFor(sourceID).find(entry => entry.previous_key === key)?.key ?? key
 }
 
 function entriesFor(sourceID: number) {
@@ -279,7 +284,7 @@ function setCustomSourceID(rule: RoutingRule, id: number): void {
 
 function customEntryKey(rule: RoutingRule): string {
   const exit = rule?.exit
-  return exit?.type === 'custom' ? currentEntryKey(exit.custom_node_id, exit.entry_key) : ''
+  return exit?.type === 'custom' ? exit.entry_key : ''
 }
 
 function setCustomEntryKey(rule: RoutingRule, key: string): void {
@@ -411,7 +416,7 @@ function entryOptionsFor(sourceID: number): Array<{ value: string; label: string
         >
           <label for="default-entry">线路</label>
           <div
-            v-if="loadingEntriesFor === defaultSourceID()"
+            v-if="isLoadingEntries(defaultSourceID())"
             class="text-secondary small"
           >
             正在加载线路…
@@ -537,7 +542,7 @@ function entryOptionsFor(sourceID: number): Array<{ value: string; label: string
         >
           <label :for="`rule-entry-${index}`">线路</label>
           <div
-            v-if="loadingEntriesFor === customSourceID(rule)"
+            v-if="isLoadingEntries(customSourceID(rule))"
             class="text-secondary small"
           >
             正在加载线路…

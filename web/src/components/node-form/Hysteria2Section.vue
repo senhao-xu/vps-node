@@ -61,7 +61,7 @@ function onHopOpenUpdate(open: boolean) {
 
 const manualActive = computed(() => mode.value === 'manual')
 const reportedRule = computed(() => props.hy2Status?.rules?.find((rule) => rule.node_id === props.nodeId))
-const backendLabel = computed(() => hy2BackendLabel(props.hy2Status?.backend ?? props.serverHy2Backend))
+const backendLabel = computed(() => hy2BackendLabel(props.hy2Status?.backend || props.serverHy2Backend))
 const backendChanged = computed(() => (
   reportedRule.value && !manualActive.value && !hy2BackendMatches(props.serverHy2Backend, props.hy2Status)
 ))

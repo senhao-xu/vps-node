@@ -22,14 +22,17 @@ const CookieName = "panel_session"
 
 var ErrInvalidSession = errors.New("invalid admin session")
 
+const defaultSessionTouchInterval = time.Minute
+
 type Sessions struct {
-	DB     *sql.DB
-	TTL    time.Duration
-	Secure bool
+	DB            *sql.DB
+	TTL           time.Duration
+	Secure        bool
+	TouchInterval time.Duration
 }
 
 func NewSessions(db *sql.DB, ttl time.Duration, secure bool) *Sessions {
-	return &Sessions{DB: db, TTL: ttl, Secure: secure}
+	return &Sessions{DB: db, TTL: ttl, Secure: secure, TouchInterval: defaultSessionTouchInterval}
 }
 
 func NewToken() (string, error) {
@@ -115,9 +118,9 @@ func (s *Sessions) Resolve(ctx context.Context, token string) (int64, error) {
 		return 0, ErrInvalidSession
 	}
 	hash := HashToken(token)
-	var adminID, expiresAt int64
+	var adminID, lastSeenAt, expiresAt int64
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT admin_id, expires_at FROM admin_sessions WHERE token_hash = ?`, hash).Scan(&adminID, &expiresAt)
+		`SELECT admin_id, last_seen_at, expires_at FROM admin_sessions WHERE token_hash = ?`, hash).Scan(&adminID, &lastSeenAt, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrInvalidSession
 	}
@@ -129,11 +132,39 @@ func (s *Sessions) Resolve(ctx context.Context, token string) (int64, error) {
 		_, _ = s.DB.ExecContext(ctx, `DELETE FROM admin_sessions WHERE token_hash = ?`, hash)
 		return 0, ErrInvalidSession
 	}
-	_, err = s.DB.ExecContext(ctx,
-		`UPDATE admin_sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?`,
-		now, now+int64(s.TTL/time.Second), hash)
+	// Throttle sliding session UPDATEs to avoid SQLite write-lock contention on
+	// every authenticated GET request.
+	touchSeconds := int64(s.TouchInterval / time.Second)
+	if touchSeconds <= 0 || now-lastSeenAt >= touchSeconds {
+		_, err = s.DB.ExecContext(ctx,
+			`UPDATE admin_sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?`,
+			now, now+int64(s.TTL/time.Second), hash)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return adminID, nil
+}
+
+// ResolveReadOnly validates token and returns the owning admin ID without
+// issuing a SQLite write, useful when the database may be under an active
+// maintenance write transaction.
+func (s *Sessions) ResolveReadOnly(ctx context.Context, token string) (int64, error) {
+	if token == "" {
+		return 0, ErrInvalidSession
+	}
+	hash := HashToken(token)
+	var adminID, expiresAt int64
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT admin_id, expires_at FROM admin_sessions WHERE token_hash = ?`, hash).Scan(&adminID, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrInvalidSession
+	}
 	if err != nil {
 		return 0, err
+	}
+	if time.Now().Unix() >= expiresAt {
+		return 0, ErrInvalidSession
 	}
 	return adminID, nil
 }

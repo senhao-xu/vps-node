@@ -147,7 +147,16 @@ esac
 `,
 		"wget": `#!/bin/sh
 printf 'wget:%s\n' "$*" >> "$MOCK_LOG"
-if [ "$1" = -qO ]; then out="$2" url="$3"; else url="$6"; fi
+url="" out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -qO|-O) out="$2"; shift 2 ;;
+        -T) shift 2 ;;
+        --*) shift ;;
+        -*) shift ;;
+        *) url="$1"; shift ;;
+    esac
+done
 case "$url" in
     */SHA256SUMS)
         if [ -f "$MOCK_SUMS" ]; then cp "$MOCK_SUMS" "$out"; exit 0; fi
@@ -475,8 +484,8 @@ func TestPanelInstallerFreshInstall(t *testing.T) {
 	s.writeSums(t, latestPanelName)
 	output, code := s.run(t, map[string]string{
 		"PANEL_PORT":           "09090",
-		"PANEL_ADMIN_USER":     "o'brien",
-		"PANEL_ADMIN_PASSWORD": "it's a secret 123",
+		"PANEL_ADMIN_USER":     `o'brien\admin`,
+		"PANEL_ADMIN_PASSWORD": `it's\n\t\\secret\c123`,
 		"PANEL_SECURE_COOKIES": "true",
 		"PANEL_DOWNLOAD_BASE":  "https://mirror.example/assets",
 	})
@@ -507,7 +516,7 @@ func TestPanelInstallerFreshInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	if config.Listen != ":9090" || config.DBPath != s.stateDir+"/panel.db" || !config.SecureCookie ||
-		config.Admin.Username != "o'brien" || config.Admin.Password != "it's a secret 123" {
+		config.Admin.Username != `o'brien\admin` || config.Admin.Password != `it's\n\t\\secret\c123` {
 		t.Fatalf("unexpected config: %+v", config)
 	}
 
@@ -541,6 +550,7 @@ func TestPanelInstallerFreshInstall(t *testing.T) {
 
 func TestPanelInstallerWaitsForTheHealthEndpoint(t *testing.T) {
 	s := newPanelSandbox(t, panelSandboxOptions{})
+	s.writeSums(t, latestPanelName)
 	if err := os.WriteFile(s.control+"/slow", nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -602,6 +612,7 @@ func TestPanelInstallerRollsBackAFailedUpgrade(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newPanelSandbox(t, panelSandboxOptions{})
+			s.writeSums(t, latestPanelName)
 			s.installPrevious(t)
 			for _, marker := range tc.markers {
 				if err := os.WriteFile(filepath.Join(s.control, marker), nil, 0600); err != nil {
@@ -639,6 +650,7 @@ func TestPanelInstallerRollsBackAFailedUpgrade(t *testing.T) {
 
 func TestPanelInstallerRemovesAFailedFreshInstall(t *testing.T) {
 	s := newPanelSandbox(t, panelSandboxOptions{})
+	s.writeSums(t, latestPanelName)
 	if err := os.WriteFile(filepath.Join(s.control, "unhealthy"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -719,6 +731,15 @@ func TestPanelInstallerRejectsASumsFileWithoutTheTarball(t *testing.T) {
 	s.assertMissing(t, s.binDir, s.etcDir)
 }
 
+func TestPanelInstallerFailsClosedWhenSumsUnavailable(t *testing.T) {
+	s := newPanelSandbox(t, panelSandboxOptions{})
+	output, code := s.run(t, nil)
+	if code != 1 || !strings.Contains(output, "failed to download SHA256SUMS") {
+		t.Fatalf("exit=%d output=\n%s", code, output)
+	}
+	s.assertMissing(t, s.binDir, s.etcDir)
+}
+
 func TestPanelInstallerUsesWgetWhenCurlIsMissing(t *testing.T) {
 	s := newPanelSandbox(t, panelSandboxOptions{withoutCurl: true})
 	s.writeSums(t, latestPanelName)
@@ -734,8 +755,8 @@ func TestPanelInstallerUsesWgetWhenCurlIsMissing(t *testing.T) {
 	health := "-q -O /dev/null -T 2 http://127.0.0.1:8080/healthz"
 	switch {
 	case len(calls) != 3,
-		!strings.HasPrefix(calls[0], "-qO ") || !strings.HasSuffix(calls[0], "/"+latestPanelName+" https://github.com/senhao-xu/vps-node/releases/latest/download/"+latestPanelName),
-		!strings.HasPrefix(calls[1], "-qO ") || !strings.HasSuffix(calls[1], "/SHA256SUMS https://github.com/senhao-xu/vps-node/releases/latest/download/SHA256SUMS"),
+		!strings.HasPrefix(calls[0], "-qO ") || !strings.Contains(calls[0], " --https-only --secure-protocol=TLSv1_2 ") || !strings.HasSuffix(calls[0], " https://github.com/senhao-xu/vps-node/releases/latest/download/"+latestPanelName),
+		!strings.HasPrefix(calls[1], "-qO ") || !strings.Contains(calls[1], " --https-only --secure-protocol=TLSv1_2 ") || !strings.HasSuffix(calls[1], " https://github.com/senhao-xu/vps-node/releases/latest/download/SHA256SUMS"),
 		calls[2] != health:
 		t.Fatalf("wget calls: %q", calls)
 	}

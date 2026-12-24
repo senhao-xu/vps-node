@@ -78,7 +78,10 @@ download() {
             *) curl -fsSL "$url" -o "$out" </dev/null ;;
         esac
     else
-        wget -qO "$out" "$url" </dev/null
+        case "$url" in
+            https://*) wget -qO "$out" --https-only --secure-protocol=TLSv1_2 "$url" </dev/null ;;
+            *) wget -qO "$out" "$url" </dev/null ;;
+        esac
     fi
 }
 
@@ -312,6 +315,10 @@ main() {
         if [ -z "$EXPECTED_SHA256" ]; then
             fail "checksum for $TARBALL not found in SHA256SUMS"
         fi
+    elif [ "${PANEL_ALLOW_UNVERIFIED:-0}" = 1 ]; then
+        echo "WARNING: skipping SHA-256 verification because PANEL_ALLOW_UNVERIFIED=1" >&2
+    else
+        fail "failed to download SHA256SUMS; set PANEL_SHA256 or PANEL_ALLOW_UNVERIFIED=1 to bypass verification"
     fi
 
     if [ -n "$EXPECTED_SHA256" ]; then
@@ -353,20 +360,22 @@ main() {
         echo "writing $ETC_DIR/panel.yaml"
         (
             umask 077
-            echo "# vps-node panel configuration. PANEL_* environment variables override this file;"
-            echo "# panel.example.yaml in the source repository lists every key."
-            echo "listen: ':$PANEL_PORT'"
-            echo "db_path: '$STATE_DIR/panel.db'"
-            echo "log_level: info"
-            if [ "$SECURE_COOKIES" = true ]; then
-                echo "secure_cookie: true"
-            fi
-            if [ -n "$PANEL_ADMIN_PASSWORD" ]; then
-                echo "admin:"
-                echo "  username: '$YAML_ADMIN_USER'"
-                echo "  password: '$YAML_ADMIN_PASSWORD'"
-            fi
-        ) > "$ETC_DIR/panel.yaml"
+            {
+                printf '%s\n' "# vps-node panel configuration. PANEL_* environment variables override this file;"
+                printf '%s\n' "# panel.example.yaml in the source repository lists every key."
+                printf "listen: ':%s'\n" "$PANEL_PORT"
+                printf "db_path: '%s/panel.db'\n" "$STATE_DIR"
+                printf '%s\n' "log_level: info"
+                if [ "$SECURE_COOKIES" = true ]; then
+                    printf '%s\n' "secure_cookie: true"
+                fi
+                if [ -n "$PANEL_ADMIN_PASSWORD" ]; then
+                    printf '%s\n' "admin:"
+                    printf "  username: '%s'\n" "$YAML_ADMIN_USER"
+                    printf "  password: '%s'\n" "$YAML_ADMIN_PASSWORD"
+                fi
+            } > "$ETC_DIR/panel.yaml"
+        )
         CONFIG_WRITTEN=1
     fi
     chmod 0600 "$ETC_DIR/panel.yaml"

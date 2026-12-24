@@ -98,7 +98,8 @@ CREATE TABLE servers (
     traffic_correction_bytes INTEGER NOT NULL DEFAULT 0,
     traffic_correction_cycle_start INTEGER NOT NULL DEFAULT 0,
     billing_cycle TEXT NOT NULL DEFAULT 'monthly', observed_ipv6 TEXT NOT NULL DEFAULT '',
-    last_apply_error TEXT NOT NULL DEFAULT ''
+    last_apply_error TEXT NOT NULL DEFAULT '',
+    last_device_seen_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE agents (
@@ -487,6 +488,7 @@ CREATE TABLE visit_daily_domains (
 
 CREATE INDEX idx_visit_daily_host ON visit_daily_domains (dest_host, day);
 CREATE INDEX idx_visit_daily_node ON visit_daily_domains (node_id, day);
+CREATE INDEX idx_visit_daily_server ON visit_daily_domains (server_id, day);
 CREATE INDEX idx_visit_daily_user ON visit_daily_domains (user_id, day);
 
 CREATE TRIGGER trg_server_traffic_used AFTER INSERT ON traffic_records

@@ -69,7 +69,7 @@ func (handler *Handler) handleInitialize(writer http.ResponseWriter, request *ht
 		writeErr(writer, err)
 		return
 	}
-	handler.writeAdminSession(writer, http.StatusCreated, token, adminID, credentials.Username)
+	handler.writeAdminSession(writer, request, http.StatusCreated, token, adminID, credentials.Username)
 }
 
 func readSetupCredentials(writer http.ResponseWriter, request *http.Request, credentials *adminCredentials) error {

@@ -10,7 +10,7 @@ const backendLabels: Record<string, string> = {
 }
 
 export function hy2BackendLabel(backend = 'auto'): string {
-  return backendLabels[backend] ?? backend
+  return backendLabels[backend] || backend || backendLabels.auto
 }
 
 export function hy2BackendMatches(backend: Hy2Backend = 'auto', status?: Hy2Status): boolean {

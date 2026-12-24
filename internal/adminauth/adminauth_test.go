@@ -195,6 +195,20 @@ func TestSessionsSlidingRefresh(t *testing.T) {
 		t.Fatalf("read expiry: %v", err)
 	}
 
+	// Within TouchInterval, Resolve must not issue unnecessary write updates.
+	if _, err := s.Resolve(ctx, token); err != nil {
+		t.Fatalf("resolve within touch window: %v", err)
+	}
+	var throttledExpiry int64
+	if err := d.QueryRowContext(ctx, `SELECT expires_at FROM admin_sessions WHERE token_hash = ?`, hash).Scan(&throttledExpiry); err != nil {
+		t.Fatalf("read throttled expiry: %v", err)
+	}
+	if throttledExpiry != firstExpiry {
+		t.Fatalf("expected expiry unchanged within TouchInterval, got %d vs %d", throttledExpiry, firstExpiry)
+	}
+
+	// Once TouchInterval elapses, Resolve advances the sliding expiry.
+	s.TouchInterval = time.Second
 	time.Sleep(1100 * time.Millisecond)
 	if _, err := s.Resolve(ctx, token); err != nil {
 		t.Fatalf("resolve: %v", err)

@@ -13,7 +13,7 @@ const props = defineProps<{
   agentConnected: boolean
 }>()
 
-const backendLabel = computed(() => hy2BackendLabel(props.status?.backend ?? props.backend))
+const backendLabel = computed(() => hy2BackendLabel(props.status?.backend || props.backend))
 const backendMatches = computed(() => hy2BackendMatches(props.backend, props.status))
 const manualMode = computed(() => props.backend === 'manual')
 

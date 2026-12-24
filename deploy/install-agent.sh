@@ -123,7 +123,9 @@ main() {
     TARBALL="panel-agent-$PANEL_VERSION-linux-$ARCH.tar.gz"
     URL="$PANEL_DOWNLOAD_BASE/$TARBALL"
     TMP="$(mktemp -d)"
-    trap 'rm -rf "$TMP"' EXIT INT TERM
+    trap 'rm -rf "$TMP"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     download() {
         url="$1"
@@ -134,7 +136,10 @@ main() {
                 *) curl -fsSL "$url" -o "$out" ;;
             esac
         else
-            wget -qO "$out" "$url"
+            case "$url" in
+                https://*) wget -qO "$out" --https-only --secure-protocol=TLSv1_2 "$url" ;;
+                *) wget -qO "$out" "$url" ;;
+            esac
         fi
     }
 
@@ -161,6 +166,11 @@ main() {
             echo "checksum for $TARBALL not found in SHA256SUMS" >&2
             exit 1
         fi
+    elif [ "${PANEL_ALLOW_UNVERIFIED:-0}" = 1 ]; then
+        echo "WARNING: skipping SHA-256 verification because PANEL_ALLOW_UNVERIFIED=1" >&2
+    else
+        echo "failed to download SHA256SUMS; set PANEL_SHA256 or PANEL_ALLOW_UNVERIFIED=1 to bypass verification" >&2
+        exit 1
     fi
 
     if [ -n "$EXPECTED_SHA256" ]; then

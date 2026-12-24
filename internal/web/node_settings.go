@@ -198,7 +198,7 @@ func (h *Handler) buildNodeSettingsWithValidation(protocol string, raw json.RawM
 		return "", nil, errValidation(protocol + " certificate and private_key must be supplied together")
 	}
 	if clearTLS {
-		if protocol == repo.ProtocolVMess {
+		if protocol == repo.ProtocolVMess || protocol == repo.ProtocolHTTP {
 			delete(plain, "tls")
 		}
 		delete(secretFields, "certificate")

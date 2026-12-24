@@ -37,8 +37,12 @@ var (
 	errRedirectDowngrade   = errors.New("redirect from https to http is not allowed")
 	errRedirectInvalidURL  = errors.New("redirect target must be an http or https URL with a host")
 
-	cgnatPrefix   = netip.MustParsePrefix("100.64.0.0/10")
-	thisNetPrefix = netip.MustParsePrefix("0.0.0.0/8")
+	cgnatPrefix          = netip.MustParsePrefix("100.64.0.0/10")
+	thisNetPrefix        = netip.MustParsePrefix("0.0.0.0/8")
+	awsIMDSv6Prefix      = netip.MustParsePrefix("fd00:ec2::254/128")
+	alibabaMetaPrefix    = netip.MustParsePrefix("100.100.100.200/32")
+	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+	nat64LocalPrefix     = netip.MustParsePrefix("64:ff9b:1::/48")
 )
 
 type fetchPolicyKey struct{}
@@ -63,7 +67,7 @@ func (p *fetchPolicy) recordInitial(ips []netip.Addr) {
 		return
 	}
 	p.initialChecked = true
-	p.initialWasPublic = allPublicIPs(ips)
+	p.initialWasPublic = anyPublicIP(ips)
 }
 
 func (p *fetchPolicy) setRedirected() {
@@ -104,7 +108,8 @@ func resolveHostIPs(ctx context.Context, host string, lookup ipLookupFunc) ([]ne
 }
 
 // isAlwaysBlockedIP reports whether ip belongs to link-local / cloud metadata
-// (169.254.0.0/16, fe80::/10), multicast, or unspecified (0.0.0.0/8, ::) space.
+// (169.254.0.0/16, fe80::/10, AWS IPv6 IMDS, Alibaba metadata, NAT64),
+// multicast, or unspecified (0.0.0.0/8, ::) space.
 func isAlwaysBlockedIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsValid() {
@@ -112,6 +117,10 @@ func isAlwaysBlockedIP(ip netip.Addr) bool {
 	}
 	return ip.IsUnspecified() ||
 		thisNetPrefix.Contains(ip) ||
+		awsIMDSv6Prefix.Contains(ip) ||
+		alibabaMetaPrefix.Contains(ip) ||
+		nat64WellKnownPrefix.Contains(ip) ||
+		nat64LocalPrefix.Contains(ip) ||
 		ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() ||
@@ -128,16 +137,13 @@ func isPrivateOrSpecialIP(ip netip.Addr) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || cgnatPrefix.Contains(ip)
 }
 
-func allPublicIPs(ips []netip.Addr) bool {
-	if len(ips) == 0 {
-		return false
-	}
+func anyPublicIP(ips []netip.Addr) bool {
 	for _, ip := range ips {
-		if isPrivateOrSpecialIP(ip) {
-			return false
+		if !isPrivateOrSpecialIP(ip) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func validateTargetIPs(ips []netip.Addr, blockPrivate bool) error {
@@ -161,10 +167,11 @@ func newFetchClient(insecureSkipVerify bool) *http.Client {
 }
 
 func newFetchClientWithDialer(insecureSkipVerify bool, lookup ipLookupFunc, rawDial rawDialFunc) *http.Client {
-	// Clone the default transport so environment proxies, HTTP/2 and the
-	// default idle-connection tuning are preserved; only an admin opt-in
-	// disables upstream certificate verification.
+	// Clone the default transport for HTTP/2 and idle-connection tuning, but
+	// disable environment proxies so DialContext always validates the target
+	// destination IPs rather than a proxy hop.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -181,6 +188,11 @@ func newFetchClientWithDialer(insecureSkipVerify bool, lookup ipLookupFunc, rawD
 			if !redirected {
 				if !checked {
 					policy.recordInitial(ips)
+				}
+				// Reject mixed public+private DNS responses on hop 0 too so a
+				// public upstream cannot smuggle a private/loopback record.
+				if anyPublicIP(ips) {
+					blockPrivate = true
 				}
 			} else if initialPublic {
 				blockPrivate = true

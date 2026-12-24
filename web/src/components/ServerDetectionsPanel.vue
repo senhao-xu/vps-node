@@ -331,6 +331,7 @@ watch(
     stopPolling('back_route')
     stopPolling('sni')
     for (const s of [pollStates.ip, pollStates.unlock, pollStates.back_route, pollStates.sni]) {
+      s.starting = false
       s.error = ''
       s.notice = ''
     }

@@ -594,16 +594,6 @@ onUnmounted(() => {
         class="tab-panel records-panel"
       >
         <div
-          v-if="error"
-          class="records-pad"
-        >
-          <ErrorBanner
-            :message="error"
-            @dismiss="error = ''"
-          />
-        </div>
-
-        <div
           v-if="hostFilter || appliedService"
           class="records-toolbar"
         >

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"vps-node/internal/adminauth"
@@ -145,45 +146,89 @@ func (h *Handler) subscriptionURL(r *http.Request, token string) (string, error)
 }
 
 func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Request, token string) {
-	tokenHash := adminauth.HashToken(token)
-	u, err := h.repo.ResolveSubscription(r.Context(), tokenHash)
-	if err != nil {
-		writeErr(w, errNotFound("subscription not found"))
-		return
-	}
-	now := time.Now()
-	if u.Status != repo.UserStatusActive || (u.StartedAt != nil && u.StartedAt.After(now)) || (u.ExpiresAt != nil && !u.ExpiresAt.After(now)) || (u.TransferEnable > 0 && u.UsedBytes() >= u.TransferEnable) {
-		writeErr(w, errForbidden("subscription is unavailable"))
-		return
-	}
+	ctx := r.Context()
 	flag := subscriptionFormat(r)
 	if flag == "" {
 		writeErr(w, errInvalid("unknown subscription format"))
 		return
 	}
-	// Quota and naming headers are computed fresh on every request, including
-	// 304 and cache-hit responses; only the rendered body is cached.
-	w.Header().Set("Subscription-Userinfo", subscriptionUserinfo(u))
-	name, err := h.repo.GetSettingOr(r.Context(), settingSubscribeName, "")
+	tokenHash := adminauth.HashToken(token)
+
+	// Phase 1: snapshot all DB state under Maintenance.RLock, then release the
+	// lock before any upstream custom-node HTTP fetch so a backup restore can
+	// proceed immediately without waiting on slow external upstreams.
+	if !h.repo.Maintenance.TryRLock() {
+		writeErr(w, errUnavailable("panel restore in progress"))
+		return
+	}
+	u, err := h.repo.ResolveSubscription(ctx, tokenHash)
 	if err != nil {
+		h.repo.Maintenance.RUnlock()
+		if errors.Is(err, repo.ErrNotFound) {
+			writeErr(w, errNotFound("subscription not found"))
+			return
+		}
 		writeErr(w, err)
 		return
 	}
-	if name != "" {
-		w.Header().Set("Profile-Title", "base64:"+base64.StdEncoding.EncodeToString([]byte(name)))
-		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
+	now := time.Now()
+	if u.Status != repo.UserStatusActive || (u.StartedAt != nil && u.StartedAt.After(now)) || (u.ExpiresAt != nil && !u.ExpiresAt.After(now)) || (u.TransferEnable > 0 && u.UsedBytes() >= u.TransferEnable) {
+		h.repo.Maintenance.RUnlock()
+		writeErr(w, errForbidden("subscription is unavailable"))
+		return
+	}
+	name, err := h.repo.GetSettingOr(ctx, settingSubscribeName, "")
+	if err != nil {
+		h.repo.Maintenance.RUnlock()
+		writeErr(w, err)
+		return
 	}
 	// The epoch is read once per request so get and put share one key; a bump
 	// landing mid-request invalidates this entry on the next request.
 	key := subscriptionCacheKey(tokenHash, flag, repo.ContentEpoch())
-	entry, ok := h.subCache.get(key)
+	cache := h.subCache
+	entry, ok := cache.get(key)
+	var snap subscriptionSnapshot
 	if !ok {
-		body, err := h.renderSubscriptionBody(r.Context(), u, flag)
+		snap, err = h.loadSubscriptionSnapshot(ctx, u.ID, flag)
+		if err != nil {
+			h.repo.Maintenance.RUnlock()
+			writeErr(w, err)
+			return
+		}
+	}
+	h.repo.Maintenance.RUnlock()
+
+	if !ok {
+		// Phase 2: decrypt, deduplicated upstream fetches (without holding
+		// Maintenance.RLock), and pure CPU rendering.
+		body, err := h.renderSubscriptionFromSnapshot(ctx, u, flag, snap)
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		entry = h.subCache.put(key, body)
+		// Phase 3: commit to subCache only if no restore swapped the cache.
+		if !h.repo.Maintenance.TryRLock() {
+			writeErr(w, errUnavailable("panel restore in progress"))
+			return
+		}
+		if h.subCache != cache {
+			h.repo.Maintenance.RUnlock()
+			writeErr(w, errUnavailable("panel restore in progress"))
+			return
+		}
+		entry = cache.put(key, body)
+		h.repo.Maintenance.RUnlock()
+	}
+	// Credential-bearing responses must never be stored by shared proxies/CDNs,
+	// while still allowing private client ETag/304 revalidation.
+	w.Header().Set("Cache-Control", "private, no-cache")
+	// Quota and naming headers are computed fresh on every request, including
+	// 304 and cache-hit responses; only the rendered body is cached.
+	w.Header().Set("Subscription-Userinfo", subscriptionUserinfo(u))
+	if name != "" {
+		w.Header().Set("Profile-Title", "base64:"+base64.StdEncoding.EncodeToString([]byte(name)))
+		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
 	}
 	w.Header().Set("Content-Type", subscriptionContentType(flag))
 	w.Header().Set("ETag", entry.etag)
@@ -224,17 +269,63 @@ func subscriptionContentType(flag string) string {
 	return "text/plain; charset=utf-8"
 }
 
-// renderSubscriptionBody performs the full subscription render: authorized
-// nodes, custom sources, then the format-specific renderer. Unrenderable
-// nodes and custom entries are skipped with a warning; a returned error must
-// fail the response instead of reaching the cache.
-func (h *Handler) renderSubscriptionBody(ctx context.Context, u repo.User, flag string) ([]byte, error) {
-	repoNodes, err := h.repo.ListSubscriptionNodes(ctx, u.ID)
+type subscriptionSnapshot struct {
+	identityKey       []byte
+	nodes             []repo.SubscriptionNode
+	customNodes       []repo.CustomNode
+	whitelists        map[int64]map[string]struct{}
+	overridesBySource map[int64]map[string]repo.CustomNodeEntryOverride
+	clashTemplate     string
+}
+
+func (h *Handler) loadSubscriptionSnapshot(ctx context.Context, userID int64, flag string) (subscriptionSnapshot, error) {
+	repoNodes, err := h.repo.ListSubscriptionNodes(ctx, userID)
 	if err != nil {
-		return nil, err
+		return subscriptionSnapshot{}, err
 	}
-	nodes := make([]subscription.Node, 0, len(repoNodes))
-	for _, n := range repoNodes {
+	customNodes, err := h.repo.ListActiveCustomNodesByUser(ctx, userID)
+	if err != nil {
+		return subscriptionSnapshot{}, err
+	}
+	var whitelists map[int64]map[string]struct{}
+	var overridesBySource map[int64]map[string]repo.CustomNodeEntryOverride
+	if len(customNodes) > 0 {
+		whitelists, err = h.repo.ListEffectiveCustomNodeEntryKeysByUser(ctx, userID)
+		if err != nil {
+			return subscriptionSnapshot{}, err
+		}
+		customNodeIDs := make([]int64, 0, len(customNodes))
+		for _, cn := range customNodes {
+			customNodeIDs = append(customNodeIDs, cn.ID)
+		}
+		overridesBySource, err = h.repo.ListCustomNodeEntryOverridesByIDs(ctx, customNodeIDs)
+		if err != nil {
+			return subscriptionSnapshot{}, err
+		}
+	}
+	clashTemplate := ""
+	if flag != "general" {
+		clashTemplate, err = h.repo.GetSettingOr(ctx, settingClashTemplate, subscription.DefaultClashMetaTemplate)
+		if err != nil {
+			return subscriptionSnapshot{}, err
+		}
+	}
+	return subscriptionSnapshot{
+		identityKey:       h.identityKey,
+		nodes:             repoNodes,
+		customNodes:       customNodes,
+		whitelists:        whitelists,
+		overridesBySource: overridesBySource,
+		clashTemplate:     clashTemplate,
+	}, nil
+}
+
+// renderSubscriptionFromSnapshot performs the full subscription render using a
+// previously loaded DB snapshot without holding Maintenance.RLock across
+// upstream custom-node fetches.
+func (h *Handler) renderSubscriptionFromSnapshot(ctx context.Context, u repo.User, flag string, snap subscriptionSnapshot) ([]byte, error) {
+	nodes := make([]subscription.Node, 0, len(snap.nodes))
+	for _, n := range snap.nodes {
 		subNode, ok, err := h.renderableSubscriptionNode(n.Node, n.HopBackend)
 		if err != nil {
 			return nil, err
@@ -244,10 +335,7 @@ func (h *Handler) renderSubscriptionBody(ctx context.Context, u repo.User, flag 
 		}
 		nodes = append(nodes, subNode)
 	}
-	customSources, err := h.customSourcesForUser(ctx, u.ID)
-	if err != nil {
-		return nil, err
-	}
+	customSources := h.buildCustomSources(ctx, snap)
 	skipNode := func(n subscription.Node, err error) {
 		h.logger.Warn("skipping unrenderable node in subscription", "user_id", u.ID, "node_id", n.ID, "error", err)
 	}
@@ -256,13 +344,9 @@ func (h *Handler) renderSubscriptionBody(ctx context.Context, u repo.User, flag 
 	}
 	user := subscription.User{ID: u.ID, UUID: u.UUID}
 	if flag == "general" {
-		return []byte(subscription.RenderGeneralLinksMerged(h.identityKey, user, nodes, customSources, skipNode, skipCustom)), nil
+		return []byte(subscription.RenderGeneralLinksMerged(snap.identityKey, user, nodes, customSources, skipNode, skipCustom)), nil
 	}
-	template, err := h.repo.GetSettingOr(ctx, settingClashTemplate, subscription.DefaultClashMetaTemplate)
-	if err != nil {
-		return nil, err
-	}
-	return subscription.RenderClashFilteredMerged(h.identityKey, user, template, nodes, customSources, skipNode, skipCustom)
+	return subscription.RenderClashFilteredMerged(snap.identityKey, user, snap.clashTemplate, nodes, customSources, skipNode, skipCustom)
 }
 
 // renderableSubscriptionNode converts a stored node into the subscription
@@ -334,33 +418,63 @@ func subscriptionUserinfo(u repo.User) string {
 	return value
 }
 
-// customSourcesForUser resolves the active custom nodes authorized for the
-// user into renderable sources. links-type content is decrypted and split
-// into lines; subscription-type content is fetched upstream with a short TTL
-// cache (stale cache is served when the fetch fails, and the source is
-// skipped when no cache exists).
-func (h *Handler) customSourcesForUser(ctx context.Context, userID int64) ([]subscription.CustomSource, error) {
-	customNodes, err := h.repo.ListActiveCustomNodesByUser(ctx, userID)
-	if err != nil {
-		return nil, err
+type customFetchCall struct {
+	done   chan struct{}
+	result subscription.FetchResult
+	err    error
+}
+
+// customFetchGroup deduplicates concurrent upstream fetches for the same custom
+// node ID so simultaneous public subscription requests cannot amplify load.
+type customFetchGroup struct {
+	mu    sync.Mutex
+	calls map[int64]*customFetchCall
+}
+
+func (g *customFetchGroup) do(ctx context.Context, id int64, fn func(context.Context) (subscription.FetchResult, error)) (subscription.FetchResult, error) {
+	g.mu.Lock()
+	if g.calls == nil {
+		g.calls = make(map[int64]*customFetchCall)
 	}
-	if len(customNodes) == 0 {
-		return nil, nil
+	if call, ok := g.calls[id]; ok {
+		g.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.result, call.err
+		case <-ctx.Done():
+			return subscription.FetchResult{}, ctx.Err()
+		}
 	}
-	whitelists, err := h.repo.ListEffectiveCustomNodeEntryKeysByUser(ctx, userID)
-	if err != nil {
-		return nil, err
+	call := &customFetchCall{done: make(chan struct{})}
+	g.calls[id] = call
+	g.mu.Unlock()
+
+	go func() {
+		// Use a detached timeout so one cancelled client does not abort the
+		// shared upstream request for other concurrent subscribers.
+		fetchCtx, cancel := context.WithTimeout(context.Background(), subscription.FetchTimeout)
+		defer cancel()
+		call.result, call.err = fn(fetchCtx)
+		g.mu.Lock()
+		delete(g.calls, id)
+		g.mu.Unlock()
+		close(call.done)
+	}()
+
+	select {
+	case <-call.done:
+		return call.result, call.err
+	case <-ctx.Done():
+		return subscription.FetchResult{}, ctx.Err()
 	}
-	customNodeIDs := make([]int64, 0, len(customNodes))
-	for _, cn := range customNodes {
-		customNodeIDs = append(customNodeIDs, cn.ID)
+}
+
+func (h *Handler) buildCustomSources(ctx context.Context, snap subscriptionSnapshot) []subscription.CustomSource {
+	if len(snap.customNodes) == 0 {
+		return nil
 	}
-	overridesBySource, err := h.repo.ListCustomNodeEntryOverridesByIDs(ctx, customNodeIDs)
-	if err != nil {
-		return nil, err
-	}
-	sources := make([]subscription.CustomSource, 0, len(customNodes))
-	for _, cn := range customNodes {
+	sources := make([]subscription.CustomSource, 0, len(snap.customNodes))
+	for _, cn := range snap.customNodes {
 		plain, err := secrets.Decrypt(h.appKey, cn.ContentEnc)
 		if err != nil {
 			h.logger.Warn("skipping custom node with undecryptable content", "custom_node_id", cn.ID, "error", err)
@@ -371,7 +485,7 @@ func (h *Handler) customSourcesForUser(ctx context.Context, userID int64) ([]sub
 		case repo.CustomNodeSourceLinks:
 			source.Links = subscription.SplitLinkLines(string(plain))
 		case repo.CustomNodeSourceSubscription:
-			content := h.fetchCustomNodeContent(ctx, cn, strings.TrimSpace(string(plain)))
+			content := h.fetchCustomNodeContentUnlocked(ctx, cn, strings.TrimSpace(string(plain)))
 			if content == "" {
 				continue
 			}
@@ -380,22 +494,30 @@ func (h *Handler) customSourcesForUser(ctx context.Context, userID int64) ([]sub
 			continue
 		}
 		source.Links, source.Proxies = subscription.SelectEntries(
-			h.identityKey, source.Links, source.Proxies, whitelists[cn.ID], toSubscriptionEntryOverrides(overridesBySource[cn.ID]),
+			snap.identityKey, source.Links, source.Proxies, snap.whitelists[cn.ID], toSubscriptionEntryOverrides(snap.overridesBySource[cn.ID]),
 		)
 		if len(source.Links) == 0 && len(source.Proxies) == 0 {
 			continue
 		}
 		sources = append(sources, source)
 	}
-	return sources, nil
+	return sources
 }
 
 // fetchCustomNodeContent returns fresh upstream content when the cache is
-// stale, falling back to the cached content when the fetch fails. When
-// auto-refresh is enabled, the cache freshness window aligns with the
-// configured auto-refresh interval; otherwise it keeps the default 5-minute
-// CacheTTL. An empty result means the source must be skipped for this render.
+// stale (caller already holds Maintenance.RLock).
 func (h *Handler) fetchCustomNodeContent(ctx context.Context, cn repo.CustomNode, upstreamURL string) string {
+	return h.fetchCustomNodeContentWithLock(ctx, cn, upstreamURL, true)
+}
+
+// fetchCustomNodeContentUnlocked performs the same deduplicated upstream fetch
+// when the caller does not hold Maintenance.RLock, acquiring it only for the
+// brief cache-write transaction.
+func (h *Handler) fetchCustomNodeContentUnlocked(ctx context.Context, cn repo.CustomNode, upstreamURL string) string {
+	return h.fetchCustomNodeContentWithLock(ctx, cn, upstreamURL, false)
+}
+
+func (h *Handler) fetchCustomNodeContentWithLock(ctx context.Context, cn repo.CustomNode, upstreamURL string, lockHeld bool) string {
 	ttl := subscription.CacheTTL
 	if cn.AutoRefreshEnabled && cn.AutoRefreshIntervalMinutes >= repo.MinCustomNodeAutoRefreshMinutes {
 		ttl = time.Duration(cn.AutoRefreshIntervalMinutes) * time.Minute
@@ -403,7 +525,9 @@ func (h *Handler) fetchCustomNodeContent(ctx context.Context, cn repo.CustomNode
 	if cn.CachedContent != "" && time.Since(cn.FetchedAt) < ttl {
 		return cn.CachedContent
 	}
-	fetched, err := subscription.FetchSubscriptionWithMeta(ctx, upstreamURL, cn.UserAgent, cn.InsecureSkipVerify)
+	fetched, err := h.customFetch.do(ctx, cn.ID, func(fetchCtx context.Context) (subscription.FetchResult, error) {
+		return subscription.FetchSubscriptionWithMeta(fetchCtx, upstreamURL, cn.UserAgent, cn.InsecureSkipVerify)
+	})
 	if err != nil {
 		h.logger.Warn("custom node subscription fetch failed", "custom_node_id", cn.ID, "error", err)
 		return cn.CachedContent
@@ -411,6 +535,12 @@ func (h *Handler) fetchCustomNodeContent(ctx context.Context, cn repo.CustomNode
 	userinfo := ""
 	if fetched.Userinfo != nil {
 		userinfo = fetched.Userinfo.Format()
+	}
+	if !lockHeld {
+		if !h.repo.Maintenance.TryRLock() {
+			return fetched.Content
+		}
+		defer h.repo.Maintenance.RUnlock()
 	}
 	// The optimistic transactional write keeps lazy, manual, and background
 	// refreshes consistent: exactly one of them wins the cache write and the

@@ -427,3 +427,43 @@ func TestIngestTrafficBatchMixedValidAndInvalidRecords(t *testing.T) {
 		t.Fatalf("totals after replay: up=%d down=%d err=%v", up, down, err)
 	}
 }
+
+func TestIngestDeviceBatchEmptySnapshotPreservesWatermark(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	server := mustCreateServer(t, r, "wm-srv")
+	node := mustCreateNode(t, r, server, "wm-node", 9301)
+	user, err := r.CreateUser(ctx, repo.NewUser{UUID: "u-wm", Username: "wm", TokenHash: "h-wm", Status: repo.UserStatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := r.CreateAgent(ctx, server, "wm-agent-hash", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// T1: one device online.
+	if _, _, err := r.IngestDeviceBatch(ctx, agent, 1, server, []repo.NewOnlineDevice{
+		{UserID: user, NodeID: node, IP: "1.2.3.4", Online: 1},
+	}, map[int64]int{user: 1}, 1000); err != nil {
+		t.Fatalf("T1: %v", err)
+	}
+	// T2: empty snapshot disconnects everyone.
+	if _, _, err := r.IngestDeviceBatch(ctx, agent, 2, server, nil, nil, 2000); err != nil {
+		t.Fatalf("T2: %v", err)
+	}
+	u, err := r.GetUser(ctx, user)
+	if err != nil || u.OnlineCount != 0 {
+		t.Fatalf("after empty snapshot: online_count=%d err=%v", u.OnlineCount, err)
+	}
+	// Delayed stale batch from T1.5 (1500 < 2000) with a new seq must NOT resurrect the device.
+	if _, _, err := r.IngestDeviceBatch(ctx, agent, 3, server, []repo.NewOnlineDevice{
+		{UserID: user, NodeID: node, IP: "1.2.3.4", Online: 1},
+	}, map[int64]int{user: 1}, 1500); err != nil {
+		t.Fatalf("stale T1.5: %v", err)
+	}
+	u, err = r.GetUser(ctx, user)
+	if err != nil || u.OnlineCount != 0 {
+		t.Fatalf("stale batch resurrected disconnected device: online_count=%d err=%v", u.OnlineCount, err)
+	}
+}

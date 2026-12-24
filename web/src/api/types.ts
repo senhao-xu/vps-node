@@ -645,8 +645,6 @@ export type CustomNodeResult = CustomNode & { warnings?: string[] }
 export type CustomNodeEntry = {
   /** Stable per-entry identifier (HMAC-SHA256 hex over the connection params). */
   key: string
-  /** Earlier share-link key when it uniquely identifies this entry in its source. */
-  previous_key?: string
   name: string
   original_name: string
   type: string

@@ -214,7 +214,7 @@ func decodeSNIResultItems(raw []json.RawMessage) ([]repo.SNIResult, error) {
 		if in.HTTPStatus < 0 || in.HTTPStatus > 599 || in.RTTMS < 0 || in.RTTMS > 300000 {
 			return nil, errValidation("invalid sni probe numbers")
 		}
-		if len(in.Notes) > 256 || len(in.RedirectHost) > 253 {
+		if len(in.Notes) > 256 || len(in.RedirectHost) > 253 || len(in.TLSVersion) > 32 || len(in.ALPN) > 32 {
 			return nil, errValidation("invalid sni result strings")
 		}
 		results = append(results, repo.SNIResult{
@@ -374,7 +374,7 @@ func (h *Handler) handleAgentDetectionResults(w http.ResponseWriter, r *http.Req
 	}
 	errMsg := ""
 	if !req.OK {
-		errMsg = strings.TrimSpace(req.Error)
+		errMsg = truncateUTF8Bytes(strings.TrimSpace(req.Error), maxLastApplyErrorBytes)
 		if errMsg == "" {
 			errMsg = "detection failed"
 		}

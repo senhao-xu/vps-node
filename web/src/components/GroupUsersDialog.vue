@@ -126,6 +126,7 @@ watch(
     if (!open) {
       loadSeq++
       loading.value = false
+      saving.value = false
       return
     }
     users.value = []
@@ -233,6 +234,7 @@ watch(
       <button
         type="button"
         class="btn secondary"
+        :disabled="saving"
         @click="emit('close')"
       >
         取消

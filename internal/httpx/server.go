@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	pathpkg "path"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -86,19 +87,23 @@ func (r *statusRecorder) WriteHeader(status int) {
 	r.ResponseWriter.WriteHeader(status)
 }
 
+func sanitizeLogPath(raw string) string {
+	clean := pathpkg.Clean("/" + raw)
+	parts := strings.Split(strings.Trim(clean, "/"), "/")
+	if len(parts) >= 2 && parts[0] != "api" && parts[0] != "healthz" && parts[0] != "assets" && parts[1] != "" {
+		return "/" + parts[0] + "/:token"
+	}
+	return raw
+}
+
 func loggingMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
-		path := r.URL.Path
-		parts := strings.Split(strings.Trim(path, "/"), "/")
-		if len(parts) == 2 && parts[0] != "api" && parts[0] != "healthz" && parts[1] != "" {
-			path = "/" + parts[0] + "/:token"
-		}
 		logger.Info("http request",
 			"method", r.Method,
-			"path", path,
+			"path", sanitizeLogPath(r.URL.Path),
 			"status", rec.status,
 			"duration_ms", time.Since(start).Milliseconds(),
 		)
@@ -109,14 +114,9 @@ func recoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
-				path := r.URL.Path
-				parts := strings.Split(strings.Trim(path, "/"), "/")
-				if len(parts) == 2 && parts[0] != "api" && parts[0] != "healthz" && parts[1] != "" {
-					path = "/" + parts[0] + "/:token"
-				}
 				logger.Error("http panic",
 					"method", r.Method,
-					"path", path,
+					"path", sanitizeLogPath(r.URL.Path),
 					"panic", rec,
 					"stack", string(debug.Stack()),
 				)

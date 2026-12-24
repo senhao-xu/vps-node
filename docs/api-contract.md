@@ -696,7 +696,7 @@ Admin-managed Cloudflare WARP (WireGuard) tunnel accounts, bound at the **server
 Response `200`: `{ "items": [account] }`, ordered by id:
 
 ```json
-{ "id": 1, "name": "warp-exit-1", "device_id": "", "reserved": "1,2,3", "address_v4": "172.16.0.2/32", "address_v6": "2606:4700:110:8b36::1/128", "peer_public_key": "bmXOC+…", "endpoint": "engage.cloudflareclient.com", "endpoint_port": 2408, "status": "active", "has_license": false, "bound_node_id": null, "created_at": "...", "updated_at": "..." }
+{ "id": 1, "name": "warp-exit-1", "device_id": "", "reserved": "1,2,3", "address_v4": "172.16.0.2/32", "address_v6": "2606:4700:110:8b36::1/128", "peer_public_key": "bmXOC+…", "endpoint": "engage.cloudflareclient.com", "endpoint_port": 2408, "status": "active", "has_license": false, "server_id": null, "probe": null, "probe_run": null, "created_at": "...", "updated_at": "..." }
 ```
 
 `reserved` is the comma-separated Cloudflare `client_id` bytes (rendered into the wireguard peer's `reserved` array; empty means the profile carried none and the tunnel may not connect). `server_id` is the server the account is bound to (null = free pool account). `has_license` reports a stored WARP+ license key without revealing it.
@@ -809,14 +809,6 @@ display `name` removed, so authorizations, chain bindings, and overrides survive
 no `key` and cannot be authorized or overridden individually; two entries with identical connection
 parameters (only `name` differs) share one `key`.
 
-For share links whose parser gained TLS verification or HTTPUpgrade options, `previous_key` may
-contain the former identifier when it uniquely identifies this line within the source. The same
-key is accepted by user and group entry grants, entry overrides, and ruleset custom exits.
-`PUT` and `DELETE` on the override path and ruleset saves normalize it to the current `key`.
-An identifier shared by multiple HTTPUpgrade paths is ambiguous and cannot be saved or used to
-apply grants or overrides. Matching routes for such an identifier render `action: reject` until
-the administrator selects the intended line.
-
 Saving a default exit or rule that references a known custom entry with `chain_supported=false`
 returns `422 validation`, including NaiveProxy links that disable certificate verification or
 use an unsupported transport. An already-stored custom exit that is known to be unconvertible
@@ -834,7 +826,7 @@ Sets or updates the admin display-name and/or server (IP/hostname) override for 
 
 Both `name` and `server` are optional strings (trimmed). Leaving a field empty or setting it equal
 to the original upstream value clears that field's override; clearing both deletes the override row.
-`name` must be at most 128 bytes with no control characters. `server` must be at most 255 bytes and
+`name` must be at most 128 characters with no control characters. `server` must be at most 255 bytes and
 a valid IPv4, IPv6 (bracketed `[::1]` is normalized to `::1`; zone identifiers are rejected) or
 hostname without scheme, port, whitespace, or path. Invalid `key` (not 64-char lowercase hex) or
 invalid field → `422 validation`; unknown custom node id or `key` not present in the source's

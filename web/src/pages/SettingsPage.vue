@@ -89,6 +89,7 @@ function onRestored(path: string) {
   snapshot.value = null
   loaded.value = false
   void load()
+  overview.reconnectEvents()
   void overview.refresh().catch(() => undefined)
 }
 

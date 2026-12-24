@@ -35,7 +35,12 @@ func quotaDepleted(used, quota int64) bool {
 // whether the quota-depletion state flipped or any agent-visible limit changed
 // (callers bump revisions then).
 func applyGroupTemplateToUserExec(ctx context.Context, q execer, userID int64, t groupTemplate, before User, now time.Time) (bool, error) {
-	nextReset := ComputeNextTrafficReset(t.TrafficResetMode, resetAnchor(before.StartedAt, before.CreatedAt), now)
+	nextReset := before.NextResetAt
+	if t.TrafficResetMode == TrafficResetNone {
+		nextReset = nil
+	} else if before.TrafficResetMode != t.TrafficResetMode || before.NextResetAt == nil {
+		nextReset = ComputeNextTrafficReset(t.TrafficResetMode, resetAnchor(before.StartedAt, before.CreatedAt), now)
+	}
 	res, err := q.ExecContext(ctx,
 		`UPDATE users SET transfer_enable = ?, traffic_reset_mode = ?, speed_limit = ?, device_limit = ?,
 		 next_reset_at = ?, updated_at = ? WHERE id = ?`,

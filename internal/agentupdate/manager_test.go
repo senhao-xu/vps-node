@@ -67,7 +67,7 @@ func stagedUpdate(tester *testing.T) (string, diskState) {
 func TestUpdateLaunchAndConfirm(tester *testing.T) {
 	dir, state := stagedUpdate(tester)
 	var launched bool
-	state.launch(dir, func(path, trial string) error {
+	state.launch(dir, "v1.0.0", func(path, trial string) error {
 		if !loadUpdateState(tester, dir).Trial || trial != testTaskID || path != filepath.Join(dir, "agent-a") {
 			tester.Fatal("trial not recorded before exec")
 		}
@@ -87,7 +87,7 @@ func TestUpdateLaunchAndConfirm(tester *testing.T) {
 		tester.Fatalf("bad confirmation report %q %+v", arch, report)
 	}
 	var execPath string
-	confirmed.launch(dir, func(path, trial string) error {
+	confirmed.launch(dir, "v1.0.0", func(path, trial string) error {
 		if trial != "" {
 			tester.Error("confirmed version should not repeat trial")
 		}
@@ -105,7 +105,7 @@ func TestUpdateInterruptedDownloadAndInvalidState(tester *testing.T) {
 	if err := state.save(dir); err != nil {
 		tester.Fatal(err)
 	}
-	state.launch(dir, func(path, trial string) error {
+	state.launch(dir, "v1.0.0", func(path, trial string) error {
 		tester.Fatal("interrupted download must not run")
 		return nil
 	})
@@ -137,7 +137,7 @@ func TestUpdateLaunchFallsBack(tester *testing.T) {
 				}
 			}
 			var executed []string
-			state.launch(dir, func(path, trial string) error {
+			state.launch(dir, "v1.0.0", func(path, trial string) error {
 				executed = append(executed, filepath.Base(path))
 				if trial != "" {
 					return errors.New("could not start candidate")
@@ -156,7 +156,7 @@ func TestUpdateLaunchFallsBack(tester *testing.T) {
 }
 
 func TestUpdateFailurePreservesCurrent(tester *testing.T) {
-	for _, mode := range []string{"mismatch", "network", "corrupt", "same_version"} {
+	for _, mode := range []string{"mismatch", "network", "corrupt", "same_version", "downgrade"} {
 		tester.Run(mode, func(tester *testing.T) {
 			manifest := signedFixture(tester, "v2.0.0", []byte("valid"))
 			dir := tester.TempDir()
@@ -171,10 +171,12 @@ func TestUpdateFailurePreservesCurrent(tester *testing.T) {
 				target = "v3.0.0"
 			} else if mode == "same_version" {
 				manager.version = target
+			} else if mode == "downgrade" {
+				manager.version = "v2.1.0"
 			}
 			manager.Start(tester.Context(), testTaskID, target, manifest, func(context.Context, string) (io.ReadCloser, error) {
-				if mode == "mismatch" || mode == "same_version" {
-					tester.Error("downloaded mismatched or already installed version")
+				if mode == "mismatch" || mode == "same_version" || mode == "downgrade" {
+					tester.Error("downloaded mismatched, already installed, or downgraded version")
 				}
 				if mode == "network" {
 					return nil, io.ErrUnexpectedEOF
@@ -239,5 +241,30 @@ func TestMountedFrom(tester *testing.T) {
 				tester.Fatalf("mountedFrom=%v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestUpdateLaunchSkipsOlderSlotAfterImageUpgrade(tester *testing.T) {
+	dir := tester.TempDir()
+	body := []byte("older ota agent")
+	manifest := signedFixture(tester, "v1.1.0", body)
+	current := &installation{Manifest: manifest}
+	if err := os.WriteFile(current.path(dir), body, 0500); err != nil {
+		tester.Fatal(err)
+	}
+	state := diskState{
+		Current: current,
+		Status:  Status{TaskID: testTaskID, State: "success"},
+	}
+	if err := state.save(dir); err != nil {
+		tester.Fatal(err)
+	}
+	state.launch(dir, "v1.2.0", func(path, trial string) error {
+		tester.Fatalf("upgraded image must not exec older slot %q", path)
+		return nil
+	})
+	saved := loadUpdateState(tester, dir)
+	if saved.Current != nil || saved.Previous != nil {
+		tester.Fatalf("stale slots should be retired after image upgrade, got %+v", saved)
 	}
 }

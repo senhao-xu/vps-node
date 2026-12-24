@@ -60,7 +60,7 @@ func Boot(version string, restart func()) (*Manager, error) {
 			fmt.Fprintln(os.Stderr, "agent update disabled: corrupt state:", err)
 			return nil, nil
 		}
-		state.launch(updateDir, launchAgent)
+		state.launch(updateDir, version, launchAgent)
 	} else {
 		running := state.Current
 		if state.Trial {
@@ -78,23 +78,37 @@ func Boot(version string, restart func()) (*Manager, error) {
 	return &Manager{dir: updateDir, version: version, state: state, restart: restart}, nil
 }
 
-func (state *diskState) launch(dir string, execute func(string, string) error) {
+func (state *diskState) launch(dir, imageVersion string, execute func(string, string) error) {
 	if state.Status.State == "downloading" {
 		state.Status.State = "failed"
 		_ = state.save(dir)
 	}
 	if candidate := state.Candidate; candidate != nil {
-		path := candidate.path(dir)
-		if !state.Trial && VerifyFile(candidate.Manifest, path) == nil {
-			state.Trial = true
-			if state.save(dir) == nil && execute(path, state.Status.TaskID) == nil {
-				return
+		if isDowngrade(imageVersion, candidate.Manifest.Version) {
+			state.rollback()
+			_ = state.save(dir)
+		} else {
+			path := candidate.path(dir)
+			if !state.Trial && VerifyFile(candidate.Manifest, path) == nil {
+				state.Trial = true
+				if state.save(dir) == nil && execute(path, state.Status.TaskID) == nil {
+					return
+				}
 			}
+			state.rollback()
+			_ = state.save(dir)
 		}
-		state.rollback()
-		_ = state.save(dir)
 	}
 	for state.Current != nil {
+		// If the container image itself has been upgraded past the last OTA
+		// binary stored in /data, boot the newer image directly and retire
+		// stale slots instead of silently reverting to an older release.
+		if isDowngrade(imageVersion, state.Current.Manifest.Version) {
+			state.Current, state.Previous = nil, nil
+			state.Trial = false
+			_ = state.save(dir)
+			return
+		}
 		path := state.Current.path(dir)
 		if VerifyFile(state.Current.Manifest, path) == nil && execute(path, "") == nil {
 			return

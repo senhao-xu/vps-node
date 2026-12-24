@@ -17,6 +17,7 @@ func TestRenderOmitsUnauthorizedHTTPAndSOCKS(t *testing.T) {
 		{ID: 3, Protocol: singbox.ProtocolHTTP, Port: 10003, Users: []singbox.User{{ID: 1, UUID: "p1"}}},
 		{ID: 4, Protocol: singbox.ProtocolSocks, Port: 10004, Relays: []singbox.Relay{{EntryServerID: 8}}},
 		{ID: 5, Protocol: singbox.ProtocolShadowsocks, Port: 10005, Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm}},
+		{ID: 6, Protocol: singbox.ProtocolShadowsocks, Port: 10006, Settings: map[string]any{"cipher": singbox.SSMethod2022Aes128Gcm}, Users: []singbox.User{{ID: 1, UUID: "u1"}}},
 	}
 	config, err := singbox.Render(testAppKey, nodes, nil, nil, nil)
 	if err != nil {
@@ -24,9 +25,9 @@ func TestRenderOmitsUnauthorizedHTTPAndSOCKS(t *testing.T) {
 	}
 	inbounds := config["inbounds"].([]map[string]any)
 	if len(inbounds) != 3 {
-		t.Fatalf("expected authorized HTTP, relay-only SOCKS and unchanged SS, got %+v", inbounds)
+		t.Fatalf("expected authorized HTTP, relay-only SOCKS and authorized SS (omitting empty SS), got %+v", inbounds)
 	}
-	for i, tag := range []string{"http-3", "socks-4", "shadowsocks-5"} {
+	for i, tag := range []string{"http-3", "socks-4", "shadowsocks-6"} {
 		if inbounds[i]["tag"] != tag {
 			t.Fatalf("inbound %d tag = %v, want %s", i, inbounds[i]["tag"], tag)
 		}

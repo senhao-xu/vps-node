@@ -10,11 +10,20 @@ services:
     network_mode: host
     volumes:
       - panel-agent-data:/data
+      # On hosts running iptables-legacy (e.g. Docker/UFW/fail2ban with legacy
+      # xtables), uncomment the line below to share the host's xtables lock:
+      # - /run/xtables.lock:/run/xtables.lock
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # NET_BIND_SERVICE lets the agent bind privileged node ports (<1024).
     # NET_RAW lets the bundled mtr probe back-route paths (raw TCP traceroute).
     # NET_ADMIN lets the agent manage its own nftables table / iptables chain
     # for HY2 port hopping. Missing either only fails the feature that needs
     # it; node serving keeps working.
     cap_add:
+      - NET_BIND_SERVICE
       - NET_RAW
       - NET_ADMIN
     environment:

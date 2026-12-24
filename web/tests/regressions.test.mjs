@@ -245,9 +245,9 @@ function hy2Form(t, mocks = {}, expose = []) {
 
 const hy2Server = { id: 1, name: 'HK-1', ip: '', observed_ip: '', hy2_backend: 'auto' }
 
-test('legacy Hysteria2 nodes without hop_mode keep manual forwarding and require a range', t => {
+test('Hysteria2 hopping switches cleanly between manual, custom, and auto modes', t => {
   const ui = hy2Form(t)
-  ui.applyNodeSettings({ tls: { server_name: 'example.com' }, hop_interval: '30000-40000' })
+  ui.applyNodeSettings({ tls: { server_name: 'example.com' }, hop_mode: 'manual', hop_interval: '30000-40000' })
   assert.equal(ui.hy2HopOpen.value, true)
   assert.equal(ui.hy2HopMode.value, 'manual')
   assert.equal(ui.settingsPayload.value.hop_mode, 'manual')
@@ -266,7 +266,7 @@ test('legacy Hysteria2 nodes without hop_mode keep manual forwarding and require
   )
 })
 
-test('a legacy node saved without a range reopens hopping in auto mode', t => {
+test('a Hysteria2 node without hopping reopens hopping in auto mode', t => {
   const ui = hy2Form(t)
   ui.applyNodeSettings({ tls: { server_name: 'example.com' } })
   assert.equal(ui.hy2HopOpen.value, false)
@@ -2376,19 +2376,18 @@ test('RuleEditor tolerates malformed custom entry caches', t => {
   assert.deepEqual(ui.entryOptionsFor(1), [])
 })
 
-test('RuleEditor maps previous entry keys for display and never preselects unsupported entries', t => {
+test('RuleEditor disables unsupported entries and never preselects them', t => {
   const currentKey = 'a'.repeat(64)
-  const previousKey = 'b'.repeat(64)
   const unsupportedKey = 'c'.repeat(64)
   const policyModel = ref({
-    default_exit: { type: 'custom', custom_node_id: 7, entry_key: previousKey },
+    default_exit: { type: 'custom', custom_node_id: 7, entry_key: currentKey },
     rules: [{
-      exit: { type: 'custom', custom_node_id: 7, entry_key: previousKey },
+      exit: { type: 'custom', custom_node_id: 7, entry_key: currentKey },
       rule_sets: ['cn'],
     }],
   })
   const entriesBySource = {
-    7: { entries: [{ key: currentKey, previous_key: previousKey, chain_supported: true }] },
+    7: { entries: [{ key: currentKey, chain_supported: true }] },
     8: { entries: [{ key: unsupportedKey, chain_supported: false }] },
   }
   const ui = component(
@@ -2404,24 +2403,6 @@ test('RuleEditor maps previous entry keys for display and never preselects unsup
   assert.equal(ui.customEntryKey(policyModel.value.rules[0]), currentKey)
   assert.equal(ui.entryOptionsFor(7)[0].value, currentKey)
   assert.equal(ui.entryOptionsFor(8)[0].disabled, true)
-})
-
-test('CustomNodeEntryPickerDialog maps saved previous keys after loading', async t => {
-  const currentKey = 'a'.repeat(64)
-  const previousKey = 'b'.repeat(64)
-  const loaded = deferred()
-  const ui = component(
-    t,
-    'user/CustomNodeEntryPickerDialog',
-    { open: true, node: { id: 7, source_type: 'links' }, selectedKeys: [previousKey] },
-    { getCustomNodeEntries: () => loaded.promise },
-    ['selected', 'entries', 'load'],
-  )
-  ui.selected.value = [previousKey]
-  const pending = ui.load()
-  loaded.resolve({ entries: [{ key: currentKey, previous_key: previousKey }], has_cache: false })
-  await pending
-  assert.deepEqual(ui.selected.value, [currentKey])
 })
 
 test('WarpAccountsSection ignores stale poll snapshot while POST /probe is in flight and guards duplicate delete', async t => {

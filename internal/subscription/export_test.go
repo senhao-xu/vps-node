@@ -154,7 +154,7 @@ func TestRenderProxyShareLinkRejectsUnusableProxies(t *testing.T) {
 		name  string
 		proxy map[string]any
 	}{
-		{"unknown type", map[string]any{"name": "s", "type": "snell", "server": "s.example.com", "port": 6160, "psk": "p"}},
+		{"unknown type", map[string]any{"name": "s", "type": "tuic", "server": "s.example.com", "port": 6160}},
 		{"missing type", map[string]any{"name": "s", "server": "s.example.com", "port": 1}},
 		{"missing server", map[string]any{"name": "s", "type": "ss", "port": 1}},
 		{"missing port", map[string]any{"name": "s", "type": "ss", "server": "s.example.com"}},
@@ -189,7 +189,7 @@ func TestRenderGeneralLinksMergedEncodesUpstreamProxies(t *testing.T) {
 	custom := []CustomSource{
 		{ID: 3, Name: "up", Proxies: []map[string]any{
 			{"name": "jp", "type": "trojan", "server": "up.example.com", "port": 443, "password": "p"},
-			{"name": "sn", "type": "snell", "server": "s.example.com", "port": 6160, "psk": "psk"},
+			{"name": "unsupported", "type": "tuic", "server": "s.example.com", "port": 6160},
 		}},
 	}
 	var skipped []string
@@ -207,7 +207,7 @@ func TestRenderGeneralLinksMergedEncodesUpstreamProxies(t *testing.T) {
 	if !strings.HasPrefix(lines[0], "trojan://p@up.example.com:443?") || !strings.Contains(lines[0], "type=tcp") || !strings.HasSuffix(lines[0], "#jp") {
 		t.Fatalf("converted link: %q", lines[0])
 	}
-	if len(skipped) != 1 || skipped[0] != "sn" {
+	if len(skipped) != 1 || skipped[0] != "unsupported" {
 		t.Fatalf("unsupported proxy must be skipped via onSkipCustom: %v", skipped)
 	}
 }

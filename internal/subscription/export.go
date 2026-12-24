@@ -92,6 +92,8 @@ func RenderProxyShareLink(proxy map[string]any) (string, error) {
 		return renderSOCKSLink(proxy, host, escapedName)
 	case "http":
 		return renderHTTPLink(proxy, host, escapedName)
+	case "snell":
+		return renderSnellLink(proxy, host, escapedName)
 	default:
 		return "", fmt.Errorf("unsupported proxy type %q", proxyType)
 	}
@@ -137,7 +139,7 @@ func renderVMessLink(proxy map[string]any, port int, name string) (string, error
 		Aid:     alterID,
 		Scy:     cipher,
 		Net:     network,
-		SNI:     anyToString(proxy["servername"]),
+		SNI:     proxyServerName(proxy),
 		FP:      anyToString(proxy["client-fingerprint"]),
 	}
 	if tls, _ := proxy["tls"].(bool); tls {
@@ -149,7 +151,7 @@ func renderVMessLink(proxy map[string]any, port int, name string) (string, error
 	switch network {
 	case "ws", "httpupgrade":
 		doc.Path = anyToString(ws["path"])
-		doc.Host = anyToString(anyToMap(ws["headers"])["Host"])
+		doc.Host = headerValue(anyToMap(ws["headers"]), "Host")
 	case "grpc":
 		doc.Path = anyToString(anyToMap(proxy["grpc-opts"])["grpc-service-name"])
 	}
@@ -179,7 +181,7 @@ func renderVLESSLink(proxy map[string]any, host, name string) (string, error) {
 				q.Set("allowInsecure", "1")
 			}
 		}
-		if sni := anyToString(proxy["servername"]); sni != "" {
+		if sni := proxyServerName(proxy); sni != "" {
 			q.Set("sni", sni)
 		}
 	} else {
@@ -201,7 +203,7 @@ func renderTrojanLink(proxy map[string]any, host, name string) (string, error) {
 		return "", fmt.Errorf("trojan proxy missing password")
 	}
 	q := url.Values{"type": {transportNetwork(proxy)}}
-	if sni := anyToString(proxy["sni"]); sni != "" {
+	if sni := proxyServerName(proxy); sni != "" {
 		q.Set("sni", sni)
 	}
 	if v, _ := proxy["skip-cert-verify"].(bool); v {
@@ -220,7 +222,7 @@ func renderHysteria2Link(proxy map[string]any, host, name string) (string, error
 		return "", fmt.Errorf("hysteria2 proxy missing password")
 	}
 	q := url.Values{}
-	if sni := anyToString(proxy["sni"]); sni != "" {
+	if sni := proxyServerName(proxy); sni != "" {
 		q.Set("sni", sni)
 	}
 	if v, _ := proxy["skip-cert-verify"].(bool); v {
@@ -245,7 +247,11 @@ func renderHysteria2Link(proxy map[string]any, host, name string) (string, error
 		}
 		query += "pinSHA256=" + fp
 	}
-	return "hysteria2://" + url.User(password).String() + "@" + host + "?" + query + "#" + name, nil
+	link := "hysteria2://" + url.User(password).String() + "@" + host
+	if query != "" {
+		link += "?" + query
+	}
+	return link + "#" + name, nil
 }
 
 func renderAnyTLSLink(proxy map[string]any, host, name string) (string, error) {
@@ -254,13 +260,17 @@ func renderAnyTLSLink(proxy map[string]any, host, name string) (string, error) {
 		return "", fmt.Errorf("anytls proxy missing password")
 	}
 	q := url.Values{}
-	if sni := anyToString(proxy["sni"]); sni != "" {
+	if sni := proxyServerName(proxy); sni != "" {
 		q.Set("sni", sni)
 	}
 	if v, _ := proxy["skip-cert-verify"].(bool); v {
 		q.Set("insecure", "1")
 	}
-	return "anytls://" + url.User(password).String() + "@" + host + "?" + q.Encode() + "#" + name, nil
+	link := "anytls://" + url.User(password).String() + "@" + host
+	if encoded := q.Encode(); encoded != "" {
+		link += "?" + encoded
+	}
+	return link + "#" + name, nil
 }
 
 func renderSOCKSLink(proxy map[string]any, host, name string) (string, error) {
@@ -278,7 +288,7 @@ func renderHTTPLink(proxy map[string]any, host, name string) (string, error) {
 	q := url.Values{}
 	if tls, _ := proxy["tls"].(bool); tls {
 		scheme = "https"
-		if sni := anyToString(proxy["sni"]); sni != "" {
+		if sni := proxyServerName(proxy); sni != "" {
 			q.Set("sni", sni)
 		}
 		if v, _ := proxy["skip-cert-verify"].(bool); v {
@@ -292,6 +302,39 @@ func renderHTTPLink(proxy map[string]any, host, name string) (string, error) {
 		link += url.UserPassword(username, password).String() + "@"
 	}
 	link += host
+	if encoded := q.Encode(); encoded != "" {
+		link += "?" + encoded
+	}
+	return link + "#" + name, nil
+}
+
+func renderSnellLink(proxy map[string]any, host, name string) (string, error) {
+	psk := anyToString(proxy["psk"])
+	if psk == "" {
+		return "", fmt.Errorf("snell proxy missing psk")
+	}
+	q := url.Values{}
+	if version, err := looseInt(proxy["version"]); err == nil && version > 0 {
+		q.Set("version", strconv.Itoa(version))
+	}
+	if mode := anyToString(proxy["mode"]); mode != "" {
+		q.Set("mode", mode)
+	}
+	if userkey := anyToString(proxy["userkey"]); userkey != "" {
+		q.Set("userkey", userkey)
+	}
+	if reuse, _ := proxy["reuse"].(bool); reuse {
+		q.Set("reuse", "1")
+	}
+	if obfs := anyToMap(proxy["obfs-opts"]); len(obfs) > 0 {
+		if obfsMode := anyToString(obfs["mode"]); obfsMode != "" {
+			q.Set("obfs", obfsMode)
+		}
+		if obfsHost := anyToString(obfs["host"]); obfsHost != "" {
+			q.Set("obfs-host", obfsHost)
+		}
+	}
+	link := "snell://" + url.User(psk).String() + "@" + host
 	if encoded := q.Encode(); encoded != "" {
 		link += "?" + encoded
 	}
@@ -312,7 +355,7 @@ func transportNetwork(proxy map[string]any) string {
 // serviceName) mirroring applyTransport's parse direction.
 func setTransportQuery(q url.Values, proxy map[string]any) {
 	switch q.Get("type") {
-	case "ws":
+	case "ws", "httpupgrade":
 		if ws, ok := proxy["ws-opts"].(map[string]any); ok {
 			if upgrade, _ := ws["v2ray-http-upgrade"].(bool); upgrade {
 				q.Set("type", "httpupgrade")
@@ -321,7 +364,7 @@ func setTransportQuery(q url.Values, proxy map[string]any) {
 				q.Set("path", path)
 			}
 			if headers, ok := ws["headers"].(map[string]any); ok {
-				if host := anyToString(headers["Host"]); host != "" {
+				if host := headerValue(headers, "Host"); host != "" {
 					q.Set("host", host)
 				}
 			}
@@ -333,6 +376,20 @@ func setTransportQuery(q url.Values, proxy map[string]any) {
 			}
 		}
 	}
+}
+
+func headerValue(headers map[string]any, name string) string {
+	if v := anyToString(headers[name]); v != "" {
+		return v
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			if s := anyToString(v); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
 }
 
 // anyToString coerces YAML scalars (a numeric short-id, a quoted cipher) so a

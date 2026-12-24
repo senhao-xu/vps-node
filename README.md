@@ -26,7 +26,7 @@ For a **new installation**, save the following as `compose.yaml`. You only need 
 
 > **Before starting**, restrict access to your IP until setup is complete. The first person to submit the form becomes the administrator without a verification code. Use HTTPS or a trusted local connection.
 >
-> **Upgrading?** This release requires schema 0034 for existing databases and backups. Update the Agent on each entry server before using a NaiveProxy exit. Keep your existing Compose project, data volume and any custom `PANEL_APP_KEY` instead of switching to this example. See the [deployment guide](deploy/README.md#panel-setup-and-upgrades).
+> **Upgrading?** This release requires schema 0035 for existing databases and backups. Update the Agent on each entry server before using a NaiveProxy exit. Keep your existing Compose project, data volume and any custom `PANEL_APP_KEY` instead of switching to this example. See the [deployment guide](deploy/README.md#panel-setup-and-upgrades).
 
 ```yaml
 services:

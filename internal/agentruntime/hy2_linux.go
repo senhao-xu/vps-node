@@ -60,6 +60,9 @@ func boundUDPPorts() (map[int]bool, error) {
 			Data:   req,
 		})
 		if err != nil {
+			if family == unix.AF_INET6 && (errors.Is(err, unix.EAFNOSUPPORT) || errors.Is(err, unix.EPROTONOSUPPORT) || errors.Is(err, unix.ENOENT)) {
+				continue
+			}
 			return nil, err
 		}
 		for _, msg := range messages {
@@ -185,15 +188,67 @@ func syncHops(ctx context.Context, id int64, cfg agentclient.HopConfig) agentcli
 // particular, a legacy list operation may itself create a table, changing
 // the next auto-detection result.
 func hasLegacyNAT(ipv6 bool) (bool, error) {
+	return legacyNATPresent(ipv6, os.ReadFile, os.Stat, exec.LookPath)
+}
+
+func legacyNATPresent(ipv6 bool, readFile func(string) ([]byte, error), stat func(string) (os.FileInfo, error), lookPath func(string) (string, error)) (bool, error) {
 	file := "/proc/net/ip_tables_names"
+	baseMod := "ip_tables"
+	natMod := "iptable_nat"
+	legacyBin := "iptables-legacy"
 	if ipv6 {
 		file = "/proc/net/ip6_tables_names"
+		baseMod = "ip6_tables"
+		natMod = "ip6table_nat"
+		legacyBin = "ip6tables-legacy"
 	}
-	names, err := os.ReadFile(file)
+	names, err := readFile(file)
+	if err == nil {
+		return slices.Contains(strings.Fields(string(names)), "nat"), nil
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	return slices.Contains(strings.Fields(string(names)), "nat"), err
+	if !errors.Is(err, os.ErrPermission) {
+		return false, err
+	}
+	// Linux creates /proc/net/ip{,6}_tables_names with 0440 root:root, so an
+	// unprivileged systemd service with CAP_NET_ADMIN receives EACCES whenever
+	// ip_tables is loaded. Inspect /sys/module and /proc/modules (0444) to
+	// detect whether the legacy NAT table module is actually loaded without
+	// triggering kernel auto-loading.
+	if _, statErr := stat("/sys/module/" + natMod); statErr == nil {
+		return true, nil
+	}
+	if mods, modErr := readFile("/proc/modules"); modErr == nil {
+		hasBase, hasNAT := false, false
+		for line := range strings.Lines(string(mods)) {
+			name, _, ok := strings.Cut(line, " ")
+			if !ok {
+				continue
+			}
+			if name == natMod {
+				hasNAT = true
+				break
+			}
+			if name == baseMod {
+				hasBase = true
+			}
+		}
+		if hasNAT {
+			return true, nil
+		}
+		// Modular kernel with ip_tables loaded but iptable_nat absent.
+		if hasBase {
+			return false, nil
+		}
+	}
+	// Monolithic kernel or unreadable /proc/modules: only attempt legacy cleanup
+	// when the legacy helper binary is installed.
+	if _, lookErr := lookPath(legacyBin); lookErr == nil {
+		return true, nil
+	}
+	return false, nil
 }
 
 func nftUnavailable(err error) bool {

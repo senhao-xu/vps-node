@@ -74,7 +74,7 @@ less install-panel.sh
 PANEL_PORT=8080 sh install-panel.sh
 ```
 
-**Upgrades** are the same command. The service is stopped first, the previous binary, unit and SQLite database (plus `-wal`/`-shm`) are copied to `/var/backups/panel/`, then the new release is installed and started. Config (`/etc/panel/panel.yaml`) and data (`/var/lib/panel`) are kept. Check that your database uses schema 0034 before upgrading.
+**Upgrades** are the same command. The service is stopped first, the previous binary, unit and SQLite database (plus `-wal`/`-shm`) are copied to `/var/backups/panel/`, then the new release is installed and started. Config (`/etc/panel/panel.yaml`) and data (`/var/lib/panel`) are kept. Check that your database uses schema 0035 before upgrading.
 
 **Uninstall** keeps configuration and data so a reinstall cannot lose the `app_key` and the database:
 
@@ -98,7 +98,7 @@ For unattended setup, provide `PANEL_ADMIN_PASSWORD` or YAML `admin.password` be
 
 **Upgrades:** Back up the database and keep the same Compose project name, `panel-data` volume, reverse proxy settings and any explicitly supplied `PANEL_APP_KEY` or YAML `app_key`. External keys are not automatically saved to the database. Dropping or changing one can make existing secrets unreadable. The minimal [quick start](../README.md#quick-start) does not forward overrides and is for new installations only.
 
-This release initializes blank databases at **0034**. Existing databases and backup snapshots must use schema **0034**. Before changing versions, take a consistent SQLite backup (or stop the panel and copy the entire data volume), and save any external key separately. The panel rejects incomplete schemas and other versions. If refused, go back to the matching panel version and original data. Do not edit `schema_migrations` or delete the volume to bypass the check.
+This release initializes blank databases at **0035**. Existing databases and backup snapshots must use schema **0035**. Before changing versions, take a consistent SQLite backup (or stop the panel and copy the entire data volume), and save any external key separately. The panel rejects incomplete schemas and other versions. If refused, go back to the matching panel version and original data. Do not edit `schema_migrations` or delete the volume to bypass the check.
 
 ## Full backup and restore
 

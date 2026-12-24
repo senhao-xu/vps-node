@@ -15,9 +15,6 @@ import (
 )
 
 const (
-	ctxKeyAgentID       ctxKey = 2
-	ctxKeyAgentServerID ctxKey = 3
-
 	defaultHeartbeatIntervalSeconds = 30
 	defaultSyncIntervalSeconds      = 30
 	defaultTrafficIntervalSeconds   = 60
@@ -143,7 +140,9 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 	seenAt := time.Now().UTC()
 	offlineAfter := h.offlineAfter(r.Context())
 	beforeStatus, afterStatus := "", ""
+	serverDisabled := false
 	if server, err := h.repo.GetServer(r.Context(), serverID); err == nil {
+		serverDisabled = server.Status == repo.ServerStatusDisabled
 		beforeStatus = effectiveServerStatus(server, offlineAfter, seenAt)
 		server.LastSeenAt = &seenAt
 		afterStatus = effectiveServerStatus(server, offlineAfter, seenAt)
@@ -154,7 +153,11 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	h.hopping.set(serverID, req.HopStatus)
+	if !serverDisabled {
+		h.hopping.set(serverID, req.HopStatus)
+	} else {
+		h.hopping.set(serverID, nil)
+	}
 	if serverStatusFlipped(beforeStatus, afterStatus) {
 		h.events.publish()
 	}

@@ -479,3 +479,35 @@ func TestOutboundSupported(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyToOutboundRejectsUnsupportedTransportAndPluginAndAcceptsNumericScalars(t *testing.T) {
+	if _, err := singbox.ProxyToOutbound(map[string]any{
+		"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "network": "kcp",
+	}); !errors.Is(err, singbox.ErrUnrenderable) {
+		t.Fatalf("unsupported transport must be rejected, got %v", err)
+	}
+	if _, err := singbox.ProxyToOutbound(map[string]any{
+		"type": "ss", "server": "a.com", "port": 443, "cipher": "aes-128-gcm", "password": "p", "plugin": "obfs",
+	}); !errors.Is(err, singbox.ErrUnrenderable) {
+		t.Fatalf("ss proxy with plugin must be rejected, got %v", err)
+	}
+	realityOut, err := singbox.ProxyToOutbound(map[string]any{
+		"type": "vless", "server": "a.com", "port": 443, "uuid": "u", "tls": true,
+		"reality-opts": map[string]any{"public-key": "PEmtSVVDt_yrv6Qdcyx3B52_AiG-9da_7olMXDnmDD8", "short-id": 12345678},
+	})
+	if err != nil {
+		t.Fatalf("numeric short-id must be accepted: %v", err)
+	}
+	if got := realityOut["tls"].(map[string]any)["reality"].(map[string]any)["short_id"]; got != "12345678" {
+		t.Fatalf("short_id = %v, want 12345678", got)
+	}
+	snellOut, err := singbox.ProxyToOutbound(map[string]any{
+		"type": "snell", "server": "a.com", "port": 6160, "psk": 12345678, "version": 6, "userkey": 98765432,
+	})
+	if err != nil {
+		t.Fatalf("numeric snell psk/userkey must be accepted: %v", err)
+	}
+	if snellOut["psk"] != "12345678" || snellOut["userkey"] != "98765432" {
+		t.Fatalf("unexpected snell scalars: %v", snellOut)
+	}
+}

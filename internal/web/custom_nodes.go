@@ -109,7 +109,6 @@ func toCustomNodeDTOs(nodes []repo.CustomNode) []customNodeDTO {
 
 type customNodeEntryDTO struct {
 	Key            string `json:"key"`
-	PreviousKey    string `json:"previous_key,omitempty"`
 	Name           string `json:"name"`
 	OriginalName   string `json:"original_name"`
 	Type           string `json:"type"`
@@ -143,7 +142,6 @@ func buildCustomNodeEntryDTO(s subscription.EntrySummary, ov repo.CustomNodeEntr
 	}
 	return customNodeEntryDTO{
 		Key:            s.Key,
-		PreviousKey:    s.PreviousKey,
 		Name:           name,
 		OriginalName:   s.Name,
 		Type:           s.Type,
@@ -158,8 +156,7 @@ func buildCustomNodeEntryDTO(s subscription.EntrySummary, ov repo.CustomNodeEntr
 func toCustomNodeEntryDTOs(summaries []subscription.EntrySummary, overrides map[string]repo.CustomNodeEntryOverride) []customNodeEntryDTO {
 	out := make([]customNodeEntryDTO, 0, len(summaries))
 	for _, s := range summaries {
-		ov, _ := subscription.LookupEntry(overrides, s.EntryKeys)
-		out = append(out, buildCustomNodeEntryDTO(s, ov))
+		out = append(out, buildCustomNodeEntryDTO(s, overrides[s.Key]))
 	}
 	return out
 }
@@ -217,7 +214,7 @@ func (h *Handler) resolveCustomNodeEntries(cn repo.CustomNode, overrides map[str
 		return resolved, nil
 	}
 	for i, entry := range resolved {
-		ov, ok := subscription.LookupEntry(overrides, entry.EntryKeys)
+		ov, ok := overrides[entry.Key]
 		if !ok || (ov.NameOverride == "" && ov.ServerOverride == "") {
 			continue
 		}
@@ -379,7 +376,7 @@ func (h *Handler) customEntrySummary(cn repo.CustomNode, key string) (subscripti
 	}
 	summaries, _ := subscription.SummarizeEntries(h.identityKey, links, proxies)
 	for _, entry := range summaries {
-		if entry.Matches(key) {
+		if entry.Key == key {
 			return entry, nil
 		}
 	}
@@ -437,7 +434,7 @@ func (h *Handler) handleCustomNodeEntryOverridePut(w http.ResponseWriter, r *htt
 	}
 	// Write + chained-server revision bump share one transaction; a parent
 	// custom node deleted concurrently maps to 404 not_found, never 500.
-	if err := h.repo.SaveCustomNodeEntryOverrideAndBump(r.Context(), cn.ID, target.Key, target.PreviousKey, nameOverride, serverOverride); err != nil {
+	if err := h.repo.UpsertCustomNodeEntryOverrideAndBump(r.Context(), cn.ID, target.Key, nameOverride, serverOverride); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -474,7 +471,7 @@ func (h *Handler) handleCustomNodeEntryOverrideDelete(w http.ResponseWriter, r *
 		writeErr(w, err)
 		return
 	}
-	if err := h.repo.SaveCustomNodeEntryOverrideAndBump(r.Context(), id, target.Key, target.PreviousKey, "", ""); err != nil {
+	if err := h.repo.UpsertCustomNodeEntryOverrideAndBump(r.Context(), id, target.Key, "", ""); err != nil {
 		writeErr(w, err)
 		return
 	}

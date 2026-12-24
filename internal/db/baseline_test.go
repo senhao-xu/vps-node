@@ -46,7 +46,7 @@ func TestConcurrentBaselineInitialization(test *testing.T) {
 	}
 	expectNumber(test, database, `SELECT COUNT(*) FROM schema_migrations`, 1)
 	expectNumber(test, database, `SELECT version FROM schema_migrations`, db.SchemaVersion)
-	expectNumber(test, database, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL`, 40)
+	expectNumber(test, database, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL`, 41)
 	expectNumber(test, database, `SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger'`, 2)
 }
 
@@ -67,14 +67,14 @@ func TestBaselineInitializationRollback(test *testing.T) {
 func TestRejectUnsupportedSchemaWithoutWrites(test *testing.T) {
 	for name, mutation := range map[string]string{
 		"older":           `UPDATE schema_migrations SET version=version-1`,
-		"newer":           `INSERT INTO schema_migrations VALUES (35, 1)`,
+		"newer":           `INSERT INTO schema_migrations VALUES (36, 1)`,
 		"missing version": `DELETE FROM schema_migrations`,
 		"missing marker":  `DROP TABLE schema_migrations`,
 		"missing column":  `ALTER TABLE agents DROP COLUMN key_enc`,
 		"missing trigger": `DROP TRIGGER trg_server_traffic_used`,
 		"changed index":   `DROP INDEX idx_user_groups_user; CREATE INDEX idx_user_groups_user ON user_groups(user_id)`,
 		"other database":  `CREATE TABLE unrelated (payload TEXT)`,
-		"forged version":  `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL); INSERT INTO schema_migrations VALUES (34, 1)`,
+		"forged version":  `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL); INSERT INTO schema_migrations VALUES (35, 1)`,
 	} {
 		test.Run(name, func(test *testing.T) {
 			database := blankDatabase(test)

@@ -326,10 +326,8 @@ function applyNodeSettings(settings: NodeSettings) {
     const obfs = typeof settings.obfs === 'object' ? settings.obfs : undefined
     hy2ObfsOpen.value = obfs?.open ?? false
     hy2ObfsPassword.value = obfs?.password ?? ''
-    // 旧数据没有 hop_mode：已有范围按手动转发保留；没有范围的旧节点视为关闭，
-    // 再次开启时回到 auto（新节点默认值）。已保存 hop_mode=auto 且范围为空（例如复制的禁用节点）保持开启，启用时自动分配。
     const storedHopInterval = settings.hop_interval ?? ''
-    hy2HopMode.value = settings.hop_mode ?? (storedHopInterval ? 'manual' : 'auto')
+    hy2HopMode.value = settings.hop_mode ?? 'auto'
     hy2HopInterval.value = storedHopInterval
     hy2HopOpen.value = storedHopInterval !== '' || settings.hop_mode === 'auto'
   } else if (protocol.value === 'anytls') {
@@ -405,6 +403,7 @@ const needsStreamSettings = computed(() => {
   if (protocol.value === 'vless') return vlessMode.value !== (storedTLS ?? 2)
   return protocol.value === 'vmess' && vmessTLS.value && typeof storedTLS !== 'object'
 })
+const needsHttpTLS = computed(() => needsNewSettings.value || typeof originalSettings.value?.tls !== 'object')
 
 function parseList(raw: string): string[] {
   return raw
@@ -541,7 +540,11 @@ const validationMessage = computed(() =>
     protocol: protocol.value,
     serverHy2Backend: serverHy2Backend.value,
     ssCipher: ssCipher.value,
-    needsNewSettings: isStream.value ? needsStreamSettings.value : needsNewSettings.value,
+    needsNewSettings: isStream.value
+      ? needsStreamSettings.value
+      : protocol.value === 'http'
+        ? needsHttpTLS.value
+        : needsNewSettings.value,
     network: network.value,
     networkHost: networkHost.value,
     networkPath: networkPath.value,
@@ -742,7 +745,7 @@ async function submit() {
             v-model:private-key="tlsPrivateKey"
             v-model:server-name="tlsServerName"
             v-model:up="hy2Up"
-            :is-edit="isEdit"
+            :is-edit="!needsNewSettings"
             :node-id="props.node?.id"
             :port="port"
             :server-hy2-backend="serverHy2Backend"
@@ -756,14 +759,14 @@ async function submit() {
             v-model:padding-scheme="anytlsPaddingScheme"
             v-model:private-key="tlsPrivateKey"
             v-model:server-name="tlsServerName"
-            :is-edit="isEdit"
+            :is-edit="!needsNewSettings"
           />
 
           <SnellSection
             v-else-if="protocol === 'snell'"
             v-model:mode="snellMode"
             v-model:psk="snellPSK"
-            :is-edit="isEdit"
+            :is-edit="!needsNewSettings"
           />
 
           <HttpSection
@@ -772,7 +775,7 @@ async function submit() {
             v-model:certificate="tlsCertificate"
             v-model:private-key="tlsPrivateKey"
             v-model:server-name="tlsServerName"
-            :is-edit="isEdit"
+            :is-edit="!needsHttpTLS"
           />
 
           <SocksSection

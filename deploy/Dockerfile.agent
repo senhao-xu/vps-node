@@ -49,7 +49,8 @@ RUN set -eux \
  && apt-get update \
  && apt-get install -y --no-install-recommends iptables mtr-tiny netbase \
  && rm -rf /var/lib/apt/lists/* \
- && mkdir -p /out/usr/bin /out/usr/sbin /out/run /out/etc \
+ && mkdir -p /out/usr/bin /out/usr/sbin /out/run /out/etc /out/tmp \
+ && chmod 1777 /out/tmp \
  && cp /etc/protocols /out/etc/ \
  && cp /usr/bin/mtr /usr/bin/mtr-packet /out/usr/bin/ \
  && cp /usr/sbin/xtables-nft-multi /usr/sbin/xtables-legacy-multi /out/usr/sbin/ \

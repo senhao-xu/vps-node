@@ -97,7 +97,7 @@ func (manager *Manager) Start(ctx context.Context, taskID, target string, manife
 }
 
 func (manager *Manager) stage(ctx context.Context, taskID, target string, manifest Manifest, download Download, current *installation) bool {
-	if manager.version == target || Verify(manifest, target, runtime.GOARCH) != nil {
+	if manager.version == target || isDowngrade(manager.version, target) || Verify(manifest, target, runtime.GOARCH) != nil {
 		return false
 	}
 	stream, err := download(ctx, taskID)

@@ -342,6 +342,87 @@ func insertRuleSetExitExec(ctx context.Context, q execer, rulesetID, ruleIndex i
 	return mapErr(err)
 }
 
+// pruneServerExitRefsExec rewrites every ruleset referencing any node on
+// serverID as a managed exit so both the JSON columns and routing_ruleset_exits
+// stay in sync when serverID is cascade-deleted (preserving backup validation).
+func pruneServerExitRefsExec(ctx context.Context, q execer, serverID int64) error {
+	nodeIDs, err := queryInt64s(ctx, q, `SELECT id FROM nodes WHERE server_id = ?`, serverID)
+	if err != nil {
+		return err
+	}
+	if len(nodeIDs) == 0 {
+		return nil
+	}
+	deletedNodes := make(map[int64]bool, len(nodeIDs))
+	for _, id := range nodeIDs {
+		deletedNodes[id] = true
+	}
+	rulesetIDs, err := queryInt64s(ctx, q,
+		`SELECT DISTINCT ruleset_id FROM routing_ruleset_exits WHERE node_id IN (SELECT id FROM nodes WHERE server_id = ?)`,
+		serverID)
+	if err != nil {
+		return err
+	}
+	now := nowUnix()
+	for _, rsID := range rulesetIDs {
+		rs, err := getRuleSetExec(ctx, q, rsID)
+		if err != nil {
+			return err
+		}
+		var defaultExit ruleSetExitRow
+		if err := json.Unmarshal([]byte(rs.DefaultExit), &defaultExit); err != nil {
+			return ErrInvalidRuleSetPayload
+		}
+		newDefaultJSON := rs.DefaultExit
+		if defaultExit.Type == "managed" && deletedNodes[defaultExit.NodeID] {
+			defaultExit = ruleSetExitRow{Type: "direct"}
+			newDefaultJSON = `{"type":"direct"}`
+		}
+		var rawRules []json.RawMessage
+		if rs.Rules != "" {
+			if err := json.Unmarshal([]byte(rs.Rules), &rawRules); err != nil {
+				return ErrInvalidRuleSetPayload
+			}
+		}
+		keptRaw := make([]json.RawMessage, 0, len(rawRules))
+		keptExits := make([]ruleSetExitRow, 0, len(rawRules))
+		for _, raw := range rawRules {
+			var wrapper struct {
+				Exit ruleSetExitRow `json:"exit"`
+			}
+			if err := json.Unmarshal(raw, &wrapper); err != nil {
+				return ErrInvalidRuleSetPayload
+			}
+			if wrapper.Exit.Type == "managed" && deletedNodes[wrapper.Exit.NodeID] {
+				continue
+			}
+			keptRaw = append(keptRaw, raw)
+			keptExits = append(keptExits, wrapper.Exit)
+		}
+		newRulesBytes, err := json.Marshal(keptRaw)
+		if err != nil {
+			return err
+		}
+		if _, err := q.ExecContext(ctx,
+			`UPDATE routing_rulesets SET default_exit = ?, rules = ?, updated_at = ? WHERE id = ?`,
+			newDefaultJSON, string(newRulesBytes), now, rsID); err != nil {
+			return mapErr(err)
+		}
+		if _, err := q.ExecContext(ctx, `DELETE FROM routing_ruleset_exits WHERE ruleset_id = ?`, rsID); err != nil {
+			return mapErr(err)
+		}
+		if err := insertRuleSetExitExec(ctx, q, rsID, -1, defaultExit); err != nil {
+			return err
+		}
+		for i, exit := range keptExits {
+			if err := insertRuleSetExitExec(ctx, q, rsID, int64(i), exit); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // ruleSetExitNodeIDsExec lists the managed exit target node ids of a ruleset
 // (rules + default).
 func ruleSetExitNodeIDsExec(ctx context.Context, q execer, rulesetID int64) ([]int64, error) {

@@ -288,43 +288,17 @@ func (r *Repo) UpdateCustomNodeCache(ctx context.Context, id int64, content, use
 	return mapErr(err)
 }
 
-// RefreshCustomExitRevisions makes running agents fetch corrected routes on
-// their next poll. Commit the marker and revision bumps together, once.
-func (r *Repo) RefreshCustomExitRevisions(ctx context.Context) error {
-	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx,
-			`INSERT INTO settings (key, value, updated_at) VALUES ('routing.custom_exit_version', '1', ?)
-			 ON CONFLICT (key) DO NOTHING`, nowUnix())
-		if err != nil {
-			return mapErr(err)
-		}
-		inserted, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if inserted == 0 {
-			return nil
-		}
-		return bumpServersChainingCustomNodeExec(ctx, tx, 0)
-	})
-}
-
 // bumpServersChainingCustomNodeExec bumps, inside the caller's transaction,
 // every server owning a node bound to a ruleset that references the source as
-// a custom exit. A zero ID selects all custom exits for a renderer refresh.
+// a custom exit: their rendered outbounds embed the resolved line.
 func bumpServersChainingCustomNodeExec(ctx context.Context, q execer, customNodeID int64) error {
-	query := `SELECT DISTINCT n.server_id
+	rows, err := q.QueryContext(ctx,
+		`SELECT DISTINCT n.server_id
 		 FROM routing_ruleset_exits e
 		 JOIN routing_rulesets rs ON rs.id = e.ruleset_id AND rs.enabled = 1
 		 JOIN routing_ruleset_nodes rn ON rn.ruleset_id = e.ruleset_id
 		 JOIN nodes n ON n.id = rn.node_id
-		 WHERE e.custom_node_id IS NOT NULL`
-	var args []any
-	if customNodeID != 0 {
-		query += " AND e.custom_node_id = ?"
-		args = append(args, customNodeID)
-	}
-	rows, err := q.QueryContext(ctx, query, args...)
+		 WHERE e.custom_node_id = ?`, customNodeID)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -439,23 +413,12 @@ func (r *Repo) DeleteCustomNodeEntryOverride(ctx context.Context, customNodeID i
 // parent custom node has been concurrently deleted (missing row or failed FK)
 // the write surfaces as ErrNotFound so the handler answers 404, never a 500.
 func (r *Repo) UpsertCustomNodeEntryOverrideAndBump(ctx context.Context, customNodeID int64, entryKey, nameOverride, serverOverride string) error {
-	return r.SaveCustomNodeEntryOverrideAndBump(ctx, customNodeID, entryKey, "", nameOverride, serverOverride)
-}
-
-// SaveCustomNodeEntryOverrideAndBump retires the earlier row atomically so
-// resetting a renamed entry cannot make its previous override reappear.
-func (r *Repo) SaveCustomNodeEntryOverrideAndBump(ctx context.Context, customNodeID int64, entryKey, previousKey, nameOverride, serverOverride string) error {
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
 		// Deterministic existence check inside the tx: a concurrent delete must
 		// map to 404 not_found instead of a raw FOREIGN KEY constraint error.
 		var one int
 		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM custom_nodes WHERE id = ?`, customNodeID).Scan(&one); err != nil {
 			return mapErr(err)
-		}
-		if previousKey != "" && previousKey != entryKey {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM custom_node_entry_overrides WHERE custom_node_id = ? AND entry_key = ?`, customNodeID, previousKey); err != nil {
-				return mapErr(err)
-			}
 		}
 		if err := upsertCustomNodeEntryOverrideExec(ctx, tx, customNodeID, entryKey, nameOverride, serverOverride); err != nil {
 			if db.IsFKViolation(err) {

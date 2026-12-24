@@ -30,7 +30,7 @@ var tableOrder = []string{
 }
 
 var omittedColumns = map[string][]string{
-	"servers":      {"cpu_percent", "memory_percent", "disk_percent", "uptime_seconds", "agent_version", "last_seen_at", "observed_ip", "observed_ipv6", "last_apply_error"},
+	"servers":      {"cpu_percent", "memory_percent", "disk_percent", "uptime_seconds", "agent_version", "last_seen_at", "last_device_seen_at", "observed_ip", "observed_ipv6", "last_apply_error"},
 	"agents":       {"version", "last_seen_at"},
 	"users":        {"online_count", "last_online_at"},
 	"custom_nodes": {"cached_content", "fetched_at", "cached_userinfo"},

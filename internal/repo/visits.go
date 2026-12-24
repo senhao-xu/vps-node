@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -240,10 +241,9 @@ func visitWhere(f VisitFilter) (string, []any) {
 		if len(f.Hosts) == 0 {
 			where = append(where, "1 = 0")
 		} else {
-			where = append(where, "vr.dest_host IN ("+inPlaceholders(len(f.Hosts))+")")
-			for _, host := range f.Hosts {
-				args = append(args, host)
-			}
+			raw, _ := json.Marshal(f.Hosts)
+			where = append(where, "vr.dest_host IN (SELECT value FROM json_each(?))")
+			args = append(args, string(raw))
 		}
 	}
 	return strings.Join(where, " AND "), args

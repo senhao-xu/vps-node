@@ -394,3 +394,33 @@ func ExampleNormalizeFetchedContent() {
 	fmt.Println(links)
 	// Output: [ss://m:p@a.example.com:443#n]
 }
+
+func TestFetchSSRFHardening(t *testing.T) {
+	for _, blocked := range []string{
+		"fd00:ec2::254",
+		"100.100.100.200",
+		"64:ff9b::169.254.169.254",
+		"64:ff9b:1::10.0.0.1",
+	} {
+		addr := netip.MustParseAddr(blocked)
+		if !isAlwaysBlockedIP(addr) {
+			t.Fatalf("expected %s to be always blocked", blocked)
+		}
+	}
+
+	// Mixed public+private DNS response must be rejected on hop 0 so an
+	// attacker cannot defeat the redirect guard or fall back to loopback.
+	lookup := func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "dual.example.com" {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("127.0.0.1")}, nil
+		}
+		return nil, fmt.Errorf("unexpected host %s", host)
+	}
+	client := newFetchClientWithDialer(false, lookup, func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("dial must not run on mixed public+private DNS response")
+		return nil, nil
+	})
+	if _, err := fetchSubscriptionWithClient(t.Context(), client, "https://dual.example.com/sub", ""); !errors.Is(err, errRedirectToPrivateIP) {
+		t.Fatalf("expected errRedirectToPrivateIP, got %v", err)
+	}
+}

@@ -104,11 +104,11 @@ func TestAgentConfigCustomExitRendering(t *testing.T) {
 		t.Fatalf("route rule must point at the custom exit outbound: %s", body)
 	}
 
-	// Custom exits are not panel agents: no relay pseudo user is injected and
-	// the entry node still serves direct users normally.
-	inbound := config["inbounds"].([]any)[0].(map[string]any)
-	if users := inbound["users"].([]any); len(users) != 0 {
-		t.Fatalf("custom exit must not inject relay users, got %s", body)
+	// Custom exits are not panel agents: no relay pseudo user is injected, and
+	// an SS-2022 inbound with neither direct users nor relay users is omitted
+	// so sing-box cannot fall back to single-user mode.
+	if inbounds := config["inbounds"].([]any); len(inbounds) != 0 {
+		t.Fatalf("custom exit must not inject relay users or emit empty ss inbound, got %s", body)
 	}
 }
 

@@ -118,6 +118,7 @@ type Handler struct {
 	publicIPRefresh    publicIPRefreshTracker
 	agentUpdates       *agentUpdates
 	subCache           *subscriptionCache
+	customFetch        customFetchGroup
 	events             *eventsBroker
 	eventsTickInterval time.Duration
 	shutdownCtx        context.Context
@@ -127,8 +128,10 @@ type Handler struct {
 type ctxKey int
 
 const (
-	ctxKeyAdminID     ctxKey = 1
-	ctxKeySessionHash ctxKey = 2
+	ctxKeyAdminID ctxKey = iota + 1
+	ctxKeySessionHash
+	ctxKeyAgentID
+	ctxKeyAgentServerID
 )
 
 func New(o Options) (http.Handler, error) {
@@ -190,7 +193,6 @@ func New(o Options) (http.Handler, error) {
 	mux.HandleFunc("GET /api/setup/status", h.handleSetupStatus)
 	mux.Handle("POST /api/setup/initialize", adminauth.SameOrigin(http.HandlerFunc(h.handleInitialize)))
 	mux.HandleFunc("GET /install-agent.sh", handleAgentInstaller)
-	mux.HandleFunc("GET /", h.handlePublicSubscriptionDispatcher)
 	h.registerAdminRoutes(mux)
 	h.registerAgentRoutes(mux)
 	root := http.NewServeMux()
@@ -200,6 +202,12 @@ func New(o Options) (http.Handler, error) {
 	root.HandleFunc("GET /api/agent/update/{taskID}", h.handleAgentUpdateDownload)
 	h.registerBackupRoutes(root)
 	root.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
+		// Public subscription endpoints manage Maintenance.RLock around DB
+		// phases only so upstream custom-node fetches never block a restore.
+		if !strings.HasPrefix(request.URL.Path, "/api/") && request.URL.Path != "/install-agent.sh" {
+			h.handlePublicSubscriptionDispatcher(writer, request)
+			return
+		}
 		if !h.repo.Maintenance.TryRLock() {
 			writeErr(writer, errUnavailable("panel restore in progress"))
 			return
@@ -215,7 +223,12 @@ func (h *Handler) handlePublicSubscriptionDispatcher(w http.ResponseWriter, r *h
 		http.NotFound(w, r)
 		return
 	}
+	if !h.repo.Maintenance.TryRLock() {
+		writeErr(w, errUnavailable("panel restore in progress"))
+		return
+	}
 	settings, err := h.settingsDTO(r.Context())
+	h.repo.Maintenance.RUnlock()
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -409,7 +422,7 @@ func (h *Handler) requireAdminAuth(next http.HandlerFunc, renewCookie bool) http
 			return
 		}
 		if renewCookie {
-			adminauth.SetSessionCookie(w, cookie.Value, h.sessions.Secure, h.sessions.TTL)
+			adminauth.SetSessionCookie(w, cookie.Value, h.cookieSecure(r), h.sessions.TTL)
 		}
 		ctx := context.WithValue(r.Context(), ctxKeyAdminID, adminID)
 		ctx = context.WithValue(ctx, ctxKeySessionHash, adminauth.HashToken(cookie.Value))
@@ -545,6 +558,20 @@ func (h *Handler) isTrustedProxy(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	for _, p := range h.trustedProxies {
 		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// cookieSecure returns true when SecureCookie is configured, the request
+// arrived directly over TLS, or a trusted proxy terminated TLS.
+func (h *Handler) cookieSecure(r *http.Request) bool {
+	if h.sessions.Secure || r.TLS != nil {
+		return true
+	}
+	if len(h.trustedProxies) > 0 && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		if peerAddr, err := netip.ParseAddr(clientIP(r)); err == nil && h.isTrustedProxy(peerAddr) {
 			return true
 		}
 	}

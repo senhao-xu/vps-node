@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -44,20 +45,44 @@ func (handler *Handler) registerBackupRoutes(mux *http.ServeMux) {
 }
 
 func (handler *Handler) backupRoute(next func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
-	return handler.requireAdmin(func(writer http.ResponseWriter, request *http.Request) {
+	return func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store")
+		if !adminauth.SameOriginRequest(request) {
+			writeErr(writer, errForbidden("cross-site request rejected"))
+			return
+		}
+		cookie, err := request.Cookie(adminauth.CookieName)
+		if err != nil || cookie.Value == "" {
+			writeErr(writer, errUnauthorized("admin session required"))
+			return
+		}
+		// Authenticate read-only before checking backups.busy so a concurrent
+		// request during a long restore write transaction returns 409 instead
+		// of contending on SQLite write locks.
+		adminID, err := handler.sessions.ResolveReadOnly(request.Context(), cookie.Value)
+		if err != nil {
+			if errors.Is(err, adminauth.ErrInvalidSession) {
+				writeErr(writer, errUnauthorized("admin session required"))
+				return
+			}
+			writeErr(writer, err)
+			return
+		}
 		if !handler.backups.busy.TryLock() {
 			writeErr(writer, errConflict("已有备份或恢复操作正在进行"))
 			return
 		}
 		defer handler.backups.busy.Unlock()
+		adminauth.SetSessionCookie(writer, cookie.Value, handler.cookieSecure(request), handler.sessions.TTL)
+		ctx := context.WithValue(request.Context(), ctxKeyAdminID, adminID)
+		ctx = context.WithValue(ctx, ctxKeySessionHash, adminauth.HashToken(cookie.Value))
 		deadline := time.Now().Add(15 * time.Minute)
 		controller := http.NewResponseController(writer)
 		_ = controller.SetReadDeadline(deadline)
 		_ = controller.SetWriteDeadline(deadline)
-		ctx, cancel := context.WithDeadline(request.Context(), deadline)
+		ctx, cancel := context.WithDeadline(ctx, deadline)
 		defer cancel()
-		err := next(writer, request.WithContext(ctx))
+		err = next(writer, request.WithContext(ctx))
 		var tooLarge *http.MaxBytesError
 		switch {
 		case errors.Is(err, backup.ErrTooLarge), errors.As(err, &tooLarge):
@@ -67,7 +92,7 @@ func (handler *Handler) backupRoute(next func(http.ResponseWriter, *http.Request
 		case err != nil:
 			writeErr(writer, err)
 		}
-	})
+	}
 }
 
 func (handler *Handler) authorizeBackup(ctx context.Context, password string) error {
@@ -180,7 +205,7 @@ func (handler *Handler) restoreBackup(writer http.ResponseWriter, request *http.
 	defer discardBackup(upload.file)
 	ctx := request.Context()
 	pending := handler.backups.pending
-	if pending.token == "" || pending.token != upload.confirmation || pending.adminID != adminIDFrom(ctx) || pending.session != sessionHashFrom(ctx) || !time.Now().Before(pending.expiresAt) {
+	if pending.token == "" || subtle.ConstantTimeCompare([]byte(pending.token), []byte(upload.confirmation)) != 1 || pending.adminID != adminIDFrom(ctx) || pending.session != sessionHashFrom(ctx) || !time.Now().Before(pending.expiresAt) {
 		return errConflict("确认已失效，请重新预览备份")
 	}
 	if err := handler.authorizeBackup(ctx, upload.adminPassword); err != nil {
@@ -227,7 +252,7 @@ func (handler *Handler) replaceBusinessData(ctx context.Context, upload backupUp
 	handler.identityKey = identity
 	handler.publicIPRefresh = publicIPRefreshTracker{}
 	handler.agentUpdates.reset()
-	handler.hopping.reports.Clear()
+	handler.hopping.clear()
 	handler.subCache = newSubscriptionCache(handler.subCache.now)
 	repo.BumpContentEpoch()
 	return path, nil

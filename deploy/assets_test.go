@@ -125,7 +125,7 @@ func TestInstallerPreservesExistingConfigAndRepairsPermissions(t *testing.T) {
 				}
 			}
 			cmd := exec.Command("/bin/sh", filepath.Join(dir, "installer"))
-			cmd.Env = []string{installerPath(t, dir)}
+			cmd.Env = []string{installerPath(t, dir), "PANEL_ALLOW_UNVERIFIED=1"}
 			if !existing {
 				cmd.Env = append(cmd.Env, "PANEL_URL=https://new.example/path", "SERVER_ID=8", "AGENT_KEY=key'with: punctuation")
 			}
@@ -312,6 +312,16 @@ esac
 			t.Fatalf("expected missing entry error, got:\n%s", out)
 		}
 	})
+
+	t.Run("SHA256SUMS download failure aborts install by default", func(t *testing.T) {
+		out, err, _ := runCase(t, "", "")
+		if err == nil {
+			t.Fatalf("expected missing SHA256SUMS to fail closed, got output:\n%s", out)
+		}
+		if !strings.Contains(out, "failed to download SHA256SUMS") {
+			t.Fatalf("expected download failure error, got:\n%s", out)
+		}
+	})
 }
 
 // The firewall helper must only reach for a package manager when a binary is
@@ -381,7 +391,7 @@ func TestInstallerInstallsMissingFirewallToolsAndPreparesXtablesLock(t *testing.
 			}
 
 			cmd := exec.Command("/bin/sh", filepath.Join(dir, "installer"))
-			cmd.Env = []string{installerPath(t, dir)}
+			cmd.Env = []string{installerPath(t, dir), "PANEL_ALLOW_UNVERIFIED=1"}
 			output, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("installer: %v\n%s", err, output)

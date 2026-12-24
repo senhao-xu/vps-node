@@ -78,11 +78,6 @@ async function load() {
     const result = await getCustomNodeEntries(node.id)
     if (seq !== loadSeq || !props.open) return
     entries.value = result.entries
-    const currentKeys = new Map<string, string>()
-    for (const entry of result.entries) {
-      if (entry.previous_key) currentKeys.set(entry.previous_key, entry.key)
-    }
-    selected.value = [...new Set(selected.value.map(key => currentKeys.get(key) ?? key))]
     hasCache.value = result.has_cache
   } catch (err) {
     if (seq !== loadSeq || !props.open) return

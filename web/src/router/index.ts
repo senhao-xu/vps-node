@@ -65,6 +65,7 @@ export const router = createRouter({
       path: '/routing',
       name: 'routing',
       component: () => import('@/pages/RoutingPage.vue'),
+      meta: { title: '分流规则' },
     },
     {
       path: '/custom-nodes',

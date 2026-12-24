@@ -72,17 +72,25 @@ export function normaliseOptionalNonNegativeInt(raw: number | string | null): {
  * or '' when the form is submittable. Kept byte-for-byte equivalent to the
  * dialog's original inline rule set (same texts, same ordering).
  */
+const utf8Encoder = new TextEncoder()
+function utf8ByteLength(s: string): number {
+  return utf8Encoder.encode(s).length
+}
+
 export function validateNodeForm(form: NodeFormValidationSnapshot): string {
   if (form.isEdit && !form.detailLoaded) return '节点详情尚未加载完成，请稍后重试'
   if (!form.isEdit && form.serverId === undefined && form.serverChoice === null) {
     return '请选择服务器'
   }
-  if (!form.name.trim()) return '请填写节点名称'
-  if (!form.address.trim()) return '请填写节点地址'
-  if (form.address.trim().length > 255) return '节点地址最长 255 个字符'
+  const trimmedName = form.name.trim()
+  if (!trimmedName) return '请填写节点名称'
+  if (Array.from(trimmedName).length > 128) return '节点名称最长 128 个字符'
+  const trimmedAddress = form.address.trim()
+  if (!trimmedAddress) return '请填写节点地址'
+  if (utf8ByteLength(trimmedAddress) > 255) return '节点地址最长 255 字节'
   const ipv6 = form.ipv6Address.trim()
   if (form.ipv6Enabled && !ipv6) return '启用 IPv6 入口后请填写 IPv6 地址'
-  if (ipv6.length > 255) return 'IPv6 地址最长 255 个字符'
+  if (utf8ByteLength(ipv6) > 255) return 'IPv6 地址最长 255 字节'
   const portValue = form.port
   if (portValue === null || !Number.isInteger(portValue) || portValue < 1 || portValue > 65535) {
     return '端口必须是 1-65535 的整数'
@@ -92,7 +100,7 @@ export function validateNodeForm(form: NodeFormValidationSnapshot): string {
     return '流量倍率必须是大于 0 的数字'
   }
   if (form.tags.length > 20) return '标签最多 20 个'
-  if (form.tags.some((tag) => tag.length > 32)) return '每个标签最长 32 个字符'
+  if (form.tags.some((tag) => utf8ByteLength(tag) > 32)) return '每个标签最长 32 字节'
 
   if (form.network === 'grpc' && !/^[a-zA-Z0-9_.-]{1,128}$/.test(form.serviceName.trim())) {
     return 'gRPC 服务名须为 1–128 个字母、数字、点、下划线或连字符'
@@ -145,7 +153,7 @@ export function validateNodeForm(form: NodeFormValidationSnapshot): string {
         return '带宽必须是非负整数'
       }
     }
-    if (form.hy2ObfsPassword.length > 64) return 'obfs 混淆密码最长 64 个字符'
+    if (utf8ByteLength(form.hy2ObfsPassword) > 64) return 'obfs 混淆密码最长 64 字节'
     // 关闭跳跃时范围不提交；auto 模式由后端分配，允许留空。
     const hop = form.hy2HopOpen ? form.hy2HopInterval.trim() : ''
     const hopMode = form.hy2HopMode

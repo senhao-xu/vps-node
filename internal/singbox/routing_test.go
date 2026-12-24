@@ -229,11 +229,15 @@ func TestRenderRuleOrderWithRuleSetsAndDNS(t *testing.T) {
 		}
 	}
 	rulesRendered := route["rules"].([]map[string]any)
-	if len(rulesRendered) != 3 {
-		t.Fatalf("expected 2 rules + default catch-all, got %+v", rulesRendered)
+	if len(rulesRendered) != 4 {
+		t.Fatalf("expected resolve + 2 rules + default catch-all, got %+v", rulesRendered)
+	}
+	// Resolve rule precedes IP-matching rules so domain destinations populate DestinationAddresses.
+	if rulesRendered[0]["action"] != "resolve" {
+		t.Fatalf("expected resolve action before IP matchers, got %+v", rulesRendered[0])
 	}
 	// First rule: matched traffic exits via the managed node.
-	first := rulesRendered[0]
+	first := rulesRendered[1]
 	if first["outbound"] != "exit-managed-2" {
 		t.Fatalf("first rule must exit managed, got %+v", first)
 	}
@@ -241,12 +245,12 @@ func TestRenderRuleOrderWithRuleSetsAndDNS(t *testing.T) {
 		t.Fatalf("first rule rule_set mismatch: %+v", first)
 	}
 	// Second rule: CN traffic stays direct.
-	second := rulesRendered[1]
+	second := rulesRendered[2]
 	if second["outbound"] != "direct" || second["ip_is_private"] != true {
 		t.Fatalf("second rule mismatch: %+v", second)
 	}
 	// Unmatched traffic follows the warp default.
-	last := rulesRendered[2]
+	last := rulesRendered[3]
 	if last["outbound"] != "warp-1" {
 		t.Fatalf("default exit must be warp, got %+v", last)
 	}

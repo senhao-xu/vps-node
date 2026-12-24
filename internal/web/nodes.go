@@ -146,11 +146,20 @@ func (h *Handler) handleNodeCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	req.Address, err = normalizeAndValidateEntryServerOverride(req.Address)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	if err := validateNodeSpec(req.Address, req.Name, req.Protocol, req.Port); err != nil {
 		writeErr(w, err)
 		return
 	}
-	req.IPv6Address = strings.TrimSpace(req.IPv6Address)
+	req.IPv6Address, err = normalizeAndValidateEntryServerOverride(req.IPv6Address)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	if err := validateNodeIPv6(req.IPv6Enabled, req.IPv6Address); err != nil {
 		writeErr(w, err)
 		return
@@ -351,13 +360,23 @@ func (h *Handler) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 	protocol := current.Protocol
 	ipv6Enabled, ipv6Address := current.IPv6Enabled, current.IPv6Address
 	if req.Address != nil {
-		address = *req.Address
+		normalized, err := normalizeAndValidateEntryServerOverride(*req.Address)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		address = normalized
 	}
 	if req.IPv6Enabled != nil {
 		ipv6Enabled = *req.IPv6Enabled
 	}
 	if req.IPv6Address != nil {
-		ipv6Address = strings.TrimSpace(*req.IPv6Address)
+		normalized, err := normalizeAndValidateEntryServerOverride(*req.IPv6Address)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		ipv6Address = normalized
 	}
 	if req.Name != nil {
 		name = *req.Name

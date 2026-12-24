@@ -2,6 +2,7 @@ package agentruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -28,9 +29,38 @@ func xtables(ctx context.Context, bin, input string, args ...string) (string, er
 }
 
 func legacyActive() bool {
+	return legacyTablesActive(os.ReadFile, os.Stat)
+}
+
+func legacyTablesActive(readFile func(string) ([]byte, error), stat func(string) (os.FileInfo, error)) bool {
+	needModuleCheck := false
 	for _, file := range []string{"/proc/net/ip_tables_names", "/proc/net/ip6_tables_names"} {
-		if data, err := os.ReadFile(file); err == nil && len(strings.TrimSpace(string(data))) > 0 {
+		data, err := readFile(file)
+		if err == nil && len(strings.TrimSpace(string(data))) > 0 {
 			return true
+		}
+		if errors.Is(err, os.ErrPermission) {
+			needModuleCheck = true
+		}
+	}
+	if !needModuleCheck {
+		return false
+	}
+	tableMods := []string{
+		"iptable_nat", "iptable_filter", "iptable_mangle", "iptable_raw",
+		"ip6table_nat", "ip6table_filter", "ip6table_mangle", "ip6table_raw",
+	}
+	for _, mod := range tableMods {
+		if _, err := stat("/sys/module/" + mod); err == nil {
+			return true
+		}
+	}
+	if mods, err := readFile("/proc/modules"); err == nil {
+		for line := range strings.Lines(string(mods)) {
+			name, _, ok := strings.Cut(line, " ")
+			if ok && slices.Contains(tableMods, name) {
+				return true
+			}
 		}
 	}
 	return false

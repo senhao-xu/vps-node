@@ -235,18 +235,14 @@ func LoadPanel(path string) (*Panel, error) {
 		if err != nil {
 			return nil, fmt.Errorf("PANEL_RETENTION_AGGREGATE_DAYS: %w", err)
 		}
-		if n > 0 {
-			cfg.Retention.AggregateDays = n
-		}
+		cfg.Retention.AggregateDays = n
 	}
 	if v := os.Getenv("PANEL_RETENTION_SWEEP_SECONDS"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return nil, fmt.Errorf("PANEL_RETENTION_SWEEP_SECONDS: %w", err)
 		}
-		if n > 0 {
-			cfg.Retention.SweepInterval = time.Duration(n) * time.Second
-		}
+		cfg.Retention.SweepInterval = time.Duration(n) * time.Second
 	}
 	if v := os.Getenv("PANEL_RETENTION_MAX_TRAFFIC_RECORDS"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)

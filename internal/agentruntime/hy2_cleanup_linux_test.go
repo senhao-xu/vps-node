@@ -98,3 +98,62 @@ func TestHY2MissingLegacyToolNamespace(t *testing.T) {
 		t.Fatalf("legacy chain survived cleanup: %v %s", err, out)
 	}
 }
+
+func TestLegacyNATPresentOnProcPermissionDenied(t *testing.T) {
+	noStat := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+	noBin := func(string) (string, error) { return "", exec.ErrNotFound }
+	hasBin := func(name string) (string, error) { return "/usr/sbin/" + name, nil }
+
+	t.Run("modular kernel without iptable_nat returns false without error", func(t *testing.T) {
+		read := func(path string) ([]byte, error) {
+			if path == "/proc/net/ip_tables_names" {
+				return nil, os.ErrPermission
+			}
+			if path == "/proc/modules" {
+				return []byte("ip_tables 28672 0 - Live 0x0\nnf_tables 200000 0 - Live 0x0\n"), nil
+			}
+			return nil, os.ErrNotExist
+		}
+		present, err := legacyNATPresent(false, read, noStat, hasBin)
+		if err != nil || present {
+			t.Fatalf("got (%v, %v), want (false, nil)", present, err)
+		}
+		if legacyTablesActive(read, noStat) {
+			t.Fatal("legacyTablesActive should be false when only ip_tables base module is loaded")
+		}
+	})
+
+	t.Run("modular kernel with iptable_nat returns true without error", func(t *testing.T) {
+		read := func(path string) ([]byte, error) {
+			if path == "/proc/net/ip_tables_names" {
+				return nil, os.ErrPermission
+			}
+			if path == "/proc/modules" {
+				return []byte("iptable_nat 16384 0 - Live 0x0\nip_tables 28672 1 iptable_nat, Live 0x0\n"), nil
+			}
+			return nil, os.ErrNotExist
+		}
+		present, err := legacyNATPresent(false, read, noStat, noBin)
+		if err != nil || !present {
+			t.Fatalf("got (%v, %v), want (true, nil)", present, err)
+		}
+		if !legacyTablesActive(read, noStat) {
+			t.Fatal("legacyTablesActive should be true when iptable_nat is loaded")
+		}
+	})
+
+	t.Run("monolithic kernel falls back to legacy binary presence", func(t *testing.T) {
+		read := func(path string) ([]byte, error) {
+			if path == "/proc/net/ip_tables_names" {
+				return nil, os.ErrPermission
+			}
+			return nil, os.ErrNotExist
+		}
+		if present, err := legacyNATPresent(false, read, noStat, hasBin); err != nil || !present {
+			t.Fatalf("with binary: got (%v, %v), want (true, nil)", present, err)
+		}
+		if present, err := legacyNATPresent(false, read, noStat, noBin); err != nil || present {
+			t.Fatalf("without binary: got (%v, %v), want (false, nil)", present, err)
+		}
+	})
+}

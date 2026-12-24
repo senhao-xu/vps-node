@@ -99,9 +99,9 @@ func (r *Repo) ResetDueUsers(ctx context.Context, now time.Time, limit int64) (i
 	}
 	rows, err := r.DB.QueryContext(ctx,
 		`SELECT id, traffic_reset_mode, COALESCE(started_at, created_at), next_reset_at FROM users
-		 WHERE status = ? AND traffic_reset_mode != ? AND next_reset_at IS NOT NULL AND next_reset_at <= ?
+		 WHERE status = ? AND (expires_at IS NULL OR expires_at > ?) AND traffic_reset_mode != ? AND next_reset_at IS NOT NULL AND next_reset_at <= ?
 		 ORDER BY next_reset_at LIMIT ?`,
-		UserStatusActive, TrafficResetNone, now.Unix(), limit)
+		UserStatusActive, now.Unix(), TrafficResetNone, now.Unix(), limit)
 	if err != nil {
 		return 0, mapErr(err)
 	}
@@ -157,8 +157,8 @@ func (r *Repo) resetOneUser(ctx context.Context, d dueReset, next time.Time, now
 		res, err := tx.ExecContext(ctx,
 			`UPDATE users SET u = 0, d = 0, last_reset_at = ?, reset_count = reset_count + 1,
 			 next_reset_at = ?, updated_at = ?
-			 WHERE id = ? AND status = ? AND traffic_reset_mode = ? AND next_reset_at = ?`,
-			now.Unix(), next.Unix(), now.Unix(), d.id, UserStatusActive, d.mode, d.nextResetAt)
+			 WHERE id = ? AND status = ? AND (expires_at IS NULL OR expires_at > ?) AND traffic_reset_mode = ? AND next_reset_at = ?`,
+			now.Unix(), next.Unix(), now.Unix(), d.id, UserStatusActive, now.Unix(), d.mode, d.nextResetAt)
 		if err != nil {
 			return mapErr(err)
 		}

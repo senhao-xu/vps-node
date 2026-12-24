@@ -312,7 +312,10 @@ func (r *Repo) IngestDeviceBatch(ctx context.Context, agentID, seq, serverID int
 
 		var latestSeenAt int64
 		if err := tx.QueryRowContext(ctx,
-			`SELECT COALESCE(MAX(last_seen_at), 0) FROM online_devices WHERE server_id = ?`, serverID).Scan(&latestSeenAt); err != nil {
+			`SELECT MAX(
+				COALESCE((SELECT last_device_seen_at FROM servers WHERE id = ?), 0),
+				COALESCE((SELECT MAX(last_seen_at) FROM online_devices WHERE server_id = ?), 0)
+			)`, serverID, serverID).Scan(&latestSeenAt); err != nil {
 			return mapErr(err)
 		}
 
@@ -320,6 +323,10 @@ func (r *Repo) IngestDeviceBatch(ctx context.Context, agentID, seq, serverID int
 		// device snapshot must not roll back online_devices or online_count;
 		// still record the batch marker and advance users.last_online_at monotonically.
 		if seenAt >= latestSeenAt {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE servers SET last_device_seen_at = MAX(last_device_seen_at, ?) WHERE id = ?`, seenAt, serverID); err != nil {
+				return mapErr(err)
+			}
 			affected := map[int64]bool{}
 			rows, err := tx.QueryContext(ctx, `SELECT DISTINCT user_id FROM online_devices WHERE server_id = ?`, serverID)
 			if err != nil {

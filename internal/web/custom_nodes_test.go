@@ -2,11 +2,14 @@ package web_test
 
 import (
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 	"vps-node/internal/subscription"
@@ -616,7 +619,7 @@ func TestCustomNodeClashUpstreamAppearsInGeneral(t *testing.T) {
 
 	const clashYAML = `proxies:
   - {name: up-trojan, type: trojan, server: up.example.com, port: 443, password: up-pass, sni: up.example.com}
-  - {name: up-snell, type: snell, server: sn.example.com, port: 6160, psk: snell-psk, version: 6}
+  - {name: up-tuic, type: tuic, server: tu.example.com, port: 6160}
 proxy-groups: []
 `
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -656,7 +659,7 @@ proxy-groups: []
 	if !strings.Contains(general, "trojan://up-pass@up.example.com:443?sni=up.example.com&type=tcp#up-trojan") {
 		t.Fatalf("clash upstream proxy must be re-encoded as a share link: %q", general)
 	}
-	if strings.Contains(general, "snell") {
+	if strings.Contains(general, "tuic") {
 		t.Fatalf("unsupported proxy type must be skipped in general output: %q", general)
 	}
 
@@ -677,7 +680,72 @@ proxy-groups: []
 	for _, p := range clash.Proxies {
 		types[p.Type] = true
 	}
-	if !types["trojan"] || !types["snell"] {
+	if !types["trojan"] || !types["tuic"] {
 		t.Fatalf("clash output must still carry every upstream proxy verbatim: %s", body)
+	}
+}
+
+func TestPublicSubscriptionDeduplicatesConcurrentUpstreamFetches(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+
+	var hits atomic.Int32
+	gate := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		<-gate
+		_, _ = w.Write([]byte("ss://YWVzLTEyOC1nY206cGFzcw@1.2.3.4:8388#sf-node\n"))
+	}))
+	defer upstream.Close()
+
+	resp, body := e.do(t, "POST", "/api/custom-nodes", map[string]any{
+		"name": "sf-sub", "source_type": "subscription", "content": upstream.URL,
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create custom node: %d %s", resp.StatusCode, body)
+	}
+	customID := int64(jsonMap(t, body)["id"].(float64))
+
+	resp, body = e.do(t, "POST", "/api/users", map[string]any{"username": "sf-user"}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create user: %d %s", resp.StatusCode, body)
+	}
+	userID := int64(jsonMap(t, body)["id"].(float64))
+	subURL := jsonMap(t, body)["subscription_url"].(string)
+	subPath := subURL[strings.Index(subURL, "/s/"):]
+	resp, body = e.do(t, "PUT", "/api/users/"+formatID(userID)+"/custom-nodes", map[string]any{
+		"custom_node_ids": []int64{customID}, "custom_node_entries": []any{},
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bind custom node: %d %s", resp.StatusCode, body)
+	}
+
+	const concurrency = 6
+	var wg sync.WaitGroup
+	errs := make(chan string, concurrency)
+	for range concurrency {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, b := e.do(t, "GET", subPath+"?flag=general", nil, nil)
+			if r.StatusCode != http.StatusOK || !strings.Contains(decodeGeneralSubscription(t, b), "sf-node") {
+				errs <- fmt.Sprintf("status=%d body=%q", r.StatusCode, b)
+			}
+		}()
+	}
+	// Wait until the singleflight leader hits upstream, give peers time to join, then release.
+	deadline := time.Now().Add(3 * time.Second)
+	for hits.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(60 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Fatal(msg)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("concurrent public subscription requests hit upstream %d times, want 1", got)
 	}
 }

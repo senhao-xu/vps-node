@@ -382,7 +382,13 @@ func (h *Handler) getNodeActive(ctx context.Context, nodeID int64) (repo.Node, e
 func (h *Handler) customLineOutbound(ctx context.Context, target singbox.ExitTarget) (*singbox.ExitOutbound, error) {
 	sourceID := target.CustomNodeID
 	cn, err := h.repo.GetCustomNode(ctx, sourceID)
-	if err != nil || cn.Status != repo.CustomNodeStatusActive {
+	if err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if cn.Status != repo.CustomNodeStatusActive {
 		return nil, nil
 	}
 	overrides, err := h.repo.ListCustomNodeEntryOverrides(ctx, sourceID)
@@ -392,14 +398,10 @@ func (h *Handler) customLineOutbound(ctx context.Context, target singbox.ExitTar
 	resolved, err := h.resolveCustomNodeEntries(cn, overrides)
 	if err != nil {
 		h.logger.Error("resolve custom routing source failed", "custom_node_id", sourceID)
-		return nil, nil
+		return &singbox.ExitOutbound{Target: target, Reject: true}, nil
 	}
 	for _, entry := range resolved {
-		if entry.AmbiguousKey != "" && entry.AmbiguousKey == target.EntryKey {
-			h.logger.Warn("rejecting traffic to ambiguous custom exit", "custom_node_id", sourceID)
-			return &singbox.ExitOutbound{Target: target, Reject: true}, nil
-		}
-		if !entry.Matches(target.EntryKey) {
+		if entry.Key != target.EntryKey {
 			continue
 		}
 		outbound, err := singbox.ProxyToOutbound(entry.Proxy)

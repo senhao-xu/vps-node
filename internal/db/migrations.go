@@ -11,9 +11,9 @@ import (
 	"sync"
 )
 
-const SchemaVersion = 34
+const SchemaVersion = 35
 
-//go:embed migrations/0034_baseline.sql
+//go:embed migrations/0035_baseline.sql
 var baselineSQL string
 
 func (database *DB) Migrate(ctx context.Context) error {
