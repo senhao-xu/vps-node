@@ -28,6 +28,8 @@ export default tseslint.config(
         btoa: 'readonly',
         TextEncoder: 'readonly',
         Event: 'readonly',
+        DragEvent: 'readonly',
+        AbortController: 'readonly',
         File: 'readonly',
         KeyboardEvent: 'readonly',
         MouseEvent: 'readonly',
@@ -41,6 +43,7 @@ export default tseslint.config(
     files: ['tests/**/*.mjs'],
     languageOptions: {
       globals: {
+        AbortController: 'readonly',
         setTimeout: 'readonly',
         clearTimeout: 'readonly',
       },

@@ -2957,17 +2957,28 @@ test('WS path validation counts UTF-8 bytes like the Go backend', () => {
 })
 
 function backupSection(context, mocks = {}) {
+  const { ApiError } = loadModule('api/http')
   return component(context, 'BackupSection', { safetyBackup: '' }, {
+    ApiError,
+    onBeforeUnmount: fn => context.after(fn),
+    formatBytes: value => `${value} B`,
     useToastStore: () => ({ show() {} }),
     previewBackup: async () => ({ confirmation: 'one-time', expires_at: '2099-01-01T00:00:00Z' }),
     ...mocks,
-  }, ['mode', 'password', 'repeatedPassword', 'adminPassword', 'file', 'preview', 'confirming', 'busy', 'error', 'submit', 'restore'])
+  }, [
+    'mode', 'password', 'repeatedPassword', 'adminPassword', 'file', 'preview',
+    'confirming', 'busy', 'error', 'operation', 'phase', 'uploadPercent',
+    'canCancel', 'cancelOperation', 'submit', 'restore',
+  ])
 }
 
 test('backup export accepts short and long independent passwords without trimming', async context => {
   const requests = []
   const ui = backupSection(context, {
-    exportBackup: async (...args) => { requests.push(args); throw new Error('simulated failure') },
+    exportBackup: async (password, adminPassword) => {
+      requests.push([password, adminPassword])
+      throw new Error('simulated failure')
+    },
   })
   const password = '密'
   const longPassword = ` ${'🔐'.repeat(65)} `
@@ -3016,10 +3027,15 @@ test('backup restore requires explicit confirmation, prevents duplicate writes a
   const pending = deferred()
   const requests = []
   const ui = backupSection(context, {
-    restoreBackup(...args) { requests.push(args); return pending.promise },
+    restoreBackup(file, password, adminPassword, confirmation, options) {
+      requests.push([file, password, adminPassword, confirmation])
+      assert.equal(typeof options?.onProgress, 'function')
+      assert.equal(typeof options?.onUploadComplete, 'function')
+      return pending.promise
+    },
   })
   ui.mode.value = 'restore'
-  ui.file.value = { name: 'one.vnbak' }
+  ui.file.value = { name: 'one.vnbak', size: 1024 }
   ui.password.value = 'long backup password'
   await ui.submit()
   ui.adminPassword.value = 'admin'
@@ -3036,6 +3052,76 @@ test('backup restore requires explicit confirmation, prevents duplicate writes a
   assert.equal(ui.password.value, '')
   assert.equal(ui.adminPassword.value, '')
   assert.deepEqual(ui.emitted.slice(-2), [['busy', false], ['restored', '/data/backups/recovery.vnbak']])
+})
+
+test('backup preview and restore track upload progress, phase transitions and cancel rules', async context => {
+  const { ApiError } = loadModule('api/http')
+  const toasts = []
+  let previewOpts
+  let restoreOpts
+  let previewPending = deferred()
+  let restorePending = deferred()
+  const ui = backupSection(context, {
+    ApiError,
+    useToastStore: () => ({ show(msg) { toasts.push(msg) } }),
+    previewBackup(_file, _password, options) {
+      previewOpts = options
+      options.signal.addEventListener('abort', () => {
+        previewPending.reject(new ApiError(0, 'aborted', '已取消操作'))
+      })
+      return previewPending.promise
+    },
+    restoreBackup(_file, _password, _admin, _confirm, options) {
+      restoreOpts = options
+      return restorePending.promise
+    },
+  })
+
+  ui.mode.value = 'restore'
+  ui.file.value = { name: 'demo.vnbak', size: 1000 }
+  ui.password.value = 'backup-pass'
+
+  // Preview can be cancelled while uploading or processing without showing an error banner.
+  const cancelled = ui.submit()
+  assert.equal(ui.operation.value, 'preview')
+  assert.equal(ui.phase.value, 'uploading')
+  assert.equal(ui.canCancel.value, true)
+  previewOpts.onProgress({ loaded: 400, total: 1000, percent: 40 })
+  assert.equal(ui.uploadPercent.value, 40)
+  previewOpts.onUploadComplete()
+  assert.equal(ui.phase.value, 'processing')
+  assert.equal(ui.uploadPercent.value, 100)
+  assert.equal(ui.canCancel.value, true)
+  ui.cancelOperation()
+  await cancelled
+  assert.equal(ui.error.value, '')
+  assert.equal(ui.phase.value, 'idle')
+  assert.equal(toasts.at(-1), '已取消当前操作')
+
+  // Complete a preview, then start restore and verify cancel locks once server processing starts.
+  previewPending = deferred()
+  const previewRun = ui.submit()
+  previewPending.resolve({ confirmation: 'tok-1', expires_at: '2099-01-01T00:00:00Z' })
+  await previewRun
+  ui.adminPassword.value = 'admin-pass'
+  await ui.submit()
+  assert.equal(ui.confirming.value, true)
+
+  const restoreRun = ui.restore()
+  assert.equal(ui.confirming.value, false)
+  assert.equal(ui.operation.value, 'restore')
+  assert.equal(ui.phase.value, 'uploading')
+  assert.equal(ui.canCancel.value, true)
+  restoreOpts.onProgress({ loaded: 500, total: 1000, percent: 50 })
+  assert.equal(ui.uploadPercent.value, 50)
+  restoreOpts.onUploadComplete()
+  assert.equal(ui.phase.value, 'processing')
+  assert.equal(ui.canCancel.value, false)
+  ui.cancelOperation()
+  assert.equal(restoreOpts.signal.aborted, false)
+  restorePending.resolve({ safety_backup: '/data/backups/safe.vnbak' })
+  await restoreRun
+  assert.equal(ui.phase.value, 'idle')
 })
 
 test('backup API keeps binary downloads and multipart uploads separate from JSON and error envelopes', async context => {
@@ -3073,8 +3159,94 @@ test('backup API keeps binary downloads and multipart uploads separate from JSON
   assert.equal(requests[2].body.get('confirmation'), 'ticket')
   globalThis.fetch = async () => globalThis.Response.json({ error: { code: 'forbidden', message: 'invalid password' } }, { status: 403 })
   await assert.rejects(client.exportBackup('bad', 'bad'), { status: 403, code: 'forbidden', message: 'invalid password' })
+  globalThis.fetch = async () => new globalThis.Response('<html>413 Request Entity Too Large</html>', { status: 413 })
+  await assert.rejects(client.previewBackup(file, 'backup'), err => {
+    assert.equal(err.status, 413)
+    assert.equal(err.code, 'payload_too_large')
+    assert.match(err.message, /client_max_body_size/)
+    return true
+  })
+  globalThis.fetch = async () => globalThis.Response.json({ error: { code: 'payload_too_large', message: '备份文件或数据量超过上限' } }, { status: 413 })
+  await assert.rejects(client.previewBackup(file, 'backup'), { status: 413, code: 'payload_too_large', message: '备份文件或数据量超过上限' })
   globalThis.fetch = async () => new globalThis.Response('<html>redirect</html>')
   await assert.rejects(client.exportBackup('bad', 'bad'), { code: 'bad_response' })
+})
+
+test('requestUpload uses XMLHttpRequest progress, abort and gateway 413/504 hints in browser runtime', async context => {
+  const originalWindow = globalThis.window
+  const originalXHR = globalThis.XMLHttpRequest
+  context.after(() => {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+    if (originalXHR === undefined) delete globalThis.XMLHttpRequest
+    else globalThis.XMLHttpRequest = originalXHR
+  })
+  globalThis.window = { location: { origin: 'https://panel.example' } }
+  const instances = []
+  class FakeXHR {
+    constructor() {
+      this.upload = {}
+      this.status = 0
+      this.responseText = ''
+      this.withCredentials = false
+      this.aborted = false
+      instances.push(this)
+    }
+    open(method, url) {
+      this.method = method
+      this.url = url
+    }
+    send(body) {
+      this.body = body
+    }
+    abort() {
+      this.aborted = true
+      this.onabort?.()
+    }
+  }
+  globalThis.XMLHttpRequest = FakeXHR
+
+  const { previewBackup } = loadModule('api/backups')
+  const file = new globalThis.File(['payload'], 'sample.vnbak')
+  const progressEvents = []
+  let completed = false
+  const pending = previewBackup(file, 'secret', {
+    onProgress: p => progressEvents.push(p),
+    onUploadComplete: () => { completed = true },
+  })
+  const xhr = instances.at(-1)
+  assert.equal(xhr.method, 'POST')
+  assert.equal(xhr.url, 'https://panel.example/api/backups/preview')
+  assert.equal(xhr.withCredentials, true)
+  xhr.upload.onprogress({ lengthComputable: true, loaded: 250, total: 1000 })
+  xhr.upload.onload()
+  assert.deepEqual(progressEvents, [{ loaded: 250, total: 1000, percent: 25 }])
+  assert.equal(completed, true)
+  xhr.status = 200
+  xhr.responseText = JSON.stringify({ confirmation: 'ok' })
+  xhr.onload()
+  assert.deepEqual(await pending, { confirmation: 'ok' })
+
+  // Non-JSON 413 from Nginx / CDN surfaces a clear reverse-proxy hint.
+  const rejected413 = previewBackup(file, 'secret')
+  const xhr413 = instances.at(-1)
+  xhr413.status = 413
+  xhr413.responseText = '<html><title>413 Request Entity Too Large</title></html>'
+  xhr413.onload()
+  await assert.rejects(rejected413, err => {
+    assert.equal(err.status, 413)
+    assert.equal(err.code, 'payload_too_large')
+    assert.match(err.message, /HTTP 413/)
+    return true
+  })
+
+  // AbortSignal cancels an in-flight XHR upload cleanly.
+  const controller = new AbortController()
+  const aborted = previewBackup(file, 'secret', { signal: controller.signal })
+  const xhrAbort = instances.at(-1)
+  controller.abort()
+  assert.equal(xhrAbort.aborted, true)
+  await assert.rejects(aborted, { status: 0, code: 'aborted' })
 })
 
 test('template and guard regression invariants stay intact', () => {

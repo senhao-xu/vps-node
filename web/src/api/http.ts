@@ -20,6 +20,21 @@ export interface RequestOptions {
   query?: Query
   body?: unknown
   authRedirect?: boolean
+  signal?: AbortSignal
+}
+
+export interface UploadProgress {
+  loaded: number
+  total: number
+  percent: number
+}
+
+export interface UploadOptions {
+  query?: Query
+  authRedirect?: boolean
+  signal?: AbortSignal
+  onProgress?: (progress: UploadProgress) => void
+  onUploadComplete?: () => void
 }
 
 let unauthorizedHandler: (() => void) | null = null
@@ -30,6 +45,34 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+function isAbortError(cause: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true
+  return cause instanceof Error && cause.name === 'AbortError'
+}
+
+function createHttpError(status: number, payload: unknown, authRedirect?: boolean): ApiError {
+  const err = isRecord(payload) ? payload['error'] : undefined
+  const errRecord = isRecord(err) ? err : undefined
+  const hasApiMessage = typeof errRecord?.['message'] === 'string'
+  let code = typeof errRecord?.['code'] === 'string' ? errRecord['code'] : 'unknown_error'
+  let message = hasApiMessage ? (errRecord['message'] as string) : `请求失败（HTTP ${status}）`
+  if (!hasApiMessage) {
+    if (status === 413) {
+      code = 'payload_too_large'
+      message =
+        '上传文件超过网关或反向代理的大小限制（HTTP 413）。请检查 Nginx（client_max_body_size）或 CDN（如 Cloudflare 100 MiB 上限）等前置代理配置。'
+    } else if (status === 504) {
+      code = 'gateway_timeout'
+      message =
+        '网关或反向代理等待超时（HTTP 504）。大文件处理耗时较长，请检查反向代理超时配置（如 Nginx proxy_read_timeout）。'
+    }
+  }
+  if (status === 401 && authRedirect !== false) {
+    unauthorizedHandler?.()
+  }
+  return new ApiError(status, code, message)
 }
 
 function buildUrl(path: string, query: Query | undefined): string {
@@ -52,24 +95,18 @@ async function send(path: string, options: RequestOptions): Promise<Response> {
       headers: typeof body === 'string' ? { 'Content-Type': 'application/json' } : undefined,
       body,
       credentials: 'include',
+      signal: options.signal,
     })
-  } catch {
+  } catch (cause) {
+    if (isAbortError(cause, options.signal)) {
+      throw new ApiError(0, 'aborted', '已取消操作')
+    }
     throw new ApiError(0, 'network_error', '网络连接失败，请稍后重试')
   }
 
   if (!response.ok) {
     const payload: unknown = await response.json().catch(() => undefined)
-    const err = isRecord(payload) ? payload['error'] : undefined
-    const errRecord = isRecord(err) ? err : undefined
-    const code = typeof errRecord?.['code'] === 'string' ? errRecord['code'] : 'unknown_error'
-    const message =
-      typeof errRecord?.['message'] === 'string'
-        ? errRecord['message']
-        : `请求失败（HTTP ${response.status}）`
-    if (response.status === 401 && options.authRedirect !== false) {
-      unauthorizedHandler?.()
-    }
-    throw new ApiError(response.status, code, message)
+    throw createHttpError(response.status, payload, options.authRedirect)
   }
   return response
 }
@@ -87,6 +124,86 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   } catch {
     throw new ApiError(response.status, 'bad_response', '响应数据格式错误')
   }
+}
+
+export function requestUpload<T>(
+  path: string,
+  body: FormData,
+  options: UploadOptions = {},
+): Promise<T> {
+  if (typeof XMLHttpRequest === 'undefined') {
+    return request<T>(path, {
+      method: 'POST',
+      query: options.query,
+      body,
+      authRedirect: options.authRedirect,
+      signal: options.signal,
+    })
+  }
+  if (options.signal?.aborted) {
+    return Promise.reject(new ApiError(0, 'aborted', '已取消操作'))
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    let uploadDone = false
+    const onAbort = () => xhr.abort()
+    const cleanup = () => options.signal?.removeEventListener('abort', onAbort)
+
+    options.signal?.addEventListener('abort', onAbort, { once: true })
+    xhr.open('POST', buildUrl(path, options.query))
+    xhr.withCredentials = true
+
+    xhr.upload.onprogress = event => {
+      const total = event.lengthComputable && event.total > 0 ? event.total : 0
+      const percent = total > 0 ? Math.min(100, (event.loaded / total) * 100) : 0
+      options.onProgress?.({ loaded: event.loaded, total, percent })
+    }
+
+    xhr.upload.onload = () => {
+      if (!uploadDone) {
+        uploadDone = true
+        options.onUploadComplete?.()
+      }
+    }
+
+    xhr.onload = () => {
+      cleanup()
+      const text = xhr.responseText
+      if (xhr.status < 200 || xhr.status >= 300) {
+        let payload: unknown
+        try {
+          payload = text ? JSON.parse(text) : undefined
+        } catch {
+          payload = undefined
+        }
+        reject(createHttpError(xhr.status, payload, options.authRedirect))
+        return
+      }
+      try {
+        resolve((text ? JSON.parse(text) : undefined) as T)
+      } catch {
+        reject(new ApiError(xhr.status, 'bad_response', '响应数据格式错误'))
+      }
+    }
+
+    xhr.onerror = () => {
+      cleanup()
+      reject(new ApiError(0, 'network_error', '网络连接失败，请稍后重试'))
+    }
+
+    xhr.ontimeout = () => {
+      cleanup()
+      reject(new ApiError(0, 'network_error', '请求超时，请稍后重试'))
+    }
+
+    xhr.onabort = () => {
+      cleanup()
+      reject(new ApiError(0, 'aborted', '已取消操作'))
+    }
+
+    xhr.send(body)
+  })
 }
 
 export async function requestBlob(path: string, options: RequestOptions): Promise<Blob> {
