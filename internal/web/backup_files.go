@@ -17,21 +17,56 @@ import (
 )
 
 type backupUpload struct {
-	file          *os.File
-	digest        string
-	password      string
-	adminPassword string
-	confirmation  string
+	file     *os.File
+	digest   string
+	password string
 }
 
+const (
+	transferFilePrefix = ".transfer-"
+	stagedFilePrefix   = ".staged-preview-"
+)
+
 func (operations *backupOperations) temporaryFile() (*os.File, error) {
+	return operations.createWorkFile(transferFilePrefix)
+}
+
+func (operations *backupOperations) stagedPreviewFile() (*os.File, error) {
+	return operations.createWorkFile(stagedFilePrefix)
+}
+
+func (operations *backupOperations) createWorkFile(prefix string) (*os.File, error) {
 	if operations.directory == "" {
 		return nil, errInternal("未配置备份目录")
 	}
-	return os.CreateTemp(filepath.Dir(operations.directory), ".transfer-*.vnbak")
+	return os.CreateTemp(filepath.Dir(operations.directory), prefix+"*.vnbak")
+}
+
+func cleanupStagedFiles(directory string) {
+	if directory == "" {
+		return
+	}
+	parent := filepath.Dir(directory)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if (len(name) > len(stagedFilePrefix) && name[:len(stagedFilePrefix)] == stagedFilePrefix) ||
+			(len(name) > len(transferFilePrefix) && name[:len(transferFilePrefix)] == transferFilePrefix) {
+			_ = os.Remove(filepath.Join(parent, name))
+		}
+	}
 }
 
 func discardBackup(file *os.File) {
+	if file == nil {
+		return
+	}
 	_ = file.Close()
 	_ = os.Remove(file.Name())
 }
@@ -42,7 +77,7 @@ func (operations *backupOperations) readUpload(writer http.ResponseWriter, reque
 	if err != nil {
 		return backupUpload{}, errInvalid("请上传备份文件")
 	}
-	file, err := operations.temporaryFile()
+	file, err := operations.stagedPreviewFile()
 	if err != nil {
 		return backupUpload{}, err
 	}
@@ -55,9 +90,7 @@ func (operations *backupOperations) readUpload(writer http.ResponseWriter, reque
 }
 
 func (upload *backupUpload) readParts(reader *multipart.Reader) error {
-	fields := map[string]*string{
-		"password": &upload.password, "admin_password": &upload.adminPassword, "confirmation": &upload.confirmation,
-	}
+	var hasPassword bool
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -83,23 +116,18 @@ func (upload *backupUpload) readParts(reader *multipart.Reader) error {
 			upload.digest = hex.EncodeToString(hash.Sum(nil))
 			continue
 		}
-		field, allowed := fields[name]
-		if !allowed {
+		if name != "password" || hasPassword {
 			return errInvalid("上传字段无效或重复")
 		}
-		limit := 256
-		if name == "password" {
-			limit = maxBodyBytes
-		}
-		value, err := io.ReadAll(io.LimitReader(part, int64(limit)+1))
+		value, err := io.ReadAll(io.LimitReader(part, int64(maxBodyBytes)+1))
 		if err != nil {
 			return err
 		}
-		if len(value) > limit {
+		if len(value) > maxBodyBytes {
 			return errTooLarge("上传字段过长")
 		}
-		*field = string(value)
-		delete(fields, name)
+		upload.password = string(value)
+		hasPassword = true
 	}
 	if upload.digest == "" {
 		return errInvalid("缺少备份文件")
@@ -109,6 +137,24 @@ func (upload *backupUpload) readParts(reader *multipart.Reader) error {
 	}
 	_, err := upload.file.Seek(0, io.SeekStart)
 	return err
+}
+
+func openVerifiedStagedFile(path, expectedDigest string) (*os.File, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, errConflict("预览暂存文件已失效，请重新预览备份")
+	}
+	hash := sha256.New()
+	size, err := io.Copy(hash, io.LimitReader(file, backup.MaxBytes+1))
+	if err != nil || size > backup.MaxBytes || hex.EncodeToString(hash.Sum(nil)) != expectedDigest {
+		_ = file.Close()
+		return nil, errConflict("预览暂存文件已失效，请重新预览备份")
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 func (handler *Handler) writeBackup(ctx context.Context, file *os.File, password string) error {

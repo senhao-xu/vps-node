@@ -90,24 +90,58 @@ func previewBackup(test *testing.T, panel *testEnv, cookie *http.Cookie, archive
 	return confirmation
 }
 
-func restoreBackup(test *testing.T, panel *testEnv, cookie *http.Cookie, archive, confirmation string, expected int) map[string]any {
+func restoreBackupWithPassword(test *testing.T, panel *testEnv, cookie *http.Cookie, password, adminPassword, confirmation string, expected int) map[string]any {
 	test.Helper()
-	return backupUpload(test, panel, cookie, archive, "restore", map[string]string{
-		"password": backupPassword, "admin_password": testAdminPass, "confirmation": confirmation,
-	}, expected)
+	response, raw := panel.do(test, "POST", "/api/backups/restore", map[string]string{
+		"password": password, "admin_password": adminPassword, "confirmation": confirmation,
+	}, cookie)
+	if response.StatusCode != expected {
+		test.Fatalf("backup restore: got %d, want %d (%s)", response.StatusCode, expected, raw)
+	}
+	for _, secret := range []string{testAdminPass, backupPassword, "ext-secret", string(panel.appKey)} {
+		if strings.Contains(raw, secret) {
+			test.Fatalf("backup restore disclosed sensitive data")
+		}
+	}
+	return jsonMap(test, raw)
+}
+
+func restoreBackup(test *testing.T, panel *testEnv, cookie *http.Cookie, confirmation string, expected int) map[string]any {
+	test.Helper()
+	return restoreBackupWithPassword(test, panel, cookie, backupPassword, testAdminPass, confirmation, expected)
+}
+
+func stagedPreviewFiles(test *testing.T, backupDir string) []string {
+	test.Helper()
+	entries, err := os.ReadDir(filepath.Dir(backupDir))
+	if err != nil {
+		test.Fatal(err)
+	}
+	var matches []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".staged-preview-") {
+			matches = append(matches, filepath.Join(filepath.Dir(backupDir), entry.Name()))
+		}
+	}
+	return matches
 }
 
 func TestBackupAdminBoundary(test *testing.T) {
 	panel := newTestEnvWithOptions(test, func(options *web.Options) { options.BackupDir = test.TempDir() })
 	cookie := panel.login(test)
-	for _, path := range []string{"/api/backups/export", "/api/backups/preview", "/api/backups/restore"} {
-		response, _ := panel.do(test, "POST", path, nil, nil)
+	for _, endpoint := range []struct{ method, path string }{
+		{"POST", "/api/backups/export"},
+		{"POST", "/api/backups/preview"},
+		{"DELETE", "/api/backups/preview"},
+		{"POST", "/api/backups/restore"},
+	} {
+		response, _ := panel.do(test, endpoint.method, endpoint.path, nil, nil)
 		if response.StatusCode != http.StatusUnauthorized {
-			test.Fatalf("anonymous %s: %d", path, response.StatusCode)
+			test.Fatalf("anonymous %s %s: %d", endpoint.method, endpoint.path, response.StatusCode)
 		}
-		response, _ = panel.doWithHeaders(test, "POST", path, nil, cookie, map[string]string{"Origin": "https://foreign.example.org"})
+		response, _ = panel.doWithHeaders(test, endpoint.method, endpoint.path, nil, cookie, map[string]string{"Origin": "https://foreign.example.org"})
 		if response.StatusCode != http.StatusForbidden {
-			test.Fatalf("cross-site %s: %d", path, response.StatusCode)
+			test.Fatalf("cross-site %s %s: %d", endpoint.method, endpoint.path, response.StatusCode)
 		}
 	}
 	for _, rejected := range []struct {
@@ -128,7 +162,8 @@ func TestBackupAdminBoundary(test *testing.T) {
 }
 
 func TestBackupPassphraseRoundTrip(test *testing.T) {
-	panel := newTestEnvWithOptions(test, func(options *web.Options) { options.BackupDir = test.TempDir() })
+	backupDir := filepath.Join(test.TempDir(), "backups")
+	panel := newTestEnvWithOptions(test, func(options *web.Options) { options.BackupDir = backupDir })
 	cookie := panel.login(test)
 	for _, password := range []string{"密", " " + strings.Repeat("密🔐!", 64) + " "} {
 		response, archive := panel.do(test, "POST", "/api/backups/export", map[string]string{
@@ -141,9 +176,10 @@ func TestBackupPassphraseRoundTrip(test *testing.T) {
 			backupUpload(test, panel, cookie, archive, "preview", map[string]string{"password": trimmed}, http.StatusUnprocessableEntity)
 		}
 		preview := backupUpload(test, panel, cookie, archive, "preview", map[string]string{"password": password}, http.StatusOK)
-		backupUpload(test, panel, cookie, archive, "restore", map[string]string{
-			"password": password, "admin_password": testAdminPass, "confirmation": preview["confirmation"].(string),
-		}, http.StatusOK)
+		restoreBackupWithPassword(test, panel, cookie, password, testAdminPass, preview["confirmation"].(string), http.StatusOK)
+		if leftover := stagedPreviewFiles(test, backupDir); len(leftover) != 0 {
+			test.Fatalf("expected staged preview files to be cleaned up, found %v", leftover)
+		}
 	}
 }
 
@@ -236,20 +272,51 @@ func TestBackupCrossPanelRestore(test *testing.T) {
 	corrupt := archive[:len(archive)-1] + string([]byte{archive[len(archive)-1] ^ 1})
 	backupUpload(test, target, targetCookie, corrupt, "preview", map[string]string{"password": backupPassword}, http.StatusUnprocessableEntity)
 	backupUpload(test, target, targetCookie, archive, "preview", map[string]string{"password": "wrong-backup-key"}, http.StatusUnprocessableEntity)
+	if leftover := stagedPreviewFiles(test, targetOptions.BackupDir); len(leftover) != 0 {
+		test.Fatalf("failed preview must not leave staged files: %v", leftover)
+	}
 	confirmation := previewBackup(test, target, targetCookie, archive)
 	assertTargetOriginal()
-	restoreBackup(test, target, target.login(test), archive, confirmation, http.StatusConflict)
-	restoreBackup(test, target, targetCookie, corrupt, confirmation, http.StatusConflict)
+	staged := stagedPreviewFiles(test, targetOptions.BackupDir)
+	if len(staged) != 1 {
+		test.Fatalf("expected 1 staged preview file, got %v", staged)
+	}
+	// Another session cannot restore or discard this session's staged preview.
+	otherCookie := target.login(test)
+	restoreBackup(test, target, otherCookie, confirmation, http.StatusConflict)
+	if resp, _ := target.do(test, "DELETE", "/api/backups/preview", nil, otherCookie); resp.StatusCode != http.StatusNoContent {
+		test.Fatalf("cancel preview from other session: got %d", resp.StatusCode)
+	}
+	if len(stagedPreviewFiles(test, targetOptions.BackupDir)) != 1 {
+		test.Fatal("other session must not delete caller's staged preview")
+	}
+	// Cancelling preview from the owning session removes the staged file immediately.
+	if resp, _ := target.do(test, "DELETE", "/api/backups/preview", nil, targetCookie); resp.StatusCode != http.StatusNoContent {
+		test.Fatalf("cancel preview: got %d", resp.StatusCode)
+	}
+	if leftover := stagedPreviewFiles(test, targetOptions.BackupDir); len(leftover) != 0 {
+		test.Fatalf("cancelled preview left staged files: %v", leftover)
+	}
+	restoreBackup(test, target, targetCookie, confirmation, http.StatusConflict)
+	// Tampering with the staged file on disk is rejected by digest verification.
 	confirmation = previewBackup(test, target, targetCookie, archive)
-	backupUpload(test, target, targetCookie, archive, "restore", map[string]string{
-		"admin_password": sourcePassword, "password": backupPassword, "confirmation": confirmation,
-	}, http.StatusForbidden)
+	staged = stagedPreviewFiles(test, targetOptions.BackupDir)
+	if len(staged) != 1 {
+		test.Fatalf("expected 1 staged preview file, got %v", staged)
+	}
+	if err := os.WriteFile(staged[0], []byte(corrupt), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	restoreBackup(test, target, targetCookie, confirmation, http.StatusConflict)
+	assertTargetOriginal()
+	confirmation = previewBackup(test, target, targetCookie, archive)
+	restoreBackupWithPassword(test, target, targetCookie, backupPassword, sourcePassword, confirmation, http.StatusForbidden)
 	assertTargetOriginal()
 	confirmation = previewBackup(test, target, targetCookie, archive)
 	if err := os.WriteFile(targetOptions.BackupDir, nil, 0o600); err != nil {
 		test.Fatal(err)
 	}
-	restoreBackup(test, target, targetCookie, archive, confirmation, http.StatusInternalServerError)
+	restoreBackup(test, target, targetCookie, confirmation, http.StatusInternalServerError)
 	assertTargetOriginal()
 	if err := os.Remove(targetOptions.BackupDir); err != nil {
 		test.Fatal(err)
@@ -257,7 +324,10 @@ func TestBackupCrossPanelRestore(test *testing.T) {
 	confirmation = previewBackup(test, target, targetCookie, archive)
 	stream := openSSE(test, target, targetCookie)
 	stream.next(test, 5*time.Second)
-	result := restoreBackup(test, target, targetCookie, archive, confirmation, http.StatusOK)
+	result := restoreBackup(test, target, targetCookie, confirmation, http.StatusOK)
+	if leftover := stagedPreviewFiles(test, targetOptions.BackupDir); len(leftover) != 0 {
+		test.Fatalf("completed restore left staged files: %v", leftover)
+	}
 	select {
 	case <-stream.failed:
 	case <-time.After(5 * time.Second):
@@ -269,7 +339,7 @@ func TestBackupCrossPanelRestore(test *testing.T) {
 	if err != nil || filepath.Dir(safetyPath) != targetOptions.BackupDir || info.Mode().Perm() != 0o600 {
 		test.Fatalf("unsafe or missing pre-restore archive: %v", err)
 	}
-	restoreBackup(test, target, targetCookie, archive, confirmation, http.StatusConflict)
+	restoreBackup(test, target, targetCookie, confirmation, http.StatusConflict)
 	if response, _ := target.do(test, "GET", "/api/admin/me", nil, sourceCookie); response.StatusCode != http.StatusUnauthorized {
 		test.Fatal("source session imported")
 	}
@@ -305,10 +375,17 @@ func TestBackupCrossPanelRestore(test *testing.T) {
 		}
 	}
 	assertMigrated()
+	orphanStaged := filepath.Join(filepath.Dir(targetOptions.BackupDir), ".staged-preview-orphan.vnbak")
+	if err := os.WriteFile(orphanStaged, []byte("orphan"), 0o600); err != nil {
+		test.Fatal(err)
+	}
 	target.ts.Close()
 	handler, err := web.New(targetOptions)
 	if err != nil {
 		test.Fatal(err)
+	}
+	if _, err := os.Stat(orphanStaged); !os.IsNotExist(err) {
+		test.Fatalf("expected startup cleanup to remove orphaned staged file, got err=%v", err)
 	}
 	target.ts = httptest.NewServer(handler)
 	test.Cleanup(target.ts.Close)
@@ -319,7 +396,7 @@ func TestBackupCrossPanelRestore(test *testing.T) {
 		test.Fatal(err)
 	}
 	confirmation = previewBackup(test, target, targetCookie, string(safetyArchive))
-	restoreBackup(test, target, targetCookie, string(safetyArchive), confirmation, http.StatusOK)
+	restoreBackup(test, target, targetCookie, confirmation, http.StatusOK)
 	assertTargetOriginal()
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,27 +21,122 @@ import (
 )
 
 type backupOperations struct {
-	directory string
-	busy      sync.Mutex
-	limiter   *adminauth.Limiter
-	pending   backupConfirmation
+	directory   string
+	busy        sync.Mutex
+	limiter     *adminauth.Limiter
+	pendingMu   sync.Mutex
+	pending     backupConfirmation
+	expiryTimer *time.Timer
 }
 
 type backupConfirmation struct {
-	adminID   int64
-	session   string
-	token     string
-	digest    string
-	expiresAt time.Time
+	adminID    int64
+	session    string
+	token      string
+	digest     string
+	stagedPath string
+	expiresAt  time.Time
 }
 
 func newBackupOperations(directory string) backupOperations {
+	cleanupStagedFiles(directory)
 	return backupOperations{directory: directory, limiter: adminauth.NewLimiter(5, 15*time.Minute, 15*time.Minute)}
+}
+
+func (operations *backupOperations) setPending(next backupConfirmation) {
+	operations.pendingMu.Lock()
+	defer operations.pendingMu.Unlock()
+	if operations.expiryTimer != nil {
+		operations.expiryTimer.Stop()
+		operations.expiryTimer = nil
+	}
+	if operations.pending.stagedPath != "" && operations.pending.stagedPath != next.stagedPath {
+		_ = os.Remove(operations.pending.stagedPath)
+	}
+	operations.pending = next
+	if next.token != "" {
+		token := next.token
+		delay := max(time.Until(next.expiresAt), time.Second)
+		operations.expiryTimer = time.AfterFunc(delay, func() {
+			operations.expirePending(token)
+		})
+	}
+}
+
+func (operations *backupOperations) expirePending(token string) {
+	operations.pendingMu.Lock()
+	defer operations.pendingMu.Unlock()
+	if operations.pending.token == "" || operations.pending.token != token {
+		return
+	}
+	if operations.pending.stagedPath != "" {
+		_ = os.Remove(operations.pending.stagedPath)
+	}
+	operations.pending = backupConfirmation{}
+	operations.expiryTimer = nil
+}
+
+func (operations *backupOperations) matchesPending(token string, adminID int64, session string, now time.Time) bool {
+	operations.pendingMu.Lock()
+	defer operations.pendingMu.Unlock()
+	p := operations.pending
+	if p.token == "" || p.stagedPath == "" {
+		return false
+	}
+	if !now.Before(p.expiresAt) {
+		if operations.expiryTimer != nil {
+			operations.expiryTimer.Stop()
+			operations.expiryTimer = nil
+		}
+		_ = os.Remove(p.stagedPath)
+		operations.pending = backupConfirmation{}
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(p.token), []byte(token)) == 1 &&
+		p.adminID == adminID &&
+		p.session == session
+}
+
+func (operations *backupOperations) takePending(token string, adminID int64, session string, now time.Time) (backupConfirmation, bool) {
+	operations.pendingMu.Lock()
+	defer operations.pendingMu.Unlock()
+	p := operations.pending
+	if p.token == "" || p.stagedPath == "" ||
+		subtle.ConstantTimeCompare([]byte(p.token), []byte(token)) != 1 ||
+		p.adminID != adminID ||
+		p.session != session ||
+		!now.Before(p.expiresAt) {
+		return backupConfirmation{}, false
+	}
+	if operations.expiryTimer != nil {
+		operations.expiryTimer.Stop()
+		operations.expiryTimer = nil
+	}
+	operations.pending = backupConfirmation{}
+	return p, true
+}
+
+func (operations *backupOperations) discardPendingForSession(adminID int64, session string) {
+	operations.pendingMu.Lock()
+	defer operations.pendingMu.Unlock()
+	p := operations.pending
+	if p.token == "" || p.adminID != adminID || p.session != session {
+		return
+	}
+	if operations.expiryTimer != nil {
+		operations.expiryTimer.Stop()
+		operations.expiryTimer = nil
+	}
+	if p.stagedPath != "" {
+		_ = os.Remove(p.stagedPath)
+	}
+	operations.pending = backupConfirmation{}
 }
 
 func (handler *Handler) registerBackupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/backups/export", handler.backupRoute(handler.exportBackup))
 	mux.HandleFunc("POST /api/backups/preview", handler.backupRoute(handler.previewBackup))
+	mux.HandleFunc("DELETE /api/backups/preview", handler.backupRoute(handler.cancelPreviewBackup))
 	mux.HandleFunc("POST /api/backups/restore", handler.backupRoute(handler.restoreBackup))
 }
 
@@ -174,7 +270,12 @@ func (handler *Handler) previewBackup(writer http.ResponseWriter, request *http.
 	if err != nil {
 		return err
 	}
-	defer discardBackup(upload.file)
+	keepStaged := false
+	defer func() {
+		if !keepStaged {
+			discardBackup(upload.file)
+		}
+	}()
 	info, err := backup.Preview(request.Context(), upload.file, upload.password)
 	if err != nil {
 		return err
@@ -183,11 +284,20 @@ func (handler *Handler) previewBackup(writer http.ResponseWriter, request *http.
 	if err != nil {
 		return err
 	}
-	expiresAt := time.Now().UTC().Add(10 * time.Minute)
-	handler.backups.pending = backupConfirmation{
-		adminID: adminIDFrom(request.Context()), session: sessionHashFrom(request.Context()),
-		token: token, digest: upload.digest, expiresAt: expiresAt,
+	stagedPath := upload.file.Name()
+	if err := upload.file.Close(); err != nil {
+		return err
 	}
+	keepStaged = true
+	expiresAt := time.Now().UTC().Add(10 * time.Minute)
+	handler.backups.setPending(backupConfirmation{
+		adminID:    adminIDFrom(request.Context()),
+		session:    sessionHashFrom(request.Context()),
+		token:      token,
+		digest:     upload.digest,
+		stagedPath: stagedPath,
+		expiresAt:  expiresAt,
+	})
 	httpx.WriteJSON(writer, http.StatusOK, struct {
 		backup.Info
 		Digest       string    `json:"digest"`
@@ -197,31 +307,55 @@ func (handler *Handler) previewBackup(writer http.ResponseWriter, request *http.
 	return nil
 }
 
+func (handler *Handler) cancelPreviewBackup(writer http.ResponseWriter, request *http.Request) error {
+	ctx := request.Context()
+	handler.backups.discardPendingForSession(adminIDFrom(ctx), sessionHashFrom(ctx))
+	writer.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 func (handler *Handler) restoreBackup(writer http.ResponseWriter, request *http.Request) error {
-	upload, err := handler.backups.readUpload(writer, request)
+	var payload struct {
+		Password      string `json:"password"`
+		AdminPassword string `json:"admin_password"`
+		Confirmation  string `json:"confirmation"`
+	}
+	if err := decodeJSON(writer, request, &payload); err != nil {
+		return err
+	}
+	if err := validateBackupPassword(payload.Password); err != nil {
+		return err
+	}
+	ctx := request.Context()
+	adminID := adminIDFrom(ctx)
+	session := sessionHashFrom(ctx)
+	if !handler.backups.matchesPending(payload.Confirmation, adminID, session, time.Now()) {
+		return errConflict("确认已失效，请重新预览备份")
+	}
+	if err := handler.authorizeBackup(ctx, payload.AdminPassword); err != nil {
+		return err
+	}
+	pending, ok := handler.backups.takePending(payload.Confirmation, adminID, session, time.Now())
+	if !ok {
+		return errConflict("确认已失效，请重新预览备份")
+	}
+	defer os.Remove(pending.stagedPath)
+	file, err := openVerifiedStagedFile(pending.stagedPath, pending.digest)
 	if err != nil {
 		return err
 	}
-	defer discardBackup(upload.file)
-	ctx := request.Context()
-	pending := handler.backups.pending
-	if pending.token == "" || subtle.ConstantTimeCompare([]byte(pending.token), []byte(upload.confirmation)) != 1 || pending.adminID != adminIDFrom(ctx) || pending.session != sessionHashFrom(ctx) || !time.Now().Before(pending.expiresAt) {
-		return errConflict("确认已失效，请重新预览备份")
-	}
-	if err := handler.authorizeBackup(ctx, upload.adminPassword); err != nil {
+	defer file.Close()
+	if _, err := backup.Preview(ctx, file, payload.Password); err != nil {
 		return err
 	}
-	handler.backups.pending = backupConfirmation{}
-	if upload.digest != pending.digest {
-		return errConflict("备份文件已更换，请重新预览")
-	}
-	if _, err := backup.Preview(ctx, upload.file, upload.password); err != nil {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	if _, err := upload.file.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	path, err := handler.replaceBusinessData(ctx, upload)
+	path, err := handler.replaceBusinessData(ctx, backupUpload{
+		file:     file,
+		digest:   pending.digest,
+		password: payload.Password,
+	})
 	if err != nil {
 		return err
 	}

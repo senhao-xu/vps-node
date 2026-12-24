@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Download, FileArchive, FileSearch, RotateCcw, ShieldAlert, Upload, X } from 'lucide-vue-next'
-import { exportBackup, previewBackup, restoreBackup } from '@/api/backups'
+import { cancelBackupPreview, exportBackup, previewBackup, restoreBackup } from '@/api/backups'
 import { ApiError, errorMessage, type UploadOptions } from '@/api/http'
 import type { BackupPreview } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -55,7 +55,7 @@ let lastSampleBytes = 0
 
 const canCancel = computed(() => {
   if (!busy.value || !operation.value) return false
-  if (operation.value === 'restore') return phase.value === 'uploading'
+  if (operation.value === 'restore') return false
   return phase.value !== 'idle'
 })
 
@@ -84,11 +84,10 @@ const progressDetail = computed(() => {
     return '数据量较大时加密与传输可能需要数十秒，完成后将自动开始下载'
   }
   if (operation.value === 'restore') {
-    if (phase.value === 'uploading') return '步骤 1 / 2 · 尚未写入数据库，此时仍可安全取消'
-    return '步骤 2 / 2 · 服务端正在覆盖业务数据，请勿关闭或刷新页面'
+    return '已复用预览时上传的文件，服务端正在生成安全备份并覆盖业务数据，请勿关闭或刷新页面'
   }
   if (phase.value === 'uploading') {
-    return '步骤 1 / 2 · 上传完成后将自动开始解密与校验'
+    return '步骤 1 / 2 · 上传完成后将自动开始解密与校验，恢复时无需再次上传'
   }
   return '步骤 2 / 2 · 文件已上传完成，正在解密并统计数据条目，大文件可能需要数十秒'
 })
@@ -186,13 +185,20 @@ function cancelOperation() {
 
 onBeforeUnmount(() => {
   if (canCancel.value) activeController?.abort()
+  if (preview.value && !busy.value) {
+    void cancelBackupPreview().catch(() => {})
+  }
   stopTracking()
 })
 
-function clearPreview() {
+function clearPreview(notifyServer = false) {
+  const hadPreview = preview.value !== null
   preview.value = null
   confirming.value = false
   adminPassword.value = ''
+  if (notifyServer && hadPreview) {
+    void cancelBackupPreview().catch(() => {})
+  }
 }
 
 function resetFileInput() {
@@ -253,12 +259,12 @@ watch(mode, () => {
   resetFileInput()
   password.value = ''
   repeatedPassword.value = ''
-  clearPreview()
+  clearPreview(true)
   error.value = ''
 }, { flush: 'sync' })
 
 watch([file, password], () => {
-  if (mode.value === 'restore') clearPreview()
+  if (mode.value === 'restore') clearPreview(true)
   error.value = ''
 }, { flush: 'sync' })
 
@@ -346,21 +352,13 @@ function submit() {
 
 async function restore() {
   if (!confirming.value || busy.value || !stillValid() || !file.value || !preview.value) return
-  const selected = file.value
   const confirmation = preview.value.confirmation
-  const fileSize = selected.size ?? 0
   confirming.value = false
   let safetyPath = ''
   await run(async () => {
     try {
-      startTracking('restore', 'uploading', fileSize)
-      const result = await restoreBackup(
-        selected,
-        password.value,
-        adminPassword.value,
-        confirmation,
-        buildUploadOptions(fileSize),
-      )
+      startTracking('restore', 'processing')
+      const result = await restoreBackup(password.value, adminPassword.value, confirmation)
       password.value = ''
       safetyPath = result.safety_backup
     } catch (cause) {
@@ -373,7 +371,7 @@ async function restore() {
       }
       throw cause
     } finally {
-      clearPreview()
+      clearPreview(false)
     }
   })
   if (safetyPath) emit('restored', safetyPath)
@@ -642,7 +640,7 @@ async function restore() {
           type="button"
           class="btn secondary"
           :disabled="busy"
-          @click="clearPreview"
+          @click="clearPreview(true)"
         >
           取消预览
         </button>
@@ -680,7 +678,7 @@ async function restore() {
       danger
       :loading="busy"
       @confirm="restore"
-      @cancel="!busy && clearPreview()"
+      @cancel="!busy && clearPreview(true)"
     />
   </section>
 </template>

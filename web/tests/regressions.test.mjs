@@ -2964,6 +2964,7 @@ function backupSection(context, mocks = {}) {
     formatBytes: value => `${value} B`,
     useToastStore: () => ({ show() {} }),
     previewBackup: async () => ({ confirmation: 'one-time', expires_at: '2099-01-01T00:00:00Z' }),
+    cancelBackupPreview: async () => {},
     ...mocks,
   }, [
     'mode', 'password', 'repeatedPassword', 'adminPassword', 'file', 'preview',
@@ -3000,7 +3001,10 @@ test('backup export accepts short and long independent passwords without trimmin
 })
 
 test('changing files, editing passwords and expiry invalidate backup confirmation', async context => {
-  const ui = backupSection(context)
+  let cancelCalls = 0
+  const ui = backupSection(context, {
+    cancelBackupPreview: async () => { cancelCalls += 1 },
+  })
   ui.mode.value = 'restore'
   ui.file.value = { name: 'one.vnbak' }
   ui.password.value = 'long backup password'
@@ -3012,9 +3016,11 @@ test('changing files, editing passwords and expiry invalidate backup confirmatio
   assert.equal(ui.confirming.value, false)
   assert.equal(ui.preview.value, null)
   assert.equal(ui.adminPassword.value, '')
+  assert.equal(cancelCalls, 1)
   await ui.submit()
   ui.password.value = 'another password'
   assert.equal(ui.preview.value, null)
+  assert.equal(cancelCalls, 2)
   await ui.submit()
   ui.preview.value.expires_at = '2000-01-01T00:00:00Z'
   ui.adminPassword.value = 'admin'
@@ -3027,10 +3033,8 @@ test('backup restore requires explicit confirmation, prevents duplicate writes a
   const pending = deferred()
   const requests = []
   const ui = backupSection(context, {
-    restoreBackup(file, password, adminPassword, confirmation, options) {
-      requests.push([file, password, adminPassword, confirmation])
-      assert.equal(typeof options?.onProgress, 'function')
-      assert.equal(typeof options?.onUploadComplete, 'function')
+    restoreBackup(...args) {
+      requests.push(args)
       return pending.promise
     },
   })
@@ -3045,7 +3049,7 @@ test('backup restore requires explicit confirmation, prevents duplicate writes a
   const first = ui.restore()
   await ui.restore()
   assert.equal(ui.busy.value, true)
-  assert.deepEqual(requests, [[ui.file.value, 'long backup password', 'admin', 'one-time']])
+  assert.deepEqual(requests, [['long backup password', 'admin', 'one-time']])
   pending.resolve({ safety_backup: '/data/backups/recovery.vnbak' })
   await first
   assert.equal(ui.preview.value, null)
@@ -3058,7 +3062,6 @@ test('backup preview and restore track upload progress, phase transitions and ca
   const { ApiError } = loadModule('api/http')
   const toasts = []
   let previewOpts
-  let restoreOpts
   let previewPending = deferred()
   let restorePending = deferred()
   const ui = backupSection(context, {
@@ -3071,8 +3074,7 @@ test('backup preview and restore track upload progress, phase transitions and ca
       })
       return previewPending.promise
     },
-    restoreBackup(_file, _password, _admin, _confirm, options) {
-      restoreOpts = options
+    restoreBackup() {
       return restorePending.promise
     },
   })
@@ -3098,7 +3100,7 @@ test('backup preview and restore track upload progress, phase transitions and ca
   assert.equal(ui.phase.value, 'idle')
   assert.equal(toasts.at(-1), '已取消当前操作')
 
-  // Complete a preview, then start restore and verify cancel locks once server processing starts.
+  // Complete a preview, then start restore: reuses staged file directly in processing phase (no re-upload, cancel locked).
   previewPending = deferred()
   const previewRun = ui.submit()
   previewPending.resolve({ confirmation: 'tok-1', expires_at: '2099-01-01T00:00:00Z' })
@@ -3110,15 +3112,8 @@ test('backup preview and restore track upload progress, phase transitions and ca
   const restoreRun = ui.restore()
   assert.equal(ui.confirming.value, false)
   assert.equal(ui.operation.value, 'restore')
-  assert.equal(ui.phase.value, 'uploading')
-  assert.equal(ui.canCancel.value, true)
-  restoreOpts.onProgress({ loaded: 500, total: 1000, percent: 50 })
-  assert.equal(ui.uploadPercent.value, 50)
-  restoreOpts.onUploadComplete()
   assert.equal(ui.phase.value, 'processing')
   assert.equal(ui.canCancel.value, false)
-  ui.cancelOperation()
-  assert.equal(restoreOpts.signal.aborted, false)
   restorePending.resolve({ safety_backup: '/data/backups/safe.vnbak' })
   await restoreRun
   assert.equal(ui.phase.value, 'idle')
@@ -3141,22 +3136,37 @@ test('backup API keeps binary downloads and multipart uploads separate from JSON
     if (url.endsWith('/export')) {
       return new globalThis.Response(file, { headers: { 'Content-Type': 'application/octet-stream' } })
     }
+    if (options.method === 'DELETE') {
+      return new globalThis.Response(null, { status: 204 })
+    }
     return globalThis.Response.json({})
   }
   assert.equal(await (await client.exportBackup('backup', 'admin')).text(), 'ciphertext')
   await client.previewBackup(file, 'backup')
-  await client.restoreBackup(file, 'backup', 'admin', 'ticket')
-  assert.deepEqual(requests.map(request => request.url), ['export', 'preview', 'restore'].map(action => `https://panel.example/api/backups/${action}`))
+  await client.cancelBackupPreview()
+  await client.restoreBackup('backup', 'admin', 'ticket')
+  assert.deepEqual(
+    requests.map(request => `${request.method} ${request.url}`),
+    [
+      'POST https://panel.example/api/backups/export',
+      'POST https://panel.example/api/backups/preview',
+      'DELETE https://panel.example/api/backups/preview',
+      'POST https://panel.example/api/backups/restore',
+    ],
+  )
   assert.deepEqual(JSON.parse(requests[0].body), { password: 'backup', admin_password: 'admin' })
-  for (const request of requests.slice(1)) {
-    assert.equal(request.headers, undefined)
-    assert.equal(request.body.get('file'), file)
-    assert.equal(request.body.get('password'), 'backup')
-    assert.equal(request.credentials, 'include')
-  }
+  assert.equal(requests[1].headers, undefined)
+  assert.equal(requests[1].body.get('file'), file)
+  assert.equal(requests[1].body.get('password'), 'backup')
   assert.equal(requests[1].body.has('admin_password'), false)
-  assert.equal(requests[2].body.get('admin_password'), 'admin')
-  assert.equal(requests[2].body.get('confirmation'), 'ticket')
+  assert.equal(requests[1].credentials, 'include')
+  assert.equal(requests[2].body, undefined)
+  assert.deepEqual(JSON.parse(requests[3].body), {
+    password: 'backup',
+    admin_password: 'admin',
+    confirmation: 'ticket',
+  })
+  assert.equal(requests[3].headers['Content-Type'], 'application/json')
   globalThis.fetch = async () => globalThis.Response.json({ error: { code: 'forbidden', message: 'invalid password' } }, { status: 403 })
   await assert.rejects(client.exportBackup('bad', 'bad'), { status: 403, code: 'forbidden', message: 'invalid password' })
   globalThis.fetch = async () => new globalThis.Response('<html>413 Request Entity Too Large</html>', { status: 413 })
