@@ -30,6 +30,7 @@ export default tseslint.config(
         Event: 'readonly',
         DragEvent: 'readonly',
         AbortController: 'readonly',
+        Blob: 'readonly',
         File: 'readonly',
         KeyboardEvent: 'readonly',
         MouseEvent: 'readonly',

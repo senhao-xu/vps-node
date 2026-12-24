@@ -1,18 +1,27 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Download, FileArchive, FileSearch, RotateCcw, ShieldAlert, Upload, X } from 'lucide-vue-next'
-import { cancelBackupPreview, exportBackup, previewBackup, restoreBackup } from '@/api/backups'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Download, FileArchive, FileSearch, RefreshCw, RotateCcw, ShieldAlert, Trash2, Upload, X } from 'lucide-vue-next'
+import {
+  cancelBackupPreview,
+  deleteSafetyBackup,
+  downloadSafetyBackup,
+  exportBackup,
+  listSafetyBackups,
+  previewBackup,
+  restoreBackup,
+} from '@/api/backups'
 import { ApiError, errorMessage, type UploadOptions } from '@/api/http'
-import type { BackupPreview } from '@/api/types'
+import type { BackupPreview, SafetyBackupItem } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
+import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { useToastStore } from '@/stores/toast'
 import { formatBytes, formatDateTime } from '@/utils/format'
 
 type ProgressKind = 'export' | 'preview' | 'restore'
-type ProgressPhase = 'idle' | 'uploading' | 'processing' | 'exporting'
+type ProgressPhase = 'idle' | 'uploading' | 'processing' | 'exporting' | 'downloading'
 
 defineProps<{ safetyBackup: string }>()
 const emit = defineEmits<{ busy: [value: boolean]; restored: [path: string] }>()
@@ -33,12 +42,22 @@ const error = ref('')
 const password = ref('')
 const repeatedPassword = ref('')
 const adminPassword = ref('')
+const includeHistory = ref(true)
 const file = ref<File | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
 let dragDepth = 0
 const preview = ref<BackupPreview | null>(null)
 const confirming = ref(false)
+
+const safetyItems = ref<SafetyBackupItem[]>([])
+const loadingSafety = ref(false)
+const safetyError = ref('')
+const downloadingSafety = ref('')
+const deletingSafety = ref(false)
+const deleteTarget = ref<SafetyBackupItem | null>(null)
+let unmounted = false
+let safetyLoadSeq = 0
 
 const operation = ref<ProgressKind | null>(null)
 const phase = ref<ProgressPhase>('idle')
@@ -72,7 +91,12 @@ const elapsedLabel = computed(() => {
   return `${minutes} 分 ${seconds} 秒`
 })
 
+const isDeterminate = computed(
+  () => phase.value === 'uploading' || (phase.value === 'downloading' && uploadTotal.value > 0),
+)
+
 const progressTitle = computed(() => {
+  if (phase.value === 'downloading') return '正在下载加密备份'
   if (operation.value === 'export') return '正在打包并加密备份文件'
   if (phase.value === 'uploading') return '正在上传备份文件'
   if (operation.value === 'restore') return '正在生成安全备份并恢复数据'
@@ -80,8 +104,11 @@ const progressTitle = computed(() => {
 })
 
 const progressDetail = computed(() => {
+  if (phase.value === 'downloading') {
+    return '步骤 2 / 2 · 备份文件已生成，正在传输到本地'
+  }
   if (operation.value === 'export') {
-    return '数据量较大时加密与传输可能需要数十秒，完成后将自动开始下载'
+    return '步骤 1 / 2 · 正在服务端打包并压缩加密，完成后将自动开始下载'
   }
   if (operation.value === 'restore') {
     return '已复用预览时上传的文件，服务端正在生成安全备份并覆盖业务数据，请勿关闭或刷新页面'
@@ -109,6 +136,7 @@ const submitLabel = computed(() => {
   if (!busy.value) {
     return mode.value === 'export' ? '下载加密备份' : preview.value ? '恢复全部数据' : '验证并预览'
   }
+  if (phase.value === 'downloading') return '正在下载…'
   if (operation.value === 'export') return '正在生成备份…'
   if (phase.value === 'uploading') return '正在上传…'
   return operation.value === 'restore' ? '正在恢复…' : '正在校验…'
@@ -147,27 +175,31 @@ function stopTracking() {
   elapsedSeconds.value = 0
 }
 
+function recordTransferProgress(loaded: number, total: number, percent: number, fallbackTotal = 0) {
+  const effectiveTotal = total > 0 ? total : fallbackTotal
+  uploadLoaded.value = effectiveTotal > 0 ? Math.min(loaded, effectiveTotal) : loaded
+  uploadTotal.value = effectiveTotal
+  uploadPercent.value =
+    effectiveTotal > 0 ? Math.min(100, (loaded / effectiveTotal) * 100) : percent
+  const now = Date.now()
+  const dt = (now - lastSampleAt) / 1000
+  if (dt >= 0.3 && loaded > lastSampleBytes) {
+    const instant = (loaded - lastSampleBytes) / dt
+    uploadSpeedBps.value =
+      uploadSpeedBps.value > 0 ? uploadSpeedBps.value * 0.6 + instant * 0.4 : instant
+    lastSampleAt = now
+    lastSampleBytes = loaded
+  } else if (uploadSpeedBps.value === 0 && now > startedAt && loaded > 0) {
+    uploadSpeedBps.value = loaded / ((now - startedAt) / 1000)
+  }
+}
+
 function buildUploadOptions(fileSize: number): UploadOptions {
   return {
     signal: activeController?.signal,
     onProgress({ loaded, total, percent }) {
       if (phase.value !== 'uploading') return
-      const effectiveTotal = total > 0 ? total : fileSize
-      uploadLoaded.value = effectiveTotal > 0 ? Math.min(loaded, effectiveTotal) : loaded
-      uploadTotal.value = effectiveTotal
-      uploadPercent.value =
-        effectiveTotal > 0 ? Math.min(100, (loaded / effectiveTotal) * 100) : percent
-      const now = Date.now()
-      const dt = (now - lastSampleAt) / 1000
-      if (dt >= 0.3 && loaded > lastSampleBytes) {
-        const instant = (loaded - lastSampleBytes) / dt
-        uploadSpeedBps.value =
-          uploadSpeedBps.value > 0 ? uploadSpeedBps.value * 0.6 + instant * 0.4 : instant
-        lastSampleAt = now
-        lastSampleBytes = loaded
-      } else if (uploadSpeedBps.value === 0 && now > startedAt && loaded > 0) {
-        uploadSpeedBps.value = loaded / ((now - startedAt) / 1000)
-      }
+      recordTransferProgress(loaded, total, percent, fileSize)
     },
     onUploadComplete() {
       if (uploadTotal.value > 0) uploadLoaded.value = uploadTotal.value
@@ -183,7 +215,81 @@ function cancelOperation() {
   activeController?.abort()
 }
 
+const safetyTotalBytes = computed(() =>
+  safetyItems.value.reduce((sum, item) => sum + item.size, 0),
+)
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const link = document.createElement('a')
+  link.href = window.URL.createObjectURL(blob)
+  link.download = filename
+  link.click()
+  window.setTimeout(() => window.URL.revokeObjectURL(link.href), 60_000)
+}
+
+async function loadSafetyBackups() {
+  const seq = ++safetyLoadSeq
+  loadingSafety.value = true
+  safetyError.value = ''
+  try {
+    const result = await listSafetyBackups()
+    if (unmounted || seq !== safetyLoadSeq) return
+    safetyItems.value = result.items ?? []
+  } catch (cause) {
+    if (unmounted || seq !== safetyLoadSeq) return
+    safetyError.value = errorMessage(cause)
+  } finally {
+    if (!unmounted && seq === safetyLoadSeq) {
+      loadingSafety.value = false
+    }
+  }
+}
+
+async function downloadSafety(item: SafetyBackupItem) {
+  if (downloadingSafety.value || deletingSafety.value) return
+  downloadingSafety.value = item.name
+  safetyError.value = ''
+  try {
+    const blob = await downloadSafetyBackup(item.name)
+    if (unmounted) return
+    triggerBlobDownload(blob, item.name)
+    toast.show('已开始下载回退备份', 'success')
+  } catch (cause) {
+    if (!unmounted) safetyError.value = errorMessage(cause)
+  } finally {
+    if (!unmounted && downloadingSafety.value === item.name) {
+      downloadingSafety.value = ''
+    }
+  }
+}
+
+async function confirmDeleteSafety() {
+  const target = deleteTarget.value
+  if (!target || deletingSafety.value || busy.value) return
+  deletingSafety.value = true
+  safetyError.value = ''
+  try {
+    await deleteSafetyBackup(target.name)
+    if (unmounted) return
+    safetyItems.value = safetyItems.value.filter(item => item.name !== target.name)
+    deleteTarget.value = null
+    toast.show('已删除服务器回退备份', 'success')
+  } catch (cause) {
+    if (!unmounted) {
+      safetyError.value = errorMessage(cause)
+      deleteTarget.value = null
+    }
+  } finally {
+    if (!unmounted) deletingSafety.value = false
+  }
+}
+
+onMounted(() => {
+  void loadSafetyBackups()
+})
+
 onBeforeUnmount(() => {
+  unmounted = true
   if (canCancel.value) activeController?.abort()
   if (preview.value && !busy.value) {
     void cancelBackupPreview(preview.value.confirmation).catch(() => {})
@@ -309,13 +415,21 @@ async function download() {
   }
   startTracking('export', 'exporting')
   const blob = await exportBackup(password.value, adminPassword.value, {
+    includeHistory: includeHistory.value,
     signal: activeController?.signal,
+    onProgress({ loaded, total, percent }) {
+      if (phase.value === 'exporting') {
+        phase.value = 'downloading'
+        startedAt = Date.now()
+        lastSampleAt = startedAt
+        lastSampleBytes = 0
+        uploadSpeedBps.value = 0
+      }
+      if (phase.value !== 'downloading') return
+      recordTransferProgress(loaded, total, percent, 0)
+    },
   })
-  const link = document.createElement('a')
-  link.href = window.URL.createObjectURL(blob)
-  link.download = `vps-node-${new Date().toISOString().replace(/[:.]/g, '-')}.vnbak`
-  link.click()
-  window.setTimeout(() => window.URL.revokeObjectURL(link.href), 60_000)
+  triggerBlobDownload(blob, `vps-node-${new Date().toISOString().replace(/[:.]/g, '-')}.vnbak`)
   password.value = ''
   repeatedPassword.value = ''
   toast.show('已开始下载加密备份', 'success')
@@ -380,7 +494,10 @@ async function restore() {
       if (!keepPreview) clearPreview(false)
     }
   })
-  if (safetyPath) emit('restored', safetyPath)
+  if (safetyPath) {
+    emit('restored', safetyPath)
+    void loadSafetyBackups()
+  }
 }
 </script>
 
@@ -567,6 +684,24 @@ async function restore() {
         </p>
       </div>
       <div
+        v-if="mode === 'export'"
+        class="field"
+      >
+        <div class="history-toggle">
+          <div class="history-copy">
+            <span class="history-title">包含历史流量、访问与检测记录</span>
+            <span class="history-sub">
+              关闭后仅导出用户、节点、服务器、订阅、分流与 WARP 等核心配置，文件更小
+            </span>
+          </div>
+          <ToggleSwitch
+            v-model="includeHistory"
+            :disabled="busy"
+            label="包含历史流量、访问与检测记录"
+          />
+        </div>
+      </div>
+      <div
         v-if="mode === 'export' || preview"
         class="field"
       >
@@ -594,7 +729,7 @@ async function restore() {
           </div>
           <div class="progress-head-right">
             <span
-              v-if="phase === 'uploading'"
+              v-if="isDeterminate"
               class="progress-badge num"
             >{{ formattedPercent }}</span>
             <span
@@ -617,21 +752,21 @@ async function restore() {
           :aria-label="progressTitle"
           :aria-valuemin="0"
           :aria-valuemax="100"
-          :aria-valuenow="phase === 'uploading' ? Math.round(uploadPercent) : undefined"
+          :aria-valuenow="isDeterminate ? Math.round(uploadPercent) : undefined"
         >
           <div
             class="progress-fill"
             :class="{
-              'is-indeterminate': phase !== 'uploading',
+              'is-indeterminate': !isDeterminate,
               'is-danger': operation === 'restore' && phase === 'processing',
             }"
-            :style="phase === 'uploading' ? { width: `${uploadPercent}%` } : undefined"
+            :style="isDeterminate ? { width: `${uploadPercent}%` } : undefined"
           />
         </div>
         <div class="progress-meta">
           <span class="progress-detail">{{ progressDetail }}</span>
           <span
-            v-if="phase === 'uploading' && uploadStats"
+            v-if="(phase === 'uploading' || phase === 'downloading') && uploadStats"
             class="progress-stats num"
           >{{ uploadStats }}</span>
         </div>
@@ -676,6 +811,107 @@ async function restore() {
         </button>
       </div>
     </form>
+    <div class="safety-section">
+      <div class="safety-head">
+        <div class="safety-head-copy">
+          <h3 class="safety-title">
+            服务器回退备份
+          </h3>
+          <span
+            v-if="safetyItems.length"
+            class="safety-summary num"
+          >
+            {{ safetyItems.length }} 份 · 共 {{ formatBytes(safetyTotalBytes) }}
+          </span>
+        </div>
+        <button
+          type="button"
+          class="btn secondary small"
+          :disabled="loadingSafety || busy"
+          @click="loadSafetyBackups"
+        >
+          <RefreshCw
+            :size="13"
+            :class="{ 'is-spinning': loadingSafety }"
+          />
+          刷新
+        </button>
+      </div>
+      <p class="safety-desc">
+        每次执行覆盖恢复前，面板会自动把当前数据加密保存在服务器；请使用对应恢复时上传文件的备份密码解锁。
+      </p>
+      <ErrorBanner
+        :message="safetyError"
+        @dismiss="safetyError = ''"
+      />
+      <div
+        v-if="loadingSafety && !safetyItems.length"
+        class="safety-empty"
+      >
+        <LoadingSpinner size="sm" />
+        <span>正在读取回退备份列表…</span>
+      </div>
+      <p
+        v-else-if="!safetyItems.length"
+        class="safety-empty"
+      >
+        暂无服务器回退备份。执行一次「从备份恢复」后会自动生成。
+      </p>
+      <ul
+        v-else
+        class="safety-list"
+      >
+        <li
+          v-for="item in safetyItems"
+          :key="item.name"
+          class="safety-item"
+        >
+          <span
+            class="file-icon"
+            aria-hidden="true"
+          >
+            <FileArchive :size="16" />
+          </span>
+          <div class="safety-meta">
+            <span
+              class="safety-name mono"
+              :title="item.name"
+            >{{ item.name }}</span>
+            <span class="safety-sub num">
+              {{ formatBytes(item.size) }} · {{ formatDateTime(item.created_at) }}
+            </span>
+          </div>
+          <div class="safety-actions">
+            <button
+              type="button"
+              class="btn secondary small"
+              :disabled="Boolean(downloadingSafety) || deletingSafety"
+              @click="downloadSafety(item)"
+            >
+              <LoadingSpinner
+                v-if="downloadingSafety === item.name"
+                size="sm"
+              />
+              <Download
+                v-else
+                :size="13"
+              />
+              下载
+            </button>
+            <button
+              type="button"
+              class="file-remove"
+              title="删除回退备份"
+              aria-label="删除回退备份"
+              :disabled="busy || deletingSafety || downloadingSafety === item.name"
+              @click="deleteTarget = item"
+            >
+              <Trash2 :size="14" />
+            </button>
+          </div>
+        </li>
+      </ul>
+    </div>
     <ConfirmDialog
       :open="confirming"
       title="确认覆盖全部业务数据？"
@@ -685,6 +921,16 @@ async function restore() {
       :loading="busy"
       @confirm="restore"
       @cancel="!busy && (confirming = false)"
+    />
+    <ConfirmDialog
+      :open="Boolean(deleteTarget)"
+      title="确认删除服务器回退备份？"
+      :message="`将永久删除服务器上的 ${deleteTarget?.name ?? ''}（${formatBytes(deleteTarget?.size ?? 0)}），删除后无法恢复。建议先下载留存。`"
+      confirm-text="确认删除"
+      danger
+      :loading="deletingSafety"
+      @confirm="confirmDeleteSafety"
+      @cancel="!deletingSafety && (deleteTarget = null)"
     />
   </section>
 </template>
@@ -1016,10 +1262,159 @@ async function restore() {
   }
 }
 
+.history-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-muted);
+}
+
+.history-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.history-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+  line-height: 1.4;
+}
+
+.history-sub {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}
+
+.safety-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+  padding-top: 20px;
+  border-top: 1px solid var(--color-border);
+}
+
+.safety-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.safety-head-copy {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.safety-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.safety-summary {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.safety-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+}
+
+.safety-empty {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+}
+
+.safety-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.safety-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.safety-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.safety-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.safety-sub {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.safety-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.is-spinning {
+  animation: backup-spin 0.9s linear infinite;
+}
+
+@keyframes backup-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .progress-fill.is-indeterminate {
     width: 100%;
     opacity: 0.65;
+    animation: none;
+  }
+
+  .is-spinning {
     animation: none;
   }
 }

@@ -29,6 +29,12 @@ export interface UploadProgress {
   percent: number
 }
 
+export type DownloadProgress = UploadProgress
+
+export interface DownloadOptions extends RequestOptions {
+  onProgress?: (progress: DownloadProgress) => void
+}
+
 export interface UploadOptions {
   query?: Query
   authRedirect?: boolean
@@ -206,14 +212,89 @@ export function requestUpload<T>(
   })
 }
 
-export async function requestBlob(path: string, options: RequestOptions): Promise<Blob> {
-  const response = await send(path, options)
-  if (response.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream') {
-    throw new ApiError(response.status, 'bad_response', '下载文件格式错误')
+export async function requestBlob(path: string, options: DownloadOptions): Promise<Blob> {
+  if (!options.onProgress || typeof XMLHttpRequest === 'undefined') {
+    const response = await send(path, options)
+    if (response.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream') {
+      throw new ApiError(response.status, 'bad_response', '下载文件格式错误')
+    }
+    const file = await response.blob().catch(() => null)
+    if (!file?.size) throw new ApiError(response.status, 'bad_response', '下载文件读取失败')
+    return file
   }
-  const file = await response.blob().catch(() => null)
-  if (!file?.size) throw new ApiError(response.status, 'bad_response', '下载文件读取失败')
-  return file
+  if (options.signal?.aborted) {
+    throw new ApiError(0, 'aborted', '已取消操作')
+  }
+
+  return new Promise<Blob>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    const onAbort = () => xhr.abort()
+    const cleanup = () => options.signal?.removeEventListener('abort', onAbort)
+
+    options.signal?.addEventListener('abort', onAbort, { once: true })
+    xhr.open(options.method ?? 'GET', buildUrl(path, options.query))
+    xhr.withCredentials = true
+    xhr.responseType = 'blob'
+
+    let payloadBody: FormData | string | null = null
+    if (options.body instanceof FormData) {
+      payloadBody = options.body
+    } else if (options.body !== undefined) {
+      payloadBody = JSON.stringify(options.body)
+      xhr.setRequestHeader('Content-Type', 'application/json')
+    }
+
+    xhr.onprogress = event => {
+      if (xhr.status < 200 || xhr.status >= 300) return
+      const total = event.lengthComputable && event.total > 0 ? event.total : 0
+      const percent = total > 0 ? Math.min(100, (event.loaded / total) * 100) : 0
+      options.onProgress?.({ loaded: event.loaded, total, percent })
+    }
+
+    xhr.onload = () => {
+      cleanup()
+      const blob = xhr.response instanceof Blob ? xhr.response : null
+      if (xhr.status < 200 || xhr.status >= 300) {
+        const readErr = blob ? blob.text().catch(() => '') : Promise.resolve('')
+        void readErr.then(text => {
+          let payload: unknown
+          try {
+            payload = text ? JSON.parse(text) : undefined
+          } catch {
+            payload = undefined
+          }
+          reject(createHttpError(xhr.status, payload, options.authRedirect))
+        })
+        return
+      }
+      if (xhr.getResponseHeader('Content-Type')?.split(';')[0] !== 'application/octet-stream') {
+        reject(new ApiError(xhr.status, 'bad_response', '下载文件格式错误'))
+        return
+      }
+      if (!blob?.size) {
+        reject(new ApiError(xhr.status, 'bad_response', '下载文件读取失败'))
+        return
+      }
+      resolve(blob)
+    }
+
+    xhr.onerror = () => {
+      cleanup()
+      reject(new ApiError(0, 'network_error', '网络连接失败，请稍后重试'))
+    }
+
+    xhr.ontimeout = () => {
+      cleanup()
+      reject(new ApiError(0, 'network_error', '请求超时，请稍后重试'))
+    }
+
+    xhr.onabort = () => {
+      cleanup()
+      reject(new ApiError(0, 'aborted', '已取消操作'))
+    }
+
+    xhr.send(payloadBody)
+  })
 }
 
 export function errorMessage(error: unknown): string {

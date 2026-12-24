@@ -140,13 +140,16 @@ func (operations *backupOperations) discardPendingForSession(adminID int64, sess
 }
 
 func (handler *Handler) registerBackupRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/backups/export", handler.backupRoute(handler.exportBackup))
-	mux.HandleFunc("POST /api/backups/preview", handler.backupRoute(handler.previewBackup))
-	mux.HandleFunc("DELETE /api/backups/preview", handler.backupRoute(handler.cancelPreviewBackup))
-	mux.HandleFunc("POST /api/backups/restore", handler.backupRoute(handler.restoreBackup))
+	mux.HandleFunc("POST /api/backups/export", handler.backupRoute(handler.exportBackup, true))
+	mux.HandleFunc("POST /api/backups/preview", handler.backupRoute(handler.previewBackup, true))
+	mux.HandleFunc("DELETE /api/backups/preview", handler.backupRoute(handler.cancelPreviewBackup, true))
+	mux.HandleFunc("POST /api/backups/restore", handler.backupRoute(handler.restoreBackup, true))
+	mux.HandleFunc("GET /api/backups/safety", handler.backupRoute(handler.listSafetyBackups, false))
+	mux.HandleFunc("GET /api/backups/safety/{name}", handler.backupRoute(handler.downloadSafetyBackup, false))
+	mux.HandleFunc("DELETE /api/backups/safety/{name}", handler.backupRoute(handler.deleteSafetyBackup, true))
 }
 
-func (handler *Handler) backupRoute(next func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
+func (handler *Handler) backupRoute(next func(http.ResponseWriter, *http.Request) error, exclusive bool) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store")
 		if !adminauth.SameOriginRequest(request) {
@@ -170,11 +173,13 @@ func (handler *Handler) backupRoute(next func(http.ResponseWriter, *http.Request
 			writeErr(writer, err)
 			return
 		}
-		if !handler.backups.busy.TryLock() {
-			writeErr(writer, errConflict("已有备份或恢复操作正在进行"))
-			return
+		if exclusive {
+			if !handler.backups.busy.TryLock() {
+				writeErr(writer, errConflict("已有备份或恢复操作正在进行"))
+				return
+			}
+			defer handler.backups.busy.Unlock()
 		}
-		defer handler.backups.busy.Unlock()
 		adminauth.SetSessionCookie(writer, cookie.Value, handler.cookieSecure(request), handler.sessions.TTL)
 		ctx := context.WithValue(request.Context(), ctxKeyAdminID, adminID)
 		ctx = context.WithValue(ctx, ctxKeySessionHash, adminauth.HashToken(cookie.Value))
@@ -246,8 +251,9 @@ func validateBackupPassword(password string) error {
 
 func (handler *Handler) exportBackup(writer http.ResponseWriter, request *http.Request) error {
 	var credentials struct {
-		Password      string `json:"password"`
-		AdminPassword string `json:"admin_password"`
+		Password       string `json:"password"`
+		AdminPassword  string `json:"admin_password"`
+		IncludeHistory *bool  `json:"include_history"`
 	}
 	if err := decodeJSON(writer, request, &credentials); err != nil {
 		return err
@@ -261,12 +267,16 @@ func (handler *Handler) exportBackup(writer http.ResponseWriter, request *http.R
 	if credentials.Password == credentials.AdminPassword {
 		return errValidation("请使用独立的备份密码")
 	}
+	includeHistory := true
+	if credentials.IncludeHistory != nil {
+		includeHistory = *credentials.IncludeHistory
+	}
 	file, err := handler.backups.temporaryFile()
 	if err != nil {
 		return err
 	}
 	defer discardBackup(file)
-	if err := handler.writeBackup(request.Context(), file, credentials.Password); err != nil {
+	if err := handler.writeBackupWithOptions(request.Context(), file, credentials.Password, backup.ExportOptions{IncludeHistory: includeHistory}); err != nil {
 		return err
 	}
 	stat, err := file.Stat()
@@ -368,17 +378,12 @@ func (handler *Handler) restoreBackup(writer http.ResponseWriter, request *http.
 		return err
 	}
 	defer file.Close()
-	if _, err := backup.Preview(ctx, file, payload.Password); err != nil {
+	snapshot, err := backup.Open(ctx, file, payload.Password)
+	if err != nil {
 		return err
 	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	path, err := handler.replaceBusinessData(ctx, backupUpload{
-		file:     file,
-		digest:   pending.digest,
-		password: payload.Password,
-	})
+	defer snapshot.Close()
+	path, err := handler.replaceBusinessData(ctx, snapshot, payload.Password)
 	if err != nil {
 		return err
 	}
@@ -386,7 +391,56 @@ func (handler *Handler) restoreBackup(writer http.ResponseWriter, request *http.
 	return nil
 }
 
-func (handler *Handler) replaceBusinessData(ctx context.Context, upload backupUpload) (string, error) {
+func (handler *Handler) listSafetyBackups(writer http.ResponseWriter, _ *http.Request) error {
+	items, err := handler.backups.listSafetyBackups()
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(writer, http.StatusOK, map[string]any{"items": items})
+	return nil
+}
+
+func (handler *Handler) downloadSafetyBackup(writer http.ResponseWriter, request *http.Request) error {
+	name := request.PathValue("name")
+	path, info, err := handler.backups.safetyBackupPath(name)
+	if err != nil {
+		return err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errNotFound("回退备份不存在")
+		}
+		return err
+	}
+	defer file.Close()
+	writer.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	writer.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	writer.Header().Set("Content-Type", "application/octet-stream")
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
+	if _, err := io.Copy(writer, file); err != nil {
+		handler.logger.Warn("safety backup download interrupted")
+	}
+	return nil
+}
+
+func (handler *Handler) deleteSafetyBackup(writer http.ResponseWriter, request *http.Request) error {
+	name := request.PathValue("name")
+	path, _, err := handler.backups.safetyBackupPath(name)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errNotFound("回退备份不存在")
+		}
+		return err
+	}
+	writer.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (handler *Handler) replaceBusinessData(ctx context.Context, snapshot *backup.Snapshot, password string) (string, error) {
 	handler.events.close()
 	handler.repo.Maintenance.Lock()
 	defer handler.repo.Maintenance.Unlock()
@@ -398,11 +452,11 @@ func (handler *Handler) replaceBusinessData(ctx context.Context, upload backupUp
 	if !valid {
 		return "", errUnauthorized("管理员会话已失效")
 	}
-	path, err := handler.safetyBackup(ctx, upload.password)
+	path, err := handler.safetyBackup(ctx, password)
 	if err != nil {
 		return "", errInternal("无法保存并校验恢复前的自动备份，未覆盖数据。请检查空间、权限及现有凭据")
 	}
-	identity, err := backup.Restore(ctx, handler.db, handler.appKey, upload.file, upload.password)
+	identity, err := snapshot.Restore(ctx, handler.db, handler.appKey)
 	if err != nil {
 		return "", err
 	}

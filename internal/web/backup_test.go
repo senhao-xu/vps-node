@@ -70,7 +70,7 @@ func previewBackup(test *testing.T, panel *testEnv, cookie *http.Cookie, archive
 	test.Helper()
 	preview := backupUpload(test, panel, cookie, archive, "preview", map[string]string{"password": backupPassword}, http.StatusOK)
 	counts := preview["counts"].(map[string]any)
-	if counts["users"] != float64(1) || preview["format_version"] != float64(1) || preview["panel_version"] == nil {
+	if counts["users"] != float64(1) || preview["format_version"] != float64(2) || preview["panel_version"] == nil {
 		test.Fatal("missing backup metadata or incorrect user count")
 	}
 	for _, key := range []string{"admins", "admin_sessions", "online_devices"} {
@@ -134,14 +134,19 @@ func TestBackupAdminBoundary(test *testing.T) {
 		{"POST", "/api/backups/preview"},
 		{"DELETE", "/api/backups/preview"},
 		{"POST", "/api/backups/restore"},
+		{"GET", "/api/backups/safety"},
+		{"GET", "/api/backups/safety/before-restore-20260101-000000-TEST.vnbak"},
+		{"DELETE", "/api/backups/safety/before-restore-20260101-000000-TEST.vnbak"},
 	} {
 		response, _ := panel.do(test, endpoint.method, endpoint.path, nil, nil)
 		if response.StatusCode != http.StatusUnauthorized {
 			test.Fatalf("anonymous %s %s: %d", endpoint.method, endpoint.path, response.StatusCode)
 		}
-		response, _ = panel.doWithHeaders(test, endpoint.method, endpoint.path, nil, cookie, map[string]string{"Origin": "https://foreign.example.org"})
-		if response.StatusCode != http.StatusForbidden {
-			test.Fatalf("cross-site %s %s: %d", endpoint.method, endpoint.path, response.StatusCode)
+		if endpoint.method != "GET" {
+			response, _ = panel.doWithHeaders(test, endpoint.method, endpoint.path, nil, cookie, map[string]string{"Origin": "https://foreign.example.org"})
+			if response.StatusCode != http.StatusForbidden {
+				test.Fatalf("cross-site %s %s: %d", endpoint.method, endpoint.path, response.StatusCode)
+			}
 		}
 	}
 	for _, rejected := range []struct {
@@ -437,5 +442,102 @@ func TestBackupExportSucceedsAfterDeletingReferencedExitServer(t *testing.T) {
 	}, cookie)
 	if resp.StatusCode != http.StatusOK || len(body) == 0 {
 		t.Fatalf("backup export after deleting referenced exit server: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestBackupExportWithoutHistoryAndSafetyManagement(t *testing.T) {
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	env := newTestEnvWithOptions(t, func(options *web.Options) { options.BackupDir = backupDir })
+	cookie := env.login(t)
+
+	// Empty list before any restore.
+	resp, body := env.do(t, "GET", "/api/backups/safety", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list empty safety backups: %d %s", resp.StatusCode, body)
+	}
+	if items := jsonMap(t, body)["items"].([]any); len(items) != 0 {
+		t.Fatalf("expected 0 safety backups, got %d", len(items))
+	}
+
+	serverID := env.seedServer(t, "srv-history")
+	nodeID := seedSSNode(t, env, cookie, serverID, "ss-node", 8388)
+	resp, userBody := env.do(t, "POST", "/api/users", map[string]any{
+		"username": "history-user", "node_ids": []int64{nodeID},
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create user: %d %s", resp.StatusCode, userBody)
+	}
+	userID := int64(jsonMap(t, userBody)["id"].(float64))
+	if _, err := env.db.Exec(`INSERT INTO traffic_records(user_id,node_id,server_id,u,d,created_at) VALUES(?,?,?,100,200,86401)`, userID, nodeID, serverID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Export without history omits traffic_records while keeping users/servers/nodes.
+	resp, archive := env.do(t, "POST", "/api/backups/export", map[string]any{
+		"admin_password":  testAdminPass,
+		"password":        backupPassword,
+		"include_history": false,
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("export without history: %d", resp.StatusCode)
+	}
+	preview := backupUpload(t, env, cookie, archive, "preview", map[string]string{"password": backupPassword}, http.StatusOK)
+	counts := preview["counts"].(map[string]any)
+	if counts["users"] != float64(1) || counts["traffic_records"] != float64(0) {
+		t.Fatalf("unexpected counts without history: %+v", counts)
+	}
+
+	// Restore creates a safety backup; verify listing, download, symlink rejection, and deletion.
+	result := restoreBackup(t, env, cookie, preview["confirmation"].(string), http.StatusOK)
+	safetyName := filepath.Base(result["safety_backup"].(string))
+
+	// Plant a symlink and an unrelated file in backupDir: neither may be listed, downloaded, or deleted.
+	symlinkName := "before-restore-20260101-000000-SYMLINK.vnbak"
+	if err := os.Symlink(result["safety_backup"].(string), filepath.Join(backupDir, symlinkName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, "other.vnbak"), []byte("ignore"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, body = env.do(t, "GET", "/api/backups/safety", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list safety backups: %d %s", resp.StatusCode, body)
+	}
+	items := jsonMap(t, body)["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["name"] != safetyName {
+		t.Fatalf("expected only %s, got %+v", safetyName, items)
+	}
+
+	for _, bad := range []string{"other.vnbak", symlinkName, "before-restore-missing.vnbak"} {
+		resp, _ = env.do(t, "GET", "/api/backups/safety/"+bad, nil, cookie)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("download %s: got %d, want 404", bad, resp.StatusCode)
+		}
+		resp, _ = env.do(t, "DELETE", "/api/backups/safety/"+bad, nil, cookie)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("delete %s: got %d, want 404", bad, resp.StatusCode)
+		}
+	}
+
+	resp, downloaded := env.do(t, "GET", "/api/backups/safety/"+safetyName, nil, cookie)
+	diskBytes, err := os.ReadFile(result["safety_backup"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/octet-stream" || downloaded != string(diskBytes) {
+		t.Fatalf("download safety backup mismatch: status=%d len=%d want=%d", resp.StatusCode, len(downloaded), len(diskBytes))
+	}
+
+	resp, _ = env.do(t, "DELETE", "/api/backups/safety/"+safetyName, nil, cookie)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete safety backup: got %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(result["safety_backup"].(string)); !os.IsNotExist(err) {
+		t.Fatalf("safety backup still exists after delete: %v", err)
+	}
+	resp, body = env.do(t, "GET", "/api/backups/safety", nil, cookie)
+	if len(jsonMap(t, body)["items"].([]any)) != 0 {
+		t.Fatalf("expected 0 safety backups after delete, got %s", body)
 	}
 }

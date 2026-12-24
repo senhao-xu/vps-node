@@ -385,6 +385,12 @@ export type BackupRestoreResult = {
   safety_backup: string
 }
 
+export type SafetyBackupItem = {
+  name: string
+  size: number
+  created_at: string
+}
+
 export type Settings = {
   retention_aggregate_days: number
   retention_visit_days: number

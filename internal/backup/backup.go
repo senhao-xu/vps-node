@@ -3,6 +3,7 @@ package backup
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -20,12 +21,18 @@ import (
 )
 
 const (
-	MaxBytes        = 1 << 30
-	maxRecord       = 8 << 20
-	workFactor      = 16
-	formatVersion   = 1
-	identitySetting = "backup.identity_key"
+	MaxBytes          = 1 << 30
+	maxPlaintextBytes = 2 << 30
+	maxRecord         = 8 << 20
+	workFactor        = 16
+	formatVersion     = 2
+	legacyFormat      = 1
+	identitySetting   = "backup.identity_key"
 )
+
+type ExportOptions struct {
+	IncludeHistory bool
+}
 
 var (
 	ErrTooLarge = errors.New("backup size limit exceeded")
@@ -104,6 +111,10 @@ func (writer *boundedWriter) Write(data []byte) (int, error) {
 }
 
 func Export(ctx context.Context, database *sql.DB, appKey, identityKey []byte, panelVersion, password string, output io.Writer) error {
+	return ExportWithOptions(ctx, database, appKey, identityKey, panelVersion, password, output, ExportOptions{IncludeHistory: true})
+}
+
+func ExportWithOptions(ctx context.Context, database *sql.DB, appKey, identityKey []byte, panelVersion, password string, output io.Writer, options ExportOptions) error {
 	if len(appKey) != 32 || len(identityKey) != 32 || len(panelVersion) > 256 {
 		return ErrInvalid
 	}
@@ -116,6 +127,8 @@ func Export(ctx context.Context, database *sql.DB, appKey, identityKey []byte, p
 	if err != nil {
 		return err
 	}
+	compressed := gzip.NewWriter(stream)
+	plainOut := &boundedWriter{output: compressed, remaining: maxPlaintextBytes}
 	tables, err := catalog()
 	if err != nil {
 		return err
@@ -136,27 +149,178 @@ func Export(ctx context.Context, database *sql.DB, appKey, identityKey []byte, p
 		Format: "vps-node", FormatVersion: formatVersion, SchemaVersion: db.SchemaVersion,
 		PanelVersion: panelVersion, CreatedAt: time.Now().UTC(), Identity: identityKey, Sequences: sequences,
 	}
-	encoder := json.NewEncoder(stream)
+	encoder := json.NewEncoder(plainOut)
 	if err := encoder.Encode(manifest); err != nil {
 		return err
 	}
 	for _, table := range tables {
-		if err := table.export(ctx, transaction, appKey, stream); err != nil {
+		if !options.IncludeHistory && table.isHistory() {
+			if err := table.exportEmpty(plainOut); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := table.export(ctx, transaction, appKey, plainOut); err != nil {
 			return err
 		}
 	}
 	if err := transaction.Commit(); err != nil {
 		return err
 	}
+	if err := compressed.Close(); err != nil {
+		return err
+	}
 	return stream.Close()
 }
 
-func Preview(ctx context.Context, input io.Reader, password string) (Info, error) {
-	info, _, err := readSnapshot(ctx, input, password, nil, nil)
-	return info, err
+// Snapshot holds an opened, header-verified backup stream ready for a single
+// pass of preview or restore without repeating Scrypt key derivation.
+type Snapshot struct {
+	limited      *io.LimitedReader
+	buffered     *bufio.Reader
+	gzReader     *gzip.Reader
+	plainLimited *io.LimitedReader
+	scanner      *bufio.Scanner
+	manifest     header
+	consumed     bool
 }
 
-func Restore(ctx context.Context, database *sql.DB, appKey []byte, input io.Reader, password string) ([]byte, error) {
+func (s *Snapshot) Close() error {
+	if s.gzReader != nil {
+		err := s.gzReader.Close()
+		s.gzReader = nil
+		return err
+	}
+	return nil
+}
+
+func Open(ctx context.Context, input io.Reader, password string) (*Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	identity, err := age.NewScryptIdentity(password)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	identity.SetMaxWorkFactor(workFactor)
+	limited := &io.LimitedReader{R: input, N: 4096}
+	stream, err := age.Decrypt(limited, identity)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	limited.N += MaxBytes + 1 - 4096
+	buffered := bufio.NewReaderSize(stream, 64<<10)
+	magic, _ := buffered.Peek(2)
+	isGzip := len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b
+	var (
+		plainReader io.Reader = buffered
+		gzReader    *gzip.Reader
+	)
+	if isGzip {
+		gzReader, err = gzip.NewReader(buffered)
+		if err != nil {
+			return nil, ErrInvalid
+		}
+		plainReader = gzReader
+	}
+	plainLimited := &io.LimitedReader{R: plainReader, N: maxPlaintextBytes + 1}
+	scanner := bufio.NewScanner(plainLimited)
+	scanner.Buffer(make([]byte, 64<<10), maxRecord)
+	closeOnErr := func(cause error) (*Snapshot, error) {
+		if gzReader != nil {
+			_ = gzReader.Close()
+		}
+		return nil, cause
+	}
+	var manifest header
+	if !scanner.Scan() || len(scanner.Bytes()) > 4096 || !json.Valid(scanner.Bytes()) {
+		if limited.N == 0 || plainLimited.N == 0 {
+			return closeOnErr(ErrTooLarge)
+		}
+		return closeOnErr(ErrInvalid)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(scanner.Bytes()))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&manifest) != nil || manifest.Format != "vps-node" {
+		return closeOnErr(ErrInvalid)
+	}
+	expectedFormat := legacyFormat
+	if isGzip {
+		expectedFormat = formatVersion
+	}
+	if manifest.FormatVersion != expectedFormat || manifest.SchemaVersion != db.SchemaVersion {
+		return closeOnErr(&IncompatibleVersionError{
+			FormatVersion:  manifest.FormatVersion,
+			SchemaVersion:  manifest.SchemaVersion,
+			ExpectedFormat: formatVersion,
+			ExpectedSchema: db.SchemaVersion,
+		})
+	}
+	if len(manifest.Identity) != 32 || len(manifest.PanelVersion) > 256 || manifest.CreatedAt.IsZero() || !validSequences(manifest.Sequences) {
+		return closeOnErr(ErrInvalid)
+	}
+	return &Snapshot{
+		limited:      limited,
+		buffered:     buffered,
+		gzReader:     gzReader,
+		plainLimited: plainLimited,
+		scanner:      scanner,
+		manifest:     manifest,
+	}, nil
+}
+
+func (s *Snapshot) consume(ctx context.Context, transaction *sql.Tx, appKey []byte) (Info, error) {
+	if s.consumed {
+		return Info{}, ErrInvalid
+	}
+	s.consumed = true
+	tables, err := catalog()
+	if err != nil {
+		return Info{}, err
+	}
+	if transaction != nil {
+		if err := clearBusiness(ctx, transaction, tables); err != nil {
+			return Info{}, err
+		}
+	}
+	counts := make(map[string]int64, len(tables))
+	for _, table := range tables {
+		count, err := table.read(ctx, transaction, appKey, s.scanner)
+		if s.limited.N == 0 || s.plainLimited.N == 0 || errors.Is(s.scanner.Err(), bufio.ErrTooLong) {
+			return Info{}, ErrTooLarge
+		}
+		if err != nil {
+			return Info{}, err
+		}
+		counts[table.name] = count
+	}
+	if s.scanner.Scan() || s.scanner.Err() != nil || s.limited.N == 0 || s.plainLimited.N == 0 {
+		if s.limited.N == 0 || s.plainLimited.N == 0 {
+			return Info{}, ErrTooLarge
+		}
+		return Info{}, ErrInvalid
+	}
+	if s.gzReader != nil {
+		err := s.gzReader.Close()
+		s.gzReader = nil
+		if err != nil {
+			return Info{}, ErrInvalid
+		}
+		var trailing [1]byte
+		n, err := s.buffered.Read(trailing[:])
+		if n != 0 || (err != nil && !errors.Is(err, io.EOF)) {
+			return Info{}, ErrInvalid
+		}
+	}
+	return Info{
+		FormatVersion: s.manifest.FormatVersion,
+		PanelVersion:  s.manifest.PanelVersion,
+		CreatedAt:     s.manifest.CreatedAt,
+		Counts:        counts,
+	}, nil
+}
+
+func (s *Snapshot) Restore(ctx context.Context, database *sql.DB, appKey []byte) ([]byte, error) {
 	if len(appKey) != 32 {
 		return nil, ErrInvalid
 	}
@@ -166,12 +330,11 @@ func Restore(ctx context.Context, database *sql.DB, appKey []byte, input io.Read
 		if err := transaction.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision),0) FROM server_revisions`).Scan(&previous); err != nil {
 			return err
 		}
-		_, manifest, err := readSnapshot(ctx, input, password, transaction, appKey)
-		if err != nil {
+		if _, err := s.consume(ctx, transaction, appKey); err != nil {
 			return err
 		}
-		identity = manifest.Identity
-		return finalize(ctx, transaction, appKey, manifest, previous)
+		identity = s.manifest.Identity
+		return finalize(ctx, transaction, appKey, s.manifest, previous)
 	})
 	if err != nil {
 		return nil, err
@@ -179,65 +342,23 @@ func Restore(ctx context.Context, database *sql.DB, appKey []byte, input io.Read
 	return identity, nil
 }
 
-func readSnapshot(ctx context.Context, input io.Reader, password string, transaction *sql.Tx, appKey []byte) (Info, header, error) {
-	if err := ctx.Err(); err != nil {
-		return Info{}, header{}, err
-	}
-	identity, err := age.NewScryptIdentity(password)
+func Preview(ctx context.Context, input io.Reader, password string) (Info, error) {
+	snapshot, err := Open(ctx, input, password)
 	if err != nil {
-		return Info{}, header{}, ErrInvalid
+		return Info{}, err
 	}
-	identity.SetMaxWorkFactor(workFactor)
-	limited := &io.LimitedReader{R: input, N: 4096}
-	stream, err := age.Decrypt(limited, identity)
+	defer snapshot.Close()
+	return snapshot.consume(ctx, nil, nil)
+}
+
+func Restore(ctx context.Context, database *sql.DB, appKey []byte, input io.Reader, password string) ([]byte, error) {
+	if len(appKey) != 32 {
+		return nil, ErrInvalid
+	}
+	snapshot, err := Open(ctx, input, password)
 	if err != nil {
-		return Info{}, header{}, ErrInvalid
+		return nil, err
 	}
-	limited.N += MaxBytes + 1 - 4096
-	scanner := bufio.NewScanner(stream)
-	scanner.Buffer(make([]byte, 64<<10), maxRecord)
-	var manifest header
-	if !scanner.Scan() || len(scanner.Bytes()) > 4096 || !json.Valid(scanner.Bytes()) {
-		return Info{}, header{}, ErrInvalid
-	}
-	decoder := json.NewDecoder(bytes.NewReader(scanner.Bytes()))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&manifest) != nil || manifest.Format != "vps-node" {
-		return Info{}, header{}, ErrInvalid
-	}
-	if manifest.FormatVersion != formatVersion || manifest.SchemaVersion != db.SchemaVersion {
-		return Info{}, header{}, &IncompatibleVersionError{
-			FormatVersion:  manifest.FormatVersion,
-			SchemaVersion:  manifest.SchemaVersion,
-			ExpectedFormat: formatVersion,
-			ExpectedSchema: db.SchemaVersion,
-		}
-	}
-	if len(manifest.Identity) != 32 || len(manifest.PanelVersion) > 256 || manifest.CreatedAt.IsZero() || !validSequences(manifest.Sequences) {
-		return Info{}, header{}, ErrInvalid
-	}
-	tables, err := catalog()
-	if err != nil {
-		return Info{}, header{}, err
-	}
-	if transaction != nil {
-		if err := clearBusiness(ctx, transaction, tables); err != nil {
-			return Info{}, header{}, err
-		}
-	}
-	counts := make(map[string]int64, len(tables))
-	for _, table := range tables {
-		count, err := table.read(ctx, transaction, appKey, scanner)
-		if limited.N == 0 || errors.Is(scanner.Err(), bufio.ErrTooLong) {
-			return Info{}, header{}, ErrTooLarge
-		}
-		if err != nil {
-			return Info{}, header{}, err
-		}
-		counts[table.name] = count
-	}
-	if scanner.Scan() || scanner.Err() != nil || limited.N == 0 {
-		return Info{}, header{}, ErrInvalid
-	}
-	return Info{FormatVersion: manifest.FormatVersion, PanelVersion: manifest.PanelVersion, CreatedAt: manifest.CreatedAt, Counts: counts}, manifest, nil
+	defer snapshot.Close()
+	return snapshot.Restore(ctx, database, appKey)
 }

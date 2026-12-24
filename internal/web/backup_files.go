@@ -11,22 +11,105 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"vps-node/internal/backup"
 )
 
-type backupUpload struct {
-	file     *os.File
-	digest   string
-	password string
+type safetyBackupItem struct {
+	Name      string    `json:"name"`
+	Size      int64     `json:"size"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 const (
 	transferFilePrefix = ".transfer-"
 	stagedFilePrefix   = ".staged-preview-"
+	safetyFilePrefix   = "before-restore-"
 )
+
+func isValidSafetyBackupName(name string) bool {
+	if len(name) == 0 || len(name) > 128 {
+		return false
+	}
+	if !strings.HasPrefix(name, safetyFilePrefix) || !strings.HasSuffix(name, ".vnbak") {
+		return false
+	}
+	middle := name[len(safetyFilePrefix) : len(name)-len(".vnbak")]
+	if len(middle) == 0 {
+		return false
+	}
+	for i := 0; i < len(middle); i++ {
+		c := middle[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isLetter && !isDigit && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func (operations *backupOperations) safetyBackupPath(name string) (string, os.FileInfo, error) {
+	if operations.directory == "" || !isValidSafetyBackupName(name) {
+		return "", nil, errNotFound("回退备份不存在")
+	}
+	path := filepath.Join(operations.directory, name)
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil, errNotFound("回退备份不存在")
+		}
+		return "", nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, errNotFound("回退备份不存在")
+	}
+	return path, info, nil
+}
+
+func (operations *backupOperations) listSafetyBackups() ([]safetyBackupItem, error) {
+	if operations.directory == "" {
+		return []safetyBackupItem{}, nil
+	}
+	entries, err := os.ReadDir(operations.directory)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []safetyBackupItem{}, nil
+		}
+		return nil, err
+	}
+	items := make([]safetyBackupItem, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !isValidSafetyBackupName(entry.Name()) {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(operations.directory, entry.Name()))
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		items = append(items, safetyBackupItem{
+			Name:      entry.Name(),
+			Size:      info.Size(),
+			CreatedAt: info.ModTime().UTC(),
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].CreatedAt.After(items[j].CreatedAt)
+		}
+		return items[i].Name > items[j].Name
+	})
+	return items, nil
+}
+
+type backupUpload struct {
+	file     *os.File
+	digest   string
+	password string
+}
 
 func (operations *backupOperations) temporaryFile() (*os.File, error) {
 	return operations.createWorkFile(transferFilePrefix)
@@ -161,7 +244,11 @@ func openVerifiedStagedFile(path, expectedDigest string) (*os.File, error) {
 }
 
 func (handler *Handler) writeBackup(ctx context.Context, file *os.File, password string) error {
-	if err := backup.Export(ctx, handler.db, handler.appKey, handler.identityKey, handler.panelVersion, password, file); err != nil {
+	return handler.writeBackupWithOptions(ctx, file, password, backup.ExportOptions{IncludeHistory: true})
+}
+
+func (handler *Handler) writeBackupWithOptions(ctx context.Context, file *os.File, password string, options backup.ExportOptions) error {
+	if err := backup.ExportWithOptions(ctx, handler.db, handler.appKey, handler.identityKey, handler.panelVersion, password, file, options); err != nil {
 		if errors.Is(err, backup.ErrTooLarge) {
 			return err
 		}

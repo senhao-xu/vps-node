@@ -2960,44 +2960,51 @@ function backupSection(context, mocks = {}) {
   const { ApiError } = loadModule('api/http')
   return component(context, 'BackupSection', { safetyBackup: '' }, {
     ApiError,
+    onMounted: fn => fn(),
     onBeforeUnmount: fn => context.after(fn),
     formatBytes: value => `${value} B`,
     useToastStore: () => ({ show() {} }),
     previewBackup: async () => ({ confirmation: 'one-time', expires_at: '2099-01-01T00:00:00Z' }),
     cancelBackupPreview: async () => {},
+    listSafetyBackups: async () => ({ items: [] }),
+    downloadSafetyBackup: async () => new globalThis.Blob(['backup']),
+    deleteSafetyBackup: async () => {},
     ...mocks,
   }, [
-    'mode', 'password', 'repeatedPassword', 'adminPassword', 'file', 'preview',
+    'mode', 'password', 'repeatedPassword', 'adminPassword', 'includeHistory', 'file', 'preview',
     'confirming', 'busy', 'error', 'operation', 'phase', 'uploadPercent',
-    'canCancel', 'cancelOperation', 'submit', 'restore',
+    'canCancel', 'cancelOperation', 'safetyItems', 'deleteTarget', 'confirmDeleteSafety',
+    'submit', 'restore',
   ])
 }
 
 test('backup export accepts short and long independent passwords without trimming', async context => {
   const requests = []
   const ui = backupSection(context, {
-    exportBackup: async (password, adminPassword) => {
-      requests.push([password, adminPassword])
+    exportBackup: async (password, adminPassword, options) => {
+      requests.push([password, adminPassword, options?.includeHistory])
       throw new Error('simulated failure')
     },
   })
+  assert.equal(ui.includeHistory.value, true)
   const password = '密'
   const longPassword = ` ${'🔐'.repeat(65)} `
-  for (const [secret, repeat, admin] of [
-    [password, password, password],
-    [password, 'different password', 'admin'],
-    ['', '', 'admin'],
-    ['   ', '   ', 'admin'],
-    [longPassword, longPassword, 'admin'],
-    [password, password, 'admin'],
+  for (const [secret, repeat, admin, history] of [
+    [password, password, password, true],
+    [password, 'different password', 'admin', true],
+    ['', '', 'admin', true],
+    ['   ', '   ', 'admin', true],
+    [longPassword, longPassword, 'admin', true],
+    [password, password, 'admin', false],
   ]) {
     ui.password.value = secret
     ui.repeatedPassword.value = repeat
     ui.adminPassword.value = admin
+    ui.includeHistory.value = history
     await ui.submit()
     assert.equal(ui.adminPassword.value, '')
   }
-  assert.deepEqual(requests, [[longPassword, 'admin'], [password, 'admin']])
+  assert.deepEqual(requests, [[longPassword, 'admin', true], [password, 'admin', false]])
 })
 
 test('changing files, editing passwords and expiry invalidate backup confirmation', async context => {
@@ -3081,6 +3088,22 @@ test('backup restore requires explicit confirmation, prevents duplicate writes a
   assert.deepEqual(ui.emitted.slice(-2), [['busy', false], ['restored', '/data/backups/recovery.vnbak']])
 })
 
+test('BackupSection loads and deletes server safety backups with confirmation', async context => {
+  const deleted = []
+  const item = { name: 'before-restore-20261224-120000-ABC.vnbak', size: 2048, created_at: '2026-12-24T12:00:00Z' }
+  const ui = backupSection(context, {
+    listSafetyBackups: async () => ({ items: [item] }),
+    deleteSafetyBackup: async name => { deleted.push(name) },
+  })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(ui.safetyItems.value, [item])
+  ui.deleteTarget.value = item
+  await ui.confirmDeleteSafety()
+  assert.deepEqual(deleted, [item.name])
+  assert.deepEqual(ui.safetyItems.value, [])
+  assert.equal(ui.deleteTarget.value, null)
+})
+
 test('backup preview and restore track upload progress, phase transitions and cancel rules', async context => {
   const { ApiError } = loadModule('api/http')
   const toasts = []
@@ -3142,6 +3165,38 @@ test('backup preview and restore track upload progress, phase transitions and ca
   assert.equal(ui.phase.value, 'idle')
 })
 
+test('backup export transitions from exporting to downloading with real progress', async context => {
+  const { ApiError } = loadModule('api/http')
+  let exportOpts
+  const exportPending = deferred()
+  const ui = backupSection(context, {
+    ApiError,
+    exportBackup(_password, _admin, options) {
+      exportOpts = options
+      options.signal.addEventListener('abort', () => {
+        exportPending.reject(new ApiError(0, 'aborted', '已取消操作'))
+      })
+      return exportPending.promise
+    },
+  })
+  ui.password.value = 'backup-pass'
+  ui.repeatedPassword.value = 'backup-pass'
+  ui.adminPassword.value = 'admin-pass'
+
+  const runPromise = ui.submit()
+  assert.equal(ui.operation.value, 'export')
+  assert.equal(ui.phase.value, 'exporting')
+  assert.equal(ui.canCancel.value, true)
+  exportOpts.onProgress({ loaded: 600, total: 1000, percent: 60 })
+  assert.equal(ui.phase.value, 'downloading')
+  assert.equal(ui.uploadPercent.value, 60)
+  assert.equal(ui.canCancel.value, true)
+  ui.cancelOperation()
+  await runPromise
+  assert.equal(ui.phase.value, 'idle')
+  assert.equal(ui.error.value, '')
+})
+
 test('backup API keeps binary downloads and multipart uploads separate from JSON and error envelopes', async context => {
   const requests = []
   const originalWindow = globalThis.window
@@ -3156,18 +3211,25 @@ test('backup API keeps binary downloads and multipart uploads separate from JSON
   const file = new globalThis.File(['ciphertext'], 'sample.vnbak')
   globalThis.fetch = async (url, options) => {
     requests.push({ url, ...options })
-    if (url.endsWith('/export')) {
-      return new globalThis.Response(file, { headers: { 'Content-Type': 'application/octet-stream' } })
-    }
     if (options.method === 'DELETE') {
       return new globalThis.Response(null, { status: 204 })
     }
+    if (url.endsWith('/export') || url.includes('/safety/before-restore-')) {
+      return new globalThis.Response(file, { headers: { 'Content-Type': 'application/octet-stream' } })
+    }
+    if (url.endsWith('/safety')) {
+      return globalThis.Response.json({ items: [{ name: 'before-restore-1.vnbak', size: 10, created_at: '2026-12-24T00:00:00Z' }] })
+    }
     return globalThis.Response.json({})
   }
-  assert.equal(await (await client.exportBackup('backup', 'admin')).text(), 'ciphertext')
+  assert.equal(await (await client.exportBackup('backup', 'admin', { includeHistory: false })).text(), 'ciphertext')
   await client.previewBackup(file, 'backup')
   await client.cancelBackupPreview('ticket')
   await client.restoreBackup('backup', 'admin', 'ticket')
+  const safetyList = await client.listSafetyBackups()
+  assert.equal(safetyList.items.length, 1)
+  assert.equal(await (await client.downloadSafetyBackup('before-restore-1.vnbak')).text(), 'ciphertext')
+  await client.deleteSafetyBackup('before-restore-1.vnbak')
   assert.deepEqual(
     requests.map(request => `${request.method} ${request.url}`),
     [
@@ -3175,9 +3237,16 @@ test('backup API keeps binary downloads and multipart uploads separate from JSON
       'POST https://panel.example/api/backups/preview',
       'DELETE https://panel.example/api/backups/preview?confirmation=ticket',
       'POST https://panel.example/api/backups/restore',
+      'GET https://panel.example/api/backups/safety',
+      'GET https://panel.example/api/backups/safety/before-restore-1.vnbak',
+      'DELETE https://panel.example/api/backups/safety/before-restore-1.vnbak',
     ],
   )
-  assert.deepEqual(JSON.parse(requests[0].body), { password: 'backup', admin_password: 'admin' })
+  assert.deepEqual(JSON.parse(requests[0].body), {
+    password: 'backup',
+    admin_password: 'admin',
+    include_history: false,
+  })
   assert.equal(requests[1].headers, undefined)
   assert.equal(requests[1].body.get('file'), file)
   assert.equal(requests[1].body.get('password'), 'backup')
@@ -3276,6 +3345,92 @@ test('requestUpload uses XMLHttpRequest progress, abort and gateway 413/504 hint
   // AbortSignal cancels an in-flight XHR upload cleanly.
   const controller = new AbortController()
   const aborted = previewBackup(file, 'secret', { signal: controller.signal })
+  const xhrAbort = instances.at(-1)
+  controller.abort()
+  assert.equal(xhrAbort.aborted, true)
+  await assert.rejects(aborted, { status: 0, code: 'aborted' })
+})
+
+test('requestBlob uses XMLHttpRequest download progress, blob error parsing and abort in browser runtime', async context => {
+  const originalWindow = globalThis.window
+  const originalXHR = globalThis.XMLHttpRequest
+  context.after(() => {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+    if (originalXHR === undefined) delete globalThis.XMLHttpRequest
+    else globalThis.XMLHttpRequest = originalXHR
+  })
+  globalThis.window = { location: { origin: 'https://panel.example' } }
+  const instances = []
+  class FakeBlobXHR {
+    constructor() {
+      this.headers = {}
+      this.responseHeaders = {}
+      this.status = 0
+      this.response = null
+      this.responseType = ''
+      this.withCredentials = false
+      this.aborted = false
+      instances.push(this)
+    }
+    open(method, url) {
+      this.method = method
+      this.url = url
+    }
+    setRequestHeader(k, v) {
+      this.headers[k] = v
+    }
+    getResponseHeader(k) {
+      return this.responseHeaders[k] ?? null
+    }
+    send(body) {
+      this.body = body
+    }
+    abort() {
+      this.aborted = true
+      this.onabort?.()
+    }
+  }
+  globalThis.XMLHttpRequest = FakeBlobXHR
+
+  const { exportBackup } = loadModule('api/backups')
+  const progressEvents = []
+  const pending = exportBackup('backup-pass', 'admin-pass', {
+    includeHistory: false,
+    onProgress: p => progressEvents.push(p),
+  })
+  const xhr = instances.at(-1)
+  assert.equal(xhr.method, 'POST')
+  assert.equal(xhr.url, 'https://panel.example/api/backups/export')
+  assert.equal(xhr.responseType, 'blob')
+  assert.equal(xhr.headers['Content-Type'], 'application/json')
+  assert.deepEqual(JSON.parse(xhr.body), {
+    password: 'backup-pass',
+    admin_password: 'admin-pass',
+    include_history: false,
+  })
+  xhr.status = 200
+  xhr.responseHeaders['Content-Type'] = 'application/octet-stream'
+  xhr.onprogress({ lengthComputable: true, loaded: 500, total: 1000 })
+  assert.deepEqual(progressEvents, [{ loaded: 500, total: 1000, percent: 50 }])
+  xhr.response = new globalThis.Blob(['encrypted-bytes'])
+  xhr.onload()
+  assert.equal(await (await pending).text(), 'encrypted-bytes')
+
+  // Error JSON inside a blob response is parsed cleanly into ApiError.
+  const rejected = exportBackup('backup-pass', 'wrong-admin', { onProgress: () => {} })
+  const xhrErr = instances.at(-1)
+  xhrErr.status = 403
+  xhrErr.response = new globalThis.Blob([JSON.stringify({ error: { code: 'forbidden', message: '当前管理员密码错误' } })])
+  xhrErr.onload()
+  await assert.rejects(rejected, { status: 403, code: 'forbidden', message: '当前管理员密码错误' })
+
+  // AbortSignal cancels an in-flight download cleanly.
+  const controller = new AbortController()
+  const aborted = exportBackup('backup-pass', 'admin-pass', {
+    signal: controller.signal,
+    onProgress: () => {},
+  })
   const xhrAbort = instances.at(-1)
   controller.abort()
   assert.equal(xhrAbort.aborted, true)

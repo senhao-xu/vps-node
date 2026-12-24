@@ -1,15 +1,33 @@
-import { request, requestBlob, requestUpload, type UploadOptions } from '@/api/http'
-import type { BackupPreview, BackupRestoreResult } from '@/api/types'
+import {
+  request,
+  requestBlob,
+  requestUpload,
+  type DownloadProgress,
+  type UploadOptions,
+} from '@/api/http'
+import type { BackupPreview, BackupRestoreResult, SafetyBackupItem } from '@/api/types'
 
 export function exportBackup(
   password: string,
   adminPassword: string,
-  options?: { signal?: AbortSignal },
+  options?: {
+    includeHistory?: boolean
+    signal?: AbortSignal
+    onProgress?: (progress: DownloadProgress) => void
+  },
 ): Promise<Blob> {
+  const body: Record<string, unknown> = {
+    password,
+    admin_password: adminPassword,
+  }
+  if (options?.includeHistory !== undefined) {
+    body.include_history = options.includeHistory
+  }
   return requestBlob('/api/backups/export', {
     method: 'POST',
-    body: { password, admin_password: adminPassword },
+    body,
     signal: options?.signal,
+    onProgress: options?.onProgress,
   })
 }
 
@@ -40,4 +58,23 @@ export function restoreBackup(
     method: 'POST',
     body: { password, admin_password: adminPassword, confirmation },
   })
+}
+
+export function listSafetyBackups(): Promise<{ items: SafetyBackupItem[] }> {
+  return request<{ items: SafetyBackupItem[] }>('/api/backups/safety')
+}
+
+export function downloadSafetyBackup(
+  name: string,
+  options?: { signal?: AbortSignal; onProgress?: (progress: DownloadProgress) => void },
+): Promise<Blob> {
+  return requestBlob(`/api/backups/safety/${encodeURIComponent(name)}`, {
+    method: 'GET',
+    signal: options?.signal,
+    onProgress: options?.onProgress,
+  })
+}
+
+export function deleteSafetyBackup(name: string): Promise<void> {
+  return request<void>(`/api/backups/safety/${encodeURIComponent(name)}`, { method: 'DELETE' })
 }

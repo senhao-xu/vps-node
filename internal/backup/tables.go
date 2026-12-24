@@ -29,6 +29,12 @@ var tableOrder = []string{
 	"ip_detection_results", "unlock_detection_results", "backroute_detection_results", "sni_detection_results",
 }
 
+var historyTables = []string{
+	"traffic_records", "server_traffic_daily", "visit_records", "visit_daily_domains",
+	"detection_runs", "ip_detection_results", "unlock_detection_results",
+	"backroute_detection_results", "sni_detection_results",
+}
+
 var omittedColumns = map[string][]string{
 	"servers":      {"cpu_percent", "memory_percent", "disk_percent", "uptime_seconds", "agent_version", "last_seen_at", "last_device_seen_at", "observed_ip", "observed_ipv6", "last_apply_error"},
 	"agents":       {"version", "last_seen_at"},
@@ -112,6 +118,15 @@ func describeTable(database *sql.DB, name string) (tableSpec, error) {
 	}
 	table.insertSQL = `INSERT INTO ` + name + ` (` + fields + `) VALUES (?` + strings.Repeat(",?", len(names)-1) + `)`
 	return table, nil
+}
+
+func (table tableSpec) isHistory() bool {
+	return slices.Contains(historyTables, table.name)
+}
+
+func (table tableSpec) exportEmpty(output io.Writer) error {
+	_, err := io.WriteString(output, table.name+"\n.\n")
+	return err
 }
 
 func (table tableSpec) export(ctx context.Context, transaction *sql.Tx, appKey []byte, output io.Writer) error {

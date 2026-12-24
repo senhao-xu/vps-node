@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bytes"
+	"compress/gzip"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -210,8 +211,15 @@ func TestSnapshotRejectsVersionMismatch(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	raw, err := io.ReadAll(input)
+	gzIn, err := gzip.NewReader(input)
 	if err != nil {
+		test.Fatal(err)
+	}
+	raw, err := io.ReadAll(gzIn)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := gzIn.Close(); err != nil {
 		test.Fatal(err)
 	}
 	firstLine, body, found := bytes.Cut(raw, []byte("\n"))
@@ -245,10 +253,14 @@ func TestSnapshotRejectsVersionMismatch(test *testing.T) {
 			if err != nil {
 				test.Fatal(err)
 			}
-			if err := json.NewEncoder(stream).Encode(manifest); err != nil {
+			gzOut := gzip.NewWriter(stream)
+			if err := json.NewEncoder(gzOut).Encode(manifest); err != nil {
 				test.Fatal(err)
 			}
-			if _, err := stream.Write(body); err != nil {
+			if _, err := gzOut.Write(body); err != nil {
+				test.Fatal(err)
+			}
+			if err := gzOut.Close(); err != nil {
 				test.Fatal(err)
 			}
 			if err := stream.Close(); err != nil {
@@ -270,5 +282,151 @@ func TestSnapshotRejectsVersionMismatch(test *testing.T) {
 			}
 			assertQuery(test, destination, `SELECT value FROM settings WHERE key='subscribe_name'`, "target")
 		})
+	}
+}
+
+func TestSnapshotCompressionAndLegacyV1Read(test *testing.T) {
+	ctx := test.Context()
+	key := bytes.Repeat([]byte{33}, 32)
+	source := testDatabase(test)
+	execute(test, source, `INSERT INTO servers(id,name,created_at,updated_at) VALUES(1,'Tokyo',1,2)`)
+	execute(test, source, `INSERT INTO users(id,uuid,username,token_hash,created_at,updated_at) VALUES(1,'u1','alice','h1',1,2)`)
+	for i := 0; i < 400; i++ {
+		execute(test, source, `INSERT INTO visit_records(user_id,node_id,server_id,dest_host,dest_port,network,client_ip,created_at,upload,download) VALUES(1,1,1,'example.com',443,'tcp','203.0.113.10',?,1024,4096)`, 1700000000+i)
+	}
+	archive := mustExport(test, source, key)
+	info, err := Preview(ctx, bytes.NewReader(archive), testPassword)
+	if err != nil || info.FormatVersion != formatVersion || info.Counts["visit_records"] != 400 {
+		test.Fatalf("v2 preview: %+v %v", info, err)
+	}
+
+	// Decrypt + gunzip to measure uncompressed size and build an equivalent v1 snapshot.
+	identity, err := age.NewScryptIdentity(testPassword)
+	if err != nil {
+		test.Fatal(err)
+	}
+	decrypted, err := age.Decrypt(bytes.NewReader(archive), identity)
+	if err != nil {
+		test.Fatal(err)
+	}
+	gz, err := gzip.NewReader(decrypted)
+	if err != nil {
+		test.Fatal(err)
+	}
+	plain, err := io.ReadAll(gz)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		test.Fatal(err)
+	}
+	if len(archive) >= len(plain)/3 {
+		test.Fatalf("expected gzip compression to shrink backup significantly: archive=%d plain=%d", len(archive), len(plain))
+	}
+
+	// Rewrite manifest to format_version=1 (uncompressed) and verify backward-compatible restore.
+	firstLine, body, found := bytes.Cut(plain, []byte("\n"))
+	if !found {
+		test.Fatal("missing header")
+	}
+	var manifest header
+	if err := json.Unmarshal(firstLine, &manifest); err != nil {
+		test.Fatal(err)
+	}
+	manifest.FormatVersion = legacyFormat
+	recipient, err := age.NewScryptRecipient(testPassword)
+	if err != nil {
+		test.Fatal(err)
+	}
+	recipient.SetWorkFactor(workFactor)
+	var v1Archive bytes.Buffer
+	stream, err := age.Encrypt(&v1Archive, recipient)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := json.NewEncoder(stream).Encode(manifest); err != nil {
+		test.Fatal(err)
+	}
+	if _, err := stream.Write(body); err != nil {
+		test.Fatal(err)
+	}
+	if err := stream.Close(); err != nil {
+		test.Fatal(err)
+	}
+
+	v1Info, err := Preview(ctx, bytes.NewReader(v1Archive.Bytes()), testPassword)
+	if err != nil || v1Info.FormatVersion != legacyFormat || v1Info.Counts["visit_records"] != 400 {
+		test.Fatalf("v1 preview: %+v %v", v1Info, err)
+	}
+	destination := testDatabase(test)
+	if _, err := Restore(ctx, destination, key, bytes.NewReader(v1Archive.Bytes()), testPassword); err != nil {
+		test.Fatalf("v1 restore: %v", err)
+	}
+	assertQuery(test, destination, `SELECT COUNT(*) FROM visit_records`, int64(400))
+}
+
+func TestSnapshotExportWithoutHistory(test *testing.T) {
+	ctx := test.Context()
+	key := bytes.Repeat([]byte{44}, 32)
+	source := testDatabase(test)
+	execute(test, source, `
+		INSERT INTO users(id,uuid,username,token_hash,u,d,created_at,updated_at) VALUES(1,'u1','alice','h1',500,800,1,2);
+		INSERT INTO servers(id,name,traffic_used_bytes,created_at,updated_at) VALUES(1,'Tokyo',1300,1,2);
+		INSERT INTO traffic_records(user_id,node_id,server_id,u,d,created_at) VALUES(1,1,1,10,20,86401);
+		INSERT INTO visit_records(user_id,node_id,server_id,dest_host,dest_port,created_at) VALUES(1,1,1,'example.com',443,86401);
+		INSERT INTO visit_daily_domains(day,user_id,node_id,server_id,dest_host,hits) VALUES(86400,1,1,1,'example.com',3);
+		INSERT INTO detection_runs(server_id,type,requested_at,state) VALUES(1,'ip',1,'completed');
+		INSERT INTO ip_detection_results(server_id,source,ip_version,detected_at) VALUES(1,'src','v4',1);`)
+	var output bytes.Buffer
+	if err := ExportWithOptions(ctx, source, key, key, "current", testPassword, &output, ExportOptions{IncludeHistory: false}); err != nil {
+		test.Fatalf("export without history: %v", err)
+	}
+	info, err := Preview(ctx, bytes.NewReader(output.Bytes()), testPassword)
+	if err != nil {
+		test.Fatalf("preview: %v", err)
+	}
+	if info.Counts["users"] != 1 || info.Counts["servers"] != 1 {
+		test.Fatalf("core counts lost: %+v", info.Counts)
+	}
+	for _, table := range historyTables {
+		if info.Counts[table] != 0 {
+			test.Fatalf("expected history table %s to be empty, got %d", table, info.Counts[table])
+		}
+	}
+	destination := testDatabase(test)
+	if _, err := Restore(ctx, destination, key, bytes.NewReader(output.Bytes()), testPassword); err != nil {
+		test.Fatalf("restore without history: %v", err)
+	}
+	assertQuery(test, destination, `SELECT u+d FROM users WHERE id=1`, int64(1300))
+	assertQuery(test, destination, `SELECT COUNT(*) FROM traffic_records`, int64(0))
+	assertQuery(test, destination, `SELECT COUNT(*) FROM visit_records`, int64(0))
+	assertQuery(test, destination, `SELECT COUNT(*) FROM detection_runs`, int64(0))
+}
+
+func TestSnapshotOpenSinglePassRestore(test *testing.T) {
+	ctx := test.Context()
+	key := bytes.Repeat([]byte{55}, 32)
+	source := testDatabase(test)
+	execute(test, source, `INSERT INTO users(id,uuid,username,token_hash,created_at,updated_at) VALUES(1,'u1','alice','h1',1,2)`)
+	archive := mustExport(test, source, key)
+
+	if _, err := Open(ctx, bytes.NewReader(archive), "wrong-password"); !errors.Is(err, ErrInvalid) {
+		test.Fatalf("expected ErrInvalid on wrong password, got %v", err)
+	}
+	snapshot, err := Open(ctx, bytes.NewReader(archive), testPassword)
+	if err != nil {
+		test.Fatalf("open snapshot: %v", err)
+	}
+	defer snapshot.Close()
+
+	destination := testDatabase(test)
+	if _, err := snapshot.Restore(ctx, destination, key); err != nil {
+		test.Fatalf("single-pass restore: %v", err)
+	}
+	assertQuery(test, destination, `SELECT username FROM users WHERE id=1`, "alice")
+
+	// A consumed snapshot cannot be restored twice.
+	if _, err := snapshot.Restore(ctx, destination, key); !errors.Is(err, ErrInvalid) {
+		test.Fatalf("expected ErrInvalid on second restore of consumed snapshot, got %v", err)
 	}
 }
