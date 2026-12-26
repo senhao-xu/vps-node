@@ -141,13 +141,17 @@ func TestSyncPassForcesApplyOnStartup(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if version == strconv.Itoa(revision) {
+			if r.URL.Query().Get("generation") != "restored" {
+				t.Error("steady-state request omitted the applied restore generation")
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "current", "revision": revision})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status":   "updated",
-			"revision": revision,
-			"config":   map[string]any{"singbox": json.RawMessage(`{"inbounds":[]}`)},
+			"status":     "updated",
+			"revision":   revision,
+			"generation": "restored",
+			"config":     map[string]any{"singbox": json.RawMessage(`{"inbounds":[]}`)},
 		})
 	}))
 	defer srv.Close()
@@ -1818,5 +1822,77 @@ func TestTruncateUTF8RuneBoundaries(t *testing.T) {
 	// Invalid UTF-8 bytes are sanitized cleanly.
 	if got := truncate("err:\xff\xfe"+strings.Repeat("x", 20), 10); !utf8.ValidString(got) || len(got) > 10 {
 		t.Fatalf("truncate invalid utf8 = %q (len %d, valid %v)", got, len(got), utf8.ValidString(got))
+	}
+}
+
+func TestShutdownFlushReplaysInflightThenSendsFinalTrafficAndVisits(t *testing.T) {
+	var mu sync.Mutex
+	var traffic []agentclient.TrafficBatch
+	var visits []agentclient.VisitBatch
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/agent/traffic":
+			var batch agentclient.TrafficBatch
+			if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
+				t.Error(err)
+				return
+			}
+			traffic = append(traffic, batch)
+			_ = json.NewEncoder(w).Encode(agentclient.TrafficAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+		case "/api/agent/visits":
+			var batch agentclient.VisitBatch
+			if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
+				t.Error(err)
+				return
+			}
+			visits = append(visits, batch)
+			_ = json.NewEncoder(w).Encode(agentclient.VisitAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel := &drainerStubKernel{}
+	loop := newTestLoop(t, client, kernel, nil)
+	loop.cfg.Collection.Visits = true
+	pair := kernelsingbox.Pair{UserID: 1, NodeID: 7}
+	now := time.Now().UTC()
+	loop.inflight = buildTrafficBatches(map[kernelsingbox.Pair]kernelsingbox.Traffic{
+		pair: {Upload: 10, Download: 20},
+	}, 0, now)
+	loop.visitInflight = buildVisitBatches([]kernelsingbox.Visit{{
+		UserID: 1, NodeID: 7, DestHost: "first.example.com", DestPort: 443, Network: "tcp", At: now,
+	}}, 0)
+	kernel.onStop = func() {
+		kernel.addDelta(pair, 30, 40)
+		kernel.setVisits([]kernelsingbox.Visit{{
+			UserID: 1, NodeID: 7, DestHost: "final.example.com", DestPort: 443, Network: "tcp", At: now,
+		}})
+	}
+	loop.shutdownFlush()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(traffic) != 2 || len(visits) != 2 {
+		t.Fatalf("expected replay and final batches, got traffic=%+v visits=%+v", traffic, visits)
+	}
+	for i, host := range []string{"first.example.com", "final.example.com"} {
+		seq := int64(i + 1)
+		if traffic[i].BatchSeq != seq || len(traffic[i].Records) != 1 || visits[i].BatchSeq != seq || len(visits[i].Records) != 1 {
+			t.Fatalf("expected one record per batch at seq %d, got traffic=%+v visits=%+v", seq, traffic[i], visits[i])
+		}
+		if got := visits[i].Records[0].DestHost; got != host {
+			t.Fatalf("visit at seq %d = %q, want %q", seq, got, host)
+		}
+	}
+	first, final := traffic[0].Records[0], traffic[1].Records[0]
+	if first.U != 10 || first.D != 20 || final.U != 30 || final.D != 40 {
+		t.Fatalf("unexpected replay or final traffic: %+v", traffic)
 	}
 }

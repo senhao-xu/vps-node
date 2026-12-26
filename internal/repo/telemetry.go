@@ -135,14 +135,10 @@ func (r *Repo) IngestTrafficBatch(ctx context.Context, agentID, seq int64, recor
 	)
 	now := r.CurrentTime()
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx,
-			`SELECT records FROM traffic_batches WHERE agent_id = ? AND seq = ?`, agentID, seq).Scan(&count)
-		if err == nil {
-			duplicate = true
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return mapErr(err)
+		var err error
+		count, duplicate, err = trafficBatchCount(ctx, tx, agentID, seq)
+		if err != nil || duplicate {
+			return err
 		}
 
 		// Node rates in one set-based lookup per distinct node (unchanged
@@ -282,9 +278,16 @@ func scaleBytes(v int64, rate float64) int64 {
 }
 
 func (r *Repo) TrafficBatchCount(ctx context.Context, agentID, seq int64) (int64, bool, error) {
+	return trafficBatchCount(ctx, r.DB, agentID, seq)
+}
+
+// Agents send batches in increasing order. If the exact ACK has expired,
+// acknowledge an older sequence with zero records to prevent requeueing it.
+func trafficBatchCount(ctx context.Context, q execer, agentID, seq int64) (int64, bool, error) {
 	var count int64
-	err := r.DB.QueryRowContext(ctx,
-		`SELECT records FROM traffic_batches WHERE agent_id = ? AND seq = ?`, agentID, seq).Scan(&count)
+	err := q.QueryRowContext(ctx,
+		`SELECT CASE WHEN seq = ? THEN records ELSE 0 END FROM traffic_batches
+		 WHERE agent_id = ? AND seq >= ? ORDER BY seq LIMIT 1`, seq, agentID, seq).Scan(&count)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}

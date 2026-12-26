@@ -84,6 +84,10 @@ function restoreSnapshot() {
   toast.show('已还原未保存的更改')
 }
 
+function onSafetyDeleted(name: string) {
+  if (safetyBackup.value.split(/[/\\]/).pop() === name) safetyBackup.value = ''
+}
+
 function onRestored(path: string) {
   safetyBackup.value = path
   snapshot.value = null
@@ -405,6 +409,7 @@ onMounted(() => {
           :safety-backup="safetyBackup"
           @busy="backupBusy = $event"
           @restored="onRestored"
+          @safety-deleted="onSafetyDeleted"
         />
 
         <div

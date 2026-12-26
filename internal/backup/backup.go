@@ -154,13 +154,7 @@ func ExportWithOptions(ctx context.Context, database *sql.DB, appKey, identityKe
 		return err
 	}
 	for _, table := range tables {
-		if !options.IncludeHistory && table.isHistory() {
-			if err := table.exportEmpty(plainOut); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := table.export(ctx, transaction, appKey, plainOut); err != nil {
+		if err := table.export(ctx, transaction, appKey, plainOut, options, manifest.CreatedAt); err != nil {
 			return err
 		}
 	}

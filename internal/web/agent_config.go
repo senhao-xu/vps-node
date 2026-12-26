@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"vps-node/internal/agentclient"
+	"vps-node/internal/backup"
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 	"vps-node/internal/secrets"
@@ -38,7 +39,13 @@ func (h *Handler) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errForbidden("config sync is disabled for this server"))
 		return
 	}
-	if applied == revision {
+	generation, err := h.repo.GetSettingOr(r.Context(), backup.ConfigGenerationSetting, "")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	query := r.URL.Query()
+	if applied == revision && (revision == 0 || !query.Has("generation") || query.Get("generation") == generation) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{
 			"status":         "current",
 			"hy2_forwarding": agentclient.HopConfig{Backend: server.HopBackend},
@@ -55,6 +62,7 @@ func (h *Handler) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"status":           "updated",
 		"revision":         revision,
+		"generation":       generation,
 		"renderer_version": singbox.ContractVersion,
 		"config":           map[string]any{"singbox": payload.Config},
 		"hy2_forwarding":   payload.Hopping,

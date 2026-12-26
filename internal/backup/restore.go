@@ -2,16 +2,21 @@ package backup
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"vps-node/internal/secrets"
 	"vps-node/internal/singbox"
 )
+
+// Local to the destination. Every restore creates a new configuration history.
+const ConfigGenerationSetting = "backup.config_generation"
 
 var sequencedTables = []string{
 	"users", "servers", "nodes", "permission_groups", "routing_rulesets",
@@ -90,12 +95,19 @@ func finalize(ctx context.Context, transaction *sql.Tx, appKey []byte, manifest 
 			return err
 		}
 	}
-	if previous == math.MaxInt64 {
+	if previous >= math.MaxInt64-1 {
 		return ErrInvalid
 	}
+	// Older agents only compare numeric revisions. Move them past ordinary
+	// edits made on the source panel since the snapshot was taken.
+	revisionFloor := max(previous+1, time.Now().UnixMicro())
 	if _, err := transaction.ExecContext(ctx, `INSERT INTO server_revisions(server_id,revision,updated_at)
 		SELECT id,?,unixepoch() FROM servers WHERE 1 ON CONFLICT(server_id) DO UPDATE SET
-		revision=MAX(server_revisions.revision+1,excluded.revision),updated_at=excluded.updated_at`, previous+1); err != nil {
+		revision=MAX(server_revisions.revision+1,excluded.revision),updated_at=excluded.updated_at`, revisionFloor); err != nil {
+		return err
+	}
+	if _, err := transaction.ExecContext(ctx, `INSERT INTO settings(key,value,updated_at) VALUES(?,?,unixepoch())
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, ConfigGenerationSetting, rand.Text()); err != nil {
 		return err
 	}
 	wrapped, err := secrets.Encrypt(appKey, manifest.Identity)

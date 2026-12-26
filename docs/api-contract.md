@@ -1044,19 +1044,31 @@ credentials.
 
 ## Full backups
 
-All three routes require a same-origin administrator session. Successful responses are `Cache-Control: no-store`. Only one backup operation runs at a time. No credentials in URLs. The backup password accepts nonblank Unicode text without a character-count or composition rule. Preserve the exact input, including surrounding spaces. On export it must differ from the administrator password. Transport limits still apply: 1 MiB export JSON body, 1 GiB encrypted file, 8 MiB encoded record, 15 minutes per request.
+All routes require a same-origin administrator session and return `Cache-Control: no-store`. Export, preview, cancellation, restore and deletion share one exclusive lock. Listing and downloading safety backups can run concurrently. Preserve the exact nonblank Unicode backup password, including surrounding spaces. On export it must differ from the administrator password. Limits are 1 MiB per JSON request, 1 GiB per encrypted file, 2 GiB of decompressed data, 8 MiB per encoded record and 15 minutes per request.
 
 ### POST /api/backups/export
 
-JSON `{ "password": "<backup password>", "admin_password": "<current admin password>" }`. Returns `200 application/octet-stream`, attachment `vps-node-YYYYMMDD-HHMMSS.vnbak`. Format v1 is an age scrypt-encrypted snapshot of current-schema business data, including credentials, identity key, grants, retained history, counters, batch markers and business settings. No raw SQLite, administrator records, sessions, installation settings, active jobs, online state or upstream caches. The identity key initially equals the application's encryption key, including externally supplied keys. Treat the file and passphrase as root secrets.
+JSON `{ "password": "<backup password>", "admin_password": "<current admin password>", "include_history": true }`. Returns `200 application/octet-stream`, attachment `vps-node-YYYYMMDD-HHMMSS.vnbak`. Format v2 compresses the snapshot with gzip before age scrypt encryption. It includes credentials, identity key, grants, counters, batch markers and business settings. Excluded data includes raw SQLite, administrator records, sessions, installation settings, active jobs, online state and upstream caches. The identity key initially equals the application's encryption key, including externally supplied keys. Treat the file and passphrase as root secrets.
+
+`include_history` defaults to `true`. Setting it to `false` omits traffic details, visits, visit aggregates, detection runs and detection results. It preserves each server's daily traffic totals from its current UTC billing boundary, along with user counters and lifetime server totals.
 
 ### POST /api/backups/preview
 
-Multipart fields `file`, `password`. Validates the encrypted stream without replacing data. `200` returns `format_version` (1), `panel_version` (source build), `created_at` (RFC3339), `counts` (row counts keyed by business table), `digest` (hex SHA-256 of the encrypted file), `confirmation` (opaque random token), `expires_at` (RFC3339). Only the latest successful preview is valid, bound to that admin session for ten minutes. A panel restart invalidates it.
+Multipart fields `file`, `password`. The panel stages the encrypted upload and validates v1 (uncompressed) or v2 (gzip) against the current database schema. `200` returns `format_version`, `panel_version` (source build), `created_at` (RFC3339), `counts` (row counts keyed by business table), `digest` (hex SHA-256 of the encrypted file), `confirmation` (opaque random token), `expires_at` (RFC3339). Only the latest successful preview is valid, bound to that admin session for ten minutes. A panel restart invalidates it.
+
+### DELETE /api/backups/preview?confirmation=<token>
+
+Discards the matching staged file for this session. Returns `204` even if the preview has already expired.
 
 ### POST /api/backups/restore
 
-Multipart fields `file`, `password`, `admin_password`, `confirmation`. Re-send the same file. The confirmation is single-use. The server verifies a local encrypted pre-restore copy under `backups/` using the supplied **backup** password, then atomically replaces all business data. Returns `200 { "safety_backup": "<server path>" }`. Target administrator, sessions, setup state and local storage key remain local. The imported identity key is wrapped locally; identifiers and previously issued credentials remain stable. Reconnect SSE and refresh UI state after success.
+JSON `{ "password": "<backup password>", "admin_password": "<current admin password>", "confirmation": "<preview token>" }`. After successful administrator reauthentication the panel consumes the confirmation, verifies the staged file digest and opens the snapshot. It writes and verifies a full pre-restore copy under `backups/` using the supplied **backup** password, then atomically replaces business data and rotates the Agent configuration generation. Returns `200 { "safety_backup": "<server path>" }`. Target administrator, sessions, setup state and local storage key remain local. The panel wraps the imported identity key locally and preserves previously issued credentials. Reconnect SSE and refresh UI state after success.
+
+### Safety backups
+
+- `GET /api/backups/safety` returns `200 { "items": [{ "name": "before-restore-….vnbak", "size": 1234, "created_at": "2026-12-01T00:00:00Z" }] }` in descending modification time. Size is in bytes.
+- `GET /api/backups/safety/{name}` downloads the encrypted attachment as `200 application/octet-stream`. Use the filename returned by the list endpoint.
+- `DELETE /api/backups/safety/{name}` removes the file and returns `204`. A missing file returns `404` on download or deletion.
 
 Errors use the standard envelope: `400` malformed request, `401` missing/expired session, `403` origin or admin reauthentication failure, `409` busy or stale/mismatched confirmation, `413` size limit, `422` invalid passphrase or unsupported/corrupt backup, `429` repeated admin verification failures, `500` storage or safety copy failure. During the exclusive restore window ordinary requests can return `503 unavailable`; health checks remain available.
 
@@ -1191,15 +1203,18 @@ Agent bearer required. Only the current assigned task in its download phase can 
 
 The Agent reports optional `hy2_status` on heartbeat with `backend`, `ipv4`, `ipv6`, optional `error`, and applied `rules`. Each rule contains integer `node_id`, `start`, `end` and `port` (the HY2 listener). The panel keeps reports in memory for three minutes. A full response includes `hy2_forwarding` alongside `config` with the selected backend and desired rules. An empty rule list clears managed redirects. A `current` response carries only the backend hint for bootstrapping empty servers.
 
-Returns the server-scoped rendered configuration. Before comparing revisions, the panel reconciles natural expiry using a persistent per-server watermark; expired users remain absent without changing their stored status. Crossing a user’s quota bumps every authorized server revision in the traffic transaction. This upgrade also bumps existing server revisions once so running agents fetch the corrected configuration.
+Returns the server-scoped rendered configuration. The panel reconciles natural expiry before comparing revisions. Crossing a user’s quota bumps every authorized server revision in the traffic transaction.
 
-- If `version` equals the current server revision: `200` with `{ "status": "current", "revision": 1024, "hy2_forwarding": { "backend": "auto" } }` and no config payload.
-- Otherwise: `200` with:
+For positive revisions, send the optional `generation` query parameter with the value from the last successfully applied configuration. Use `generation=` for an empty or previously absent generation. Each restore creates a fresh generation that survives panel restarts. Older clients that omit the parameter use only the numeric revision.
+
+- Matching revision and generation (or revision zero on an empty server) return `200` with `{ "status": "current", "revision": 1024, "hy2_forwarding": { "backend": "auto" } }`.
+- A change to either value returns `200` with the full configuration.
 
 ```json
 {
   "status": "updated",
   "revision": 1024,
+  "generation": "",
   "renderer_version": "singbox-render-v4",
   "hy2_forwarding": { "backend": "auto" },
   "config": { "singbox": { } },
@@ -1257,7 +1272,7 @@ Response `200`:
 { "accepted": true, "batch_seq": 42, "records": 1 }
 ```
 
-A duplicate `batch_seq` returns the previously accepted result (`accepted: true`) without double counting; `users.u`/`users.d`, `traffic_records` and the batch marker are written in one transaction.
+The panel writes `users.u`/`users.d`, `traffic_records` and the batch marker in one transaction. It retains the highest accepted sequence for each agent across cleanup. A replay returns the original acknowledgement while the marker exists. A lower sequence whose marker has expired returns `accepted: true` and `records: 0`. Both responses leave usage unchanged.
 
 ## POST /api/agent/devices
 

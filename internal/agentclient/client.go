@@ -171,6 +171,7 @@ type ConfigResponse struct {
 	Hopping         *HopConfig `json:"hy2_forwarding,omitempty"`
 	Status          string     `json:"status"`
 	Revision        int64      `json:"revision"`
+	Generation      string     `json:"generation"`
 	RendererVersion string     `json:"renderer_version"`
 	Config          *struct {
 		Singbox json.RawMessage `json:"singbox"`
@@ -354,9 +355,22 @@ func (client *Client) DownloadUpdate(ctx context.Context, taskID string) (io.Rea
 }
 
 func (c *Client) Config(ctx context.Context, appliedRevision int64) (*ConfigResponse, error) {
+	return c.config(ctx, appliedRevision, nil)
+}
+
+// ConfigWithGeneration also checks the panel's restore generation. An empty
+// generation identifies a configuration applied before the first restore.
+func (c *Client) ConfigWithGeneration(ctx context.Context, appliedRevision int64, generation string) (*ConfigResponse, error) {
+	return c.config(ctx, appliedRevision, &generation)
+}
+
+func (c *Client) config(ctx context.Context, appliedRevision int64, generation *string) (*ConfigResponse, error) {
 	q := url.Values{}
 	if appliedRevision > 0 {
 		q.Set("version", strconv.FormatInt(appliedRevision, 10))
+		if generation != nil {
+			q.Set("generation", *generation)
+		}
 	}
 	var out ConfigResponse
 	if err := c.do(ctx, http.MethodGet, "/api/agent/config", q, nil, &out); err != nil {

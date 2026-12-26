@@ -194,6 +194,36 @@ func TestNaturalExpiryReconciliationPersistsAcrossRepoRestart(t *testing.T) {
 	}
 }
 
+func TestTrafficReplayAfterBatchCleanup(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := t.Context()
+	server := mustCreateServer(t, r, "traffic")
+	agent, err := r.CreateAgent(ctx, server, "key", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := mustCreateUser(t, r, "alice")
+	node := mustCreateNode(t, r, server, "node", 443)
+	records := []repo.NewTrafficRecord{{UserID: user, NodeID: node, ServerID: server, U: 10, CreatedAt: time.Now()}}
+	for _, seq := range []int64{1, 2} {
+		if _, duplicate, err := r.IngestTrafficBatch(ctx, agent, seq, records); err != nil || duplicate {
+			t.Fatalf("ingest %d: duplicate=%v err=%v", seq, duplicate, err)
+		}
+	}
+	if n, err := r.DeleteTrafficBatchesBatch(ctx, time.Now().Add(time.Hour), 10); err != nil || n != 1 {
+		t.Fatalf("cleanup: deleted=%d err=%v", n, err)
+	}
+	if seq, err := r.LastTrafficSeq(ctx, agent); err != nil || seq != 2 {
+		t.Fatalf("lost resume sequence: %d %v", seq, err)
+	}
+	if count, duplicate, err := r.IngestTrafficBatch(ctx, agent, 1, records); err != nil || !duplicate || count != 0 {
+		t.Fatalf("old replay: count=%d duplicate=%v err=%v", count, duplicate, err)
+	}
+	if u, err := r.GetUser(ctx, user); err != nil || u.U != 20 {
+		t.Fatalf("usage after replay: %d %v", u.U, err)
+	}
+}
+
 func TestServerMonthlyUsageSurvivesRetentionAndCap(t *testing.T) {
 	r := newTestRepo(t)
 	ctx := context.Background()

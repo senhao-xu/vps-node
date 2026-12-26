@@ -199,7 +199,7 @@ func (r *Repo) UpdateUserAndBump(ctx context.Context, userID int64, p UserPatch)
 				resetMode = t.TrafficResetMode
 				if resetMode == TrafficResetNone {
 					nextReset = nil
-				} else if resetMode != existing.TrafficResetMode || p.SetStartedAt || existing.NextResetAt == nil {
+				} else if resetMode != existing.TrafficResetMode || recomputeReset || existing.NextResetAt == nil {
 					nextReset = ComputeNextTrafficReset(resetMode, resetAnchor(startedAt, existing.CreatedAt), now)
 				}
 				recomputeReset = false

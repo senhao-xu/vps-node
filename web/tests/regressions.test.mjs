@@ -2974,6 +2974,7 @@ function backupSection(context, mocks = {}) {
     'mode', 'password', 'repeatedPassword', 'adminPassword', 'includeHistory', 'file', 'preview',
     'confirming', 'busy', 'error', 'operation', 'phase', 'uploadPercent',
     'canCancel', 'cancelOperation', 'safetyItems', 'deleteTarget', 'confirmDeleteSafety',
+    'downloadSafety', 'loadSafetyBackups', 'loadingSafety',
     'submit', 'restore',
   ])
 }
@@ -3102,6 +3103,98 @@ test('BackupSection loads and deletes server safety backups with confirmation', 
   assert.deepEqual(deleted, [item.name])
   assert.deepEqual(ui.safetyItems.value, [])
   assert.equal(ui.deleteTarget.value, null)
+})
+
+test('BackupSection saves a pending safety download after leaving the page', async context => {
+  const pending = deferred()
+  const blob = new globalThis.Blob(['backup'])
+  const downloads = []
+  let unmount
+  const ui = backupSection(context, {
+    onBeforeUnmount: fn => { unmount = fn },
+    downloadSafetyBackup: () => pending.promise,
+    window: {
+      URL: { createObjectURL: file => file === blob ? 'blob:backup' : 'blob:unexpected' },
+      setTimeout() {},
+    },
+    document: {
+      createElement: () => ({ click() { downloads.push([this.href, this.download]) } }),
+    },
+  })
+  const name = 'before-restore-ABC.vnbak'
+  const download = ui.downloadSafety({ name })
+  unmount()
+  pending.resolve(blob)
+  await download
+  assert.deepEqual(downloads, [['blob:backup', name]])
+})
+
+test('BackupSection reports failed safety downloads after leaving the page', async context => {
+  const pending = deferred()
+  const toasts = []
+  let unmount
+  const ui = backupSection(context, {
+    onBeforeUnmount: fn => { unmount = fn },
+    downloadSafetyBackup: () => pending.promise,
+    useToastStore: () => ({ show: (...args) => toasts.push(args) }),
+  })
+  const download = ui.downloadSafety({ name: 'before-restore-ABC.vnbak' })
+  unmount()
+  pending.reject(new Error('download failed'))
+  await download
+  assert.equal(toasts.length, 1)
+  assert.match(toasts[0][0], /download failed/)
+  assert.equal(toasts[0][1], 'danger')
+})
+
+test('BackupSection ignores a pre-delete refresh that returns after deletion', async context => {
+  const item = { name: 'before-restore-ABC.vnbak' }
+  const other = { name: 'before-restore-DEF.vnbak' }
+  const stale = deferred()
+  const lists = [{ items: [item] }, stale.promise, { items: [other] }]
+  const ui = backupSection(context, {
+    listSafetyBackups: () => lists.shift(),
+  })
+  await Promise.resolve()
+  assert.deepEqual(ui.safetyItems.value, [item])
+  const refresh = ui.loadSafetyBackups()
+  ui.deleteTarget.value = item
+  await ui.confirmDeleteSafety()
+  stale.resolve({ items: [item, other] })
+  await refresh
+  assert.deepEqual(ui.safetyItems.value, [other])
+  assert.equal(ui.loadingSafety.value, false)
+})
+
+test('BackupSection clears only the matching restore notice after successful deletion', async context => {
+  const page = component(context, '../pages/SettingsPage', {}, {
+    reactive, onMounted() {}, useToastStore: () => ({}), useOverviewStore: () => ({}),
+    DefaultClashMetaTemplate: '',
+    Database: {}, DatabaseBackup: {}, FileCode2: {}, Globe: {}, Radio: {}, Shield: {},
+  }, ['safetyBackup', 'onSafetyDeleted'])
+  const name = 'before-restore-ABC.vnbak'
+  const path = `/data/backups/${name}`
+  page.safetyBackup.value = path
+  let failDelete = false
+  const ui = backupSection(context, {
+    defineEmits: () => (event, deleted) => {
+      if (event === 'safetyDeleted') page.onSafetyDeleted(deleted)
+    },
+    deleteSafetyBackup: async () => {
+      if (failDelete) throw new Error('delete failed')
+    },
+  })
+  ui.deleteTarget.value = { name: 'before-restore-DEF.vnbak' }
+  await ui.confirmDeleteSafety()
+  assert.equal(page.safetyBackup.value, path)
+  failDelete = true
+  ui.deleteTarget.value = { name }
+  await ui.confirmDeleteSafety()
+  assert.equal(page.safetyBackup.value, path)
+  failDelete = false
+  ui.deleteTarget.value = { name }
+  await ui.confirmDeleteSafety()
+  assert.equal(page.safetyBackup.value, '')
 })
 
 test('backup preview and restore track upload progress, phase transitions and cancel rules', async context => {
@@ -3441,6 +3534,7 @@ test('template and guard regression invariants stay intact', () => {
   const settings = readFileSync(new URL('../src/pages/SettingsPage.vue', import.meta.url), 'utf8')
   assert.match(settings, /v-else-if="activeSection === 'freshness'"/)
   assert.match(settings, /<BackupSection\s+v-else-if="activeSection === 'backup'"/)
+  assert.match(settings, /@safety-deleted="onSafetyDeleted"/)
   assert.match(settings, /v-if="activeSection !== 'warp' && activeSection !== 'backup'"/)
   const backup = readFileSync(new URL('../src/components/BackupSection.vue', import.meta.url), 'utf8')
   assert.match(backup, /<ConfirmDialog\s+:open="confirming"[\s\S]*@confirm="restore"[\s\S]*@cancel="!busy && \(confirming = false\)"/)

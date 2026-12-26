@@ -722,6 +722,20 @@ func TestAgentTrafficIngestion(t *testing.T) {
 		t.Fatalf("traffic records must be counted once: %d %d %v", upload, download, err)
 	}
 
+	// A lost ACK can leave the newest batch frozen beyond both the retention
+	// period and the timestamp acceptance window.
+	if _, err := e.db.Exec("UPDATE traffic_batches SET received_at = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := e.repo.DeleteTrafficBatchesBatch(ctx, time.Now().Add(-24*time.Hour), 10); err != nil || deleted != 0 {
+		t.Fatalf("latest ACK lost: deleted=%d err=%v", deleted, err)
+	}
+	batch["records"].([]map[string]any)[0]["recorded_at"] = "2000-01-01T00:00:00Z"
+	resp, body = e.doAgent(t, "POST", "/api/agent/traffic", batch, tokenA)
+	if resp.StatusCode != http.StatusOK || jsonMap(t, body)["records"] != float64(1) {
+		t.Fatalf("expired replay must return original ACK: %d %s", resp.StatusCode, body)
+	}
+
 	crossBatch := map[string]any{
 		"batch_seq": 1,
 		"records": []map[string]any{

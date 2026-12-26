@@ -12,10 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"vps-node/internal/adminauth"
 	"vps-node/internal/db"
+	"vps-node/internal/repo"
 	"vps-node/internal/secrets"
 )
 
@@ -30,7 +32,7 @@ var tableOrder = []string{
 }
 
 var historyTables = []string{
-	"traffic_records", "server_traffic_daily", "visit_records", "visit_daily_domains",
+	"traffic_records", "visit_records", "visit_daily_domains",
 	"detection_runs", "ip_detection_results", "unlock_detection_results",
 	"backroute_detection_results", "sni_detection_results",
 }
@@ -129,8 +131,28 @@ func (table tableSpec) exportEmpty(output io.Writer) error {
 	return err
 }
 
-func (table tableSpec) export(ctx context.Context, transaction *sql.Tx, appKey []byte, output io.Writer) error {
-	rows, err := transaction.QueryContext(ctx, table.selectSQL)
+func (table tableSpec) export(ctx context.Context, transaction *sql.Tx, appKey []byte, output io.Writer, options ExportOptions, createdAt time.Time) error {
+	if !options.IncludeHistory && table.isHistory() {
+		return table.exportEmpty(output)
+	}
+	var args []any
+	if !options.IncludeHistory && table.name == "server_traffic_daily" {
+		// Current usage is derived from daily rows. Use the same UTC boundaries
+		// as the server dashboard, including reset days beyond a short month.
+		var starts [32]int64
+		for day := 1; day <= 31; day++ {
+			starts[day] = repo.ServerCycleStart(createdAt, day).Unix()
+		}
+		boundaries, err := json.Marshal(starts)
+		if err != nil {
+			return err
+		}
+		table.selectSQL += ` JOIN servers s ON s.id = server_traffic_daily.server_id
+			JOIN json_each(?) cycle ON cycle.key = CASE WHEN s.traffic_reset_day BETWEEN 1 AND 31 THEN s.traffic_reset_day ELSE 1 END
+			WHERE day >= cycle.value`
+		args = append(args, string(boundaries))
+	}
+	rows, err := transaction.QueryContext(ctx, table.selectSQL, args...)
 	if err != nil {
 		return err
 	}

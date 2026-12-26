@@ -10,11 +10,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 
 	"vps-node/internal/adminauth"
 	"vps-node/internal/db"
+	"vps-node/internal/repo"
 	"vps-node/internal/secrets"
 )
 
@@ -116,6 +118,8 @@ func TestSnapshotRoundTripAndReExport(test *testing.T) {
 	if err != nil || info.Counts["detection_runs"] != 1 || info.Counts["traffic_records"] != 2 || info.Counts["settings"] != 2 || info.PanelVersion != "current" {
 		test.Fatalf("preview: %+v %v", info, err)
 	}
+	previousRevision := int64(18)
+	var previousGeneration string
 	for iteration := 0; iteration < 2; iteration++ {
 		destination := testDatabase(test)
 		key := bytes.Repeat([]byte{byte(21 + iteration)}, 32)
@@ -142,7 +146,15 @@ func TestSnapshotRoundTripAndReExport(test *testing.T) {
 		assertQuery(test, destination, `SELECT seq FROM traffic_batches`, int64(42))
 		assertQuery(test, destination, `SELECT seq FROM sqlite_sequence WHERE name='servers'`, int64(180))
 		assertQuery(test, destination, `SELECT seq FROM sqlite_sequence WHERE name='nodes'`, int64(3))
-		assertQuery(test, destination, `SELECT revision FROM server_revisions`, int64(19+iteration))
+		var revision int64
+		if err := destination.QueryRow(`SELECT revision FROM server_revisions`).Scan(&revision); err != nil || revision <= previousRevision {
+			test.Fatalf("restored revision %d must exceed %d: %v", revision, previousRevision, err)
+		}
+		generation, err := repo.New(destination).GetSetting(ctx, ConfigGenerationSetting)
+		if err != nil || generation == "" || generation == previousGeneration {
+			test.Fatalf("restore must create a fresh generation: %v", err)
+		}
+		previousRevision, previousGeneration = revision, generation
 		if iteration == 0 {
 			archive = mustExport(test, destination, key)
 		}
@@ -377,6 +389,13 @@ func TestSnapshotExportWithoutHistory(test *testing.T) {
 		INSERT INTO visit_daily_domains(day,user_id,node_id,server_id,dest_host,hits) VALUES(86400,1,1,1,'example.com',3);
 		INSERT INTO detection_runs(server_id,type,requested_at,state) VALUES(1,'ip',1,'completed');
 		INSERT INTO ip_detection_results(server_id,source,ip_version,detected_at) VALUES(1,'src','v4',1);`)
+	execute(test, source, `INSERT INTO servers(id,name,traffic_reset_day,created_at,updated_at) VALUES(2,'Oslo',31,1,2)`)
+	now := time.Now().UTC()
+	for id, day := range map[int64]int{1: 1, 2: 31} {
+		start := repo.ServerCycleStart(now, day).Unix()
+		execute(test, source, `INSERT INTO server_traffic_daily(server_id,day,u,d) VALUES(?,?,70,80),(?,?,10,20)`,
+			id, start-86400, id, start)
+	}
 	var output bytes.Buffer
 	if err := ExportWithOptions(ctx, source, key, key, "current", testPassword, &output, ExportOptions{IncludeHistory: false}); err != nil {
 		test.Fatalf("export without history: %v", err)
@@ -385,7 +404,7 @@ func TestSnapshotExportWithoutHistory(test *testing.T) {
 	if err != nil {
 		test.Fatalf("preview: %v", err)
 	}
-	if info.Counts["users"] != 1 || info.Counts["servers"] != 1 {
+	if info.Counts["users"] != 1 || info.Counts["servers"] != 2 || info.Counts["server_traffic_daily"] != 2 {
 		test.Fatalf("core counts lost: %+v", info.Counts)
 	}
 	for _, table := range historyTables {
@@ -398,6 +417,17 @@ func TestSnapshotExportWithoutHistory(test *testing.T) {
 		test.Fatalf("restore without history: %v", err)
 	}
 	assertQuery(test, destination, `SELECT u+d FROM users WHERE id=1`, int64(1300))
+	r := repo.New(destination)
+	for _, id := range []int64{1, 2} {
+		server, err := r.GetServer(ctx, id)
+		if err != nil {
+			test.Fatal(err)
+		}
+		up, down, used, err := r.ServerMonthlyUsage(ctx, server, now)
+		if err != nil || up != 10 || down != 20 || used != 20 {
+			test.Fatalf("server %d usage: %d/%d used=%d err=%v", id, up, down, used, err)
+		}
+	}
 	assertQuery(test, destination, `SELECT COUNT(*) FROM traffic_records`, int64(0))
 	assertQuery(test, destination, `SELECT COUNT(*) FROM visit_records`, int64(0))
 	assertQuery(test, destination, `SELECT COUNT(*) FROM detection_runs`, int64(0))

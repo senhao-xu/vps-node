@@ -166,6 +166,51 @@ func TestUserUpdateUnchangedResetFieldsKeepSchedule(t *testing.T) {
 	}
 }
 
+func TestGroupUserUnchangedStartedAtKeepsDueReset(t *testing.T) {
+	started := resetTestTime(2025, 1, 15, 9, 0)
+	for _, tc := range []struct {
+		name      string
+		startedAt *time.Time
+	}{
+		{"explicit", &started},
+		{"null", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestRepo(t)
+			ctx := context.Background()
+			groupID := mustCreateTemplateGroup(t, r, "monthly", nil, templateParams(100, repo.TrafficResetMonthlyAnniversary, 0, 0))
+			id := mustCreateUserWithSubscription(t, r, "uuid-due-group", []int64{groupID}, repo.TrafficSourceGroup)
+			patch := repo.UserPatch{SetStartedAt: true, StartedAt: tc.startedAt}
+			if _, err := r.UpdateUserAndBump(ctx, id, patch); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC().Truncate(time.Second)
+			due := now.Add(-time.Hour)
+			if _, err := r.DB.Exec(`UPDATE users SET u = 60, d = 40, next_reset_at = ? WHERE id = ?`, due.Unix(), id); err != nil {
+				t.Fatal(err)
+			}
+
+			u, err := r.UpdateUserAndBump(ctx, id, patch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.NextResetAt == nil || !u.NextResetAt.Equal(due) {
+				t.Fatalf("re-sending started_at moved the due reset from %v to %v", due, u.NextResetAt)
+			}
+			if reset, err := r.ResetDueUsers(ctx, now, 10); err != nil || reset != 1 {
+				t.Fatalf("reset due: reset=%d err=%v", reset, err)
+			}
+			u, err = r.GetUser(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.UsedBytes() != 0 || u.ResetCount != 1 || u.TrafficSource != repo.TrafficSourceGroup {
+				t.Fatalf("expected one reset for the group member: %+v", u)
+			}
+		})
+	}
+}
+
 func TestResetDueUsersResetsActiveAndBumpsServers(t *testing.T) {
 	r := newTestRepo(t)
 	ctx := context.Background()

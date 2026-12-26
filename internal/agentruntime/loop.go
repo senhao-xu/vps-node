@@ -323,11 +323,21 @@ func (l *Loop) shutdownFlush() {
 	flushCtx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	now := time.Now().UTC()
-	if l.cfg.Collection.Traffic {
-		l.flushTraffic(flushCtx, now)
-	}
-	if l.cfg.Collection.Visits {
-		l.flushVisits(flushCtx, nil)
+	sendTraffic, sendVisits := l.cfg.Collection.Traffic, l.cfg.Collection.Visits
+	for (sendTraffic || sendVisits) && flushCtx.Err() == nil {
+		if sendTraffic {
+			l.flushTraffic(flushCtx, now)
+		}
+		if sendVisits {
+			l.flushVisits(flushCtx, nil)
+		}
+
+		// A replay leaves newly collected records pending. Continue each stream
+		// only after its previous batches cleared, stopping on a retryable error.
+		l.mu.Lock()
+		sendTraffic = sendTraffic && len(l.inflight) == 0 && len(l.pending) > 0
+		sendVisits = sendVisits && len(l.visitInflight) == 0 && len(l.pendingVisits) > 0
+		l.mu.Unlock()
 	}
 }
 
@@ -511,7 +521,7 @@ func (l *Loop) syncPass(ctx context.Context) {
 	if force {
 		applied = 0
 	}
-	resp, err := l.client.Config(ctx, applied)
+	resp, err := l.client.ConfigWithGeneration(ctx, applied, l.state.AppliedGeneration)
 	if err != nil {
 		var apiErr *agentclient.APIError
 		if errors.As(err, &apiErr) && (apiErr.Status == 401 || apiErr.Status == 403) {
@@ -604,6 +614,7 @@ func (l *Loop) syncPass(ctx context.Context) {
 	l.retryFailedAfter = time.Time{}
 	l.mu.Unlock()
 	l.state.AppliedRevision = resp.Revision
+	l.state.AppliedGeneration = resp.Generation
 	l.applyHops(ctx, resp)
 	if l.updates != nil && l.updates.Applied(resp.Revision) && l.nudgeHeartbeat != nil {
 		l.nudgeHeartbeat()

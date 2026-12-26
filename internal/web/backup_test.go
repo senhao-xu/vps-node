@@ -360,6 +360,10 @@ func TestBackupCrossPanelRestore(test *testing.T) {
 	if response, _ := target.do(test, "POST", "/api/admin/login", login, nil); response.StatusCode != http.StatusUnauthorized {
 		test.Fatal("source administrator imported")
 	}
+	// A running agent can already have applied the source's next revision
+	// between export and cutover.
+	oldAgentRevision := source.revision(test, serverID) + 1
+	var generation string
 	assertMigrated := func() {
 		test.Helper()
 		if target.revision(test, serverID) <= source.revision(test, serverID) {
@@ -377,8 +381,23 @@ func TestBackupCrossPanelRestore(test *testing.T) {
 		if response, body := target.do(test, "GET", "/api/servers/"+formatID(serverID)+"/agent-key", nil, targetCookie); response.StatusCode != http.StatusOK || jsonMap(test, body)["agent_key"] != agentKey {
 			test.Fatal("agent key unavailable on destination")
 		}
-		if response, body := target.doAgent(test, "GET", "/api/agent/config?version=0", nil, agentKey); response.StatusCode != http.StatusOK || !reflect.DeepEqual(jsonMap(test, body)["config"], jsonMap(test, config)["config"]) {
+		configPath := "/api/agent/config?version="
+		response, body := target.doAgent(test, "GET", configPath+formatID(oldAgentRevision), nil, agentKey)
+		updated := jsonMap(test, body)
+		if response.StatusCode != http.StatusOK || !reflect.DeepEqual(updated["config"], jsonMap(test, config)["config"]) {
 			test.Fatal("agent authentication, route or derived credentials changed")
+		}
+		gotGeneration, _ := updated["generation"].(string)
+		if gotGeneration == "" || (generation != "" && generation != gotGeneration) {
+			test.Fatal("missing or unstable generation after restore")
+		}
+		generation = gotGeneration
+		version := formatID(target.revision(test, serverID))
+		for applied, want := range map[string]string{"": "updated", "older": "updated", generation: "current"} {
+			resp, raw := target.doAgent(test, "GET", configPath+version+"&generation="+applied, nil, agentKey)
+			if resp.StatusCode != http.StatusOK || jsonMap(test, raw)["status"] != want {
+				test.Fatalf("same revision, generation %q: expected %s", applied, want)
+			}
 		}
 		if response, _ := target.doAgent(test, "POST", "/api/agent/traffic", traffic, agentKey); response.StatusCode != http.StatusOK {
 			test.Fatal("traffic retry rejected")

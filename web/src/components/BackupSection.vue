@@ -24,7 +24,11 @@ type ProgressKind = 'export' | 'preview' | 'restore'
 type ProgressPhase = 'idle' | 'uploading' | 'processing' | 'exporting' | 'downloading'
 
 defineProps<{ safetyBackup: string }>()
-const emit = defineEmits<{ busy: [value: boolean]; restored: [path: string] }>()
+const emit = defineEmits<{
+  busy: [value: boolean]
+  restored: [path: string]
+  safetyDeleted: [name: string]
+}>()
 const toast = useToastStore()
 const modes = [
   { value: 'export', label: '完整导出' },
@@ -251,11 +255,12 @@ async function downloadSafety(item: SafetyBackupItem) {
   safetyError.value = ''
   try {
     const blob = await downloadSafetyBackup(item.name)
-    if (unmounted) return
     triggerBlobDownload(blob, item.name)
     toast.show('已开始下载回退备份', 'success')
   } catch (cause) {
-    if (!unmounted) safetyError.value = errorMessage(cause)
+    const message = errorMessage(cause)
+    if (unmounted) toast.show(`回退备份下载失败：${message}`, 'danger')
+    else safetyError.value = message
   } finally {
     if (!unmounted && downloadingSafety.value === item.name) {
       downloadingSafety.value = ''
@@ -273,6 +278,8 @@ async function confirmDeleteSafety() {
     if (unmounted) return
     safetyItems.value = safetyItems.value.filter(item => item.name !== target.name)
     deleteTarget.value = null
+    emit('safetyDeleted', target.name)
+    if (loadingSafety.value) void loadSafetyBackups()
     toast.show('已删除服务器回退备份', 'success')
   } catch (cause) {
     if (!unmounted) {
