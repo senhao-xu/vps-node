@@ -93,20 +93,20 @@ type Options struct {
 }
 
 type Handler struct {
-	hopping         hopReports
-	db              *sql.DB
-	repo            *repo.Repo
-	sessions        *adminauth.Sessions
-	limiter         *adminauth.Limiter
-	ipLimiter       *adminauth.Limiter
-	setupLimiter    *adminauth.Limiter
+	hopping             hopReports
+	db                  *sql.DB
+	repo                *repo.Repo
+	sessions            *adminauth.Sessions
+	limiter             *adminauth.Limiter
+	ipLimiter           *adminauth.Limiter
+	setupLimiter        *adminauth.Limiter
 	passwordLimiter     *adminauth.Limiter
 	usageLimiter        *adminauth.Limiter
 	usageTrafficLimiter *adminauth.Limiter
 	appKey              []byte
-	identityKey     []byte
-	backups         backupOperations
-	logger          *slog.Logger
+	identityKey         []byte
+	backups             backupOperations
+	logger              *slog.Logger
 
 	// warpAPIURL overrides the Cloudflare registration API base (tests point
 	// it at a fake API); empty means the production URL. warpClientFactory
@@ -171,25 +171,25 @@ func New(o Options) (http.Handler, error) {
 		return nil, fmt.Errorf("load business identity: %w", err)
 	}
 	h := &Handler{
-		db:                 o.DB,
-		repo:               o.Repo,
-		sessions:           o.Sessions,
-		limiter:            o.Limiter,
-		ipLimiter:          ipLimiter,
-		setupLimiter:       setupLimiter,
+		db:                  o.DB,
+		repo:                o.Repo,
+		sessions:            o.Sessions,
+		limiter:             o.Limiter,
+		ipLimiter:           ipLimiter,
+		setupLimiter:        setupLimiter,
 		passwordLimiter:     passwordLimiter,
 		usageLimiter:        usageLimiter,
 		usageTrafficLimiter: usageTrafficLimiter,
 		appKey:              o.AppKey,
-		identityKey:        identityKey,
-		backups:            newBackupOperations(o.BackupDir),
-		logger:             logger,
-		warpAPIURL:         o.WarpAPIURL,
-		subCache:           newSubscriptionCache(nowFn),
-		events:             newEventsBroker(o.EventsMaxClients),
-		eventsTickInterval: o.EventsTickInterval,
-		shutdownCtx:        o.ShutdownCtx,
-		trustedProxies:     trustedProxies,
+		identityKey:         identityKey,
+		backups:             newBackupOperations(o.BackupDir),
+		logger:              logger,
+		warpAPIURL:          o.WarpAPIURL,
+		subCache:            newSubscriptionCache(nowFn),
+		events:              newEventsBroker(o.EventsMaxClients),
+		eventsTickInterval:  o.EventsTickInterval,
+		shutdownCtx:         o.ShutdownCtx,
+		trustedProxies:      trustedProxies,
 
 		agentHeartbeatIntervalSeconds: intervalSeconds(o.AgentHeartbeatInterval, defaultHeartbeatIntervalSeconds),
 		agentSyncIntervalSeconds:      intervalSeconds(o.AgentSyncInterval, defaultSyncIntervalSeconds),
