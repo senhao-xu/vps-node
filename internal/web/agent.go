@@ -214,6 +214,7 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	collectionVisits := h.visitsCollectionEnabled(r.Context())
 	resp := map[string]any{
 		"ok":                         true,
 		"live":                       !serverDisabled,
@@ -226,8 +227,14 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"device_seq":                 deviceSeq,
 		"visit_seq":                  visitSeq,
 		"detection_epoch":            detectionEpoch,
+		"collection_visits":          collectionVisits,
 		"panel_version":              h.panelVersion,
 		"expected_agent_digest":      h.agentDigest,
+	}
+	if !serverDisabled {
+		if peerIPs, err := h.repo.ListPeerDeviceIPsForServer(r.Context(), serverID, seenAt.Add(-offlineAfter)); err == nil && len(peerIPs) > 0 {
+			resp["peer_device_ips"] = peerIPs
+		}
 	}
 	if h.publicIPRefresh.deliver(serverID) {
 		resp["refresh_public_ip"] = true

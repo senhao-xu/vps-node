@@ -17,10 +17,18 @@ import type {
   UserStatus,
 } from './types'
 
+export type UserSortBy = 'id' | 'username' | 'traffic' | 'expires_at' | 'online_count' | 'created_at'
+
 export interface UserListParams {
   query?: string
   status?: UserStatus
   expiry?: UserExpiryFilter
+  groupId?: number
+  online?: boolean
+  expiringDays?: number
+  nearQuota?: boolean
+  sortBy?: UserSortBy
+  sortDir?: 'asc' | 'desc'
   page?: number
   pageSize?: number
 }
@@ -45,6 +53,12 @@ export function listUsers(params: UserListParams = {}): Promise<Paged<User>> {
       query: params.query,
       status: params.status,
       expiry: params.expiry,
+      group_id: params.groupId,
+      online: params.online,
+      expiring_days: params.expiringDays,
+      near_quota: params.nearQuota,
+      sort_by: params.sortBy,
+      sort_dir: params.sortDir,
       page: params.page,
       page_size: params.pageSize,
     },
@@ -79,10 +93,6 @@ export function batchDeleteUsers(ids: number[]): Promise<BatchUserDeleteResult> 
     method: 'POST',
     body: { ids },
   })
-}
-
-export function resetUserToken(userId: number): Promise<{ token: string }> {
-  return request<{ token: string }>(`/api/users/${userId}/reset-token`, { method: 'POST' })
 }
 
 export function resetUserTraffic(userId: number): Promise<UserDetail> {

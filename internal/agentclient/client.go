@@ -152,6 +152,13 @@ type HeartbeatResponse struct {
 	// RefreshPublicIP asks the agent to drop its cached public IP probe
 	// results, re-probe both address families and report them back.
 	RefreshPublicIP bool `json:"refresh_public_ip,omitempty"`
+	// CollectionVisits mirrors the panel's collection.visits setting so the
+	// agent can stop buffering and uploading visits immediately when disabled.
+	// Nil when talking to an older panel that omits the field.
+	CollectionVisits *bool `json:"collection_visits,omitempty"`
+	// PeerDeviceIPs lists active device IPs observed on other online servers
+	// for users with device_limit > 0 authorized on this server.
+	PeerDeviceIPs map[int64][]string `json:"peer_device_ips,omitempty"`
 }
 
 type UpdateTask struct {

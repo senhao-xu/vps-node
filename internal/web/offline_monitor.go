@@ -40,10 +40,22 @@ func checkOfflineNotifications(ctx context.Context, store *repo.Repo, key []byte
 		return nil
 	}
 	settings, err := store.ListSettings(ctx)
-	value := settings[settingOfflineDestination]
-	if err != nil || value == "" {
+	if err != nil {
 		store.Maintenance.RUnlock()
 		return err
+	}
+	threshold := time.Duration(settingInt(settings, settingServerOfflineAfter, 60, 1)) * time.Second
+	now := store.CurrentTime()
+	deviceGrace := max(threshold, 3*time.Minute)
+	if deleted, cleanErr := store.ClearOfflineServerDevices(ctx, now.Add(-threshold), now.Add(-deviceGrace)); cleanErr != nil {
+		logger.Warn("clear offline server devices failed", "error", cleanErr)
+	} else if deleted > 0 {
+		logger.Info("cleared stale online devices from offline servers", "deleted", deleted)
+	}
+	value := settings[settingOfflineDestination]
+	if value == "" {
+		store.Maintenance.RUnlock()
+		return nil
 	}
 	servers, err := store.ListServers(ctx)
 	store.Maintenance.RUnlock()
@@ -65,8 +77,6 @@ func checkOfflineNotifications(ctx context.Context, store *repo.Repo, key []byte
 		previous.Offline = nil
 	}
 	next := deliveredAlerts{Generation: generation, Offline: make(map[int64]bool)}
-	threshold := time.Duration(settingInt(settings, settingServerOfflineAfter, 60, 1)) * time.Second
-	now := store.CurrentTime()
 	for _, server := range servers {
 		if !server.OfflineNotify || server.Status == repo.ServerStatusDisabled || server.LastSeenAt == nil {
 			continue

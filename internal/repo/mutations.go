@@ -644,6 +644,11 @@ func (r *Repo) UpdateServerAndBump(ctx context.Context, id int64, name, status s
 				return err
 			}
 		}
+		if status == ServerStatusDisabled {
+			if err := clearServerDevicesExec(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		s, err = getServerExec(ctx, tx, id)
 		return err
 	})

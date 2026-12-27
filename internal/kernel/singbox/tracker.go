@@ -30,6 +30,12 @@ const (
 	maxBytesPerSec = int64(1 << 50)
 	minRateBurst   = int64(32 * 1024)
 	maxRateBurst   = int64(1 << 20)
+
+	// peerDeviceTTL bounds how long remote-server device IPs reported by the
+	// panel remain active for cross-server device_limit enforcement. If the
+	// panel becomes unreachable, stale remote IPs expire automatically instead
+	// of permanently locking out subscribers.
+	peerDeviceTTL = 3 * time.Minute
 )
 
 type admission int
@@ -46,6 +52,7 @@ type pairCounters struct {
 }
 
 type userRateLimiters struct {
+	mbps int64
 	up   *rate.Limiter
 	down *rate.Limiter
 }
@@ -60,7 +67,11 @@ func newUserRateLimitersMbps(mbps int64) *userRateLimiters {
 	} else {
 		bps = mbps * bytesPerMbps
 	}
-	return newUserRateLimitersBPS(bps)
+	rl := newUserRateLimitersBPS(bps)
+	if rl != nil {
+		rl.mbps = mbps
+	}
+	return rl
 }
 
 func newUserRateLimitersBPS(bytesPerSec int64) *userRateLimiters {
@@ -107,6 +118,7 @@ type connEntry struct {
 	lastActive  atomic.Int64
 	userID      int64
 	nodeID      int64
+	inboundTag  string
 	ip          string
 	destHost    string
 	destPort    int
@@ -114,8 +126,7 @@ type connEntry struct {
 	connectedAt time.Time
 	ctx         context.Context
 	cancel      context.CancelFunc
-	upLimit     *rate.Limiter
-	downLimit   *rate.Limiter
+	limiters    atomic.Pointer[userRateLimiters]
 	upload      atomic.Int64
 	download    atomic.Int64
 	pairUp      *atomic.Int64
@@ -126,14 +137,18 @@ func (e *connEntry) addUpload(n int64) {
 	e.lastActive.Store(time.Now().Unix())
 	e.upload.Add(n)
 	e.pairUp.Add(n)
-	waitRateLimit(e.ctx, e.upLimit, n)
+	if rl := e.limiters.Load(); rl != nil {
+		waitRateLimit(e.ctx, rl.up, n)
+	}
 }
 
 func (e *connEntry) addDownload(n int64) {
 	e.lastActive.Store(time.Now().Unix())
 	e.download.Add(n)
 	e.pairDown.Add(n)
-	waitRateLimit(e.ctx, e.downLimit, n)
+	if rl := e.limiters.Load(); rl != nil {
+		waitRateLimit(e.ctx, rl.down, n)
+	}
 }
 
 func (e *connEntry) countUp(n int64)   { e.addUpload(n) }
@@ -142,25 +157,41 @@ func (e *connEntry) countDown(n int64) { e.addDownload(n) }
 type Table struct {
 	usersByName  map[string]int64
 	nodesByTag   map[string]int64
+	allowedPairs map[Pair]bool
 	limits       map[int64]int64
 	rateLimiters map[int64]*userRateLimiters
 }
 
 func buildTable(users []UserRef) *Table {
+	return buildTableWithReuse(users, nil)
+}
+
+func buildTableWithReuse(users []UserRef, prev *Table) *Table {
 	t := &Table{
 		usersByName:  map[string]int64{},
 		nodesByTag:   map[string]int64{},
+		allowedPairs: map[Pair]bool{},
 		limits:       map[int64]int64{},
 		rateLimiters: map[int64]*userRateLimiters{},
 	}
 	for _, u := range users {
 		t.usersByName[userName(u.ID)] = u.ID
 		t.limits[u.ID] = u.DeviceLimit
-		if rl := newUserRateLimitersMbps(u.SpeedLimit); rl != nil {
-			t.rateLimiters[u.ID] = rl
+		if u.SpeedLimit > 0 {
+			if prev != nil {
+				if existing := prev.rateLimiters[u.ID]; existing != nil && existing.mbps == u.SpeedLimit {
+					t.rateLimiters[u.ID] = existing
+				}
+			}
+			if t.rateLimiters[u.ID] == nil {
+				if rl := newUserRateLimitersMbps(u.SpeedLimit); rl != nil {
+					t.rateLimiters[u.ID] = rl
+				}
+			}
 		}
 		for _, n := range u.Nodes {
 			t.nodesByTag[inboundTag(n.Protocol, n.ID)] = n.ID
+			t.allowedPairs[Pair{UserID: u.ID, NodeID: n.ID}] = true
 		}
 	}
 	return t
@@ -180,6 +211,10 @@ func (t *Table) nodeID(metadata adapter.InboundContext) (int64, bool) {
 	return id, ok
 }
 
+func (t *Table) isAllowed(userID, nodeID int64) bool {
+	return t.allowedPairs[Pair{UserID: userID, NodeID: nodeID}]
+}
+
 func (t *Table) deviceLimit(userID int64) int64 {
 	return t.limits[userID]
 }
@@ -188,22 +223,46 @@ func userName(id int64) string {
 	return "u-" + strconv.FormatInt(id, 10)
 }
 
+func isPanelUserName(name string) bool {
+	rest, ok := strings.CutPrefix(name, "u-")
+	if !ok || rest == "" {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func inboundTag(protocol string, id int64) string {
 	return protocol + "-" + strconv.FormatInt(id, 10)
 }
 
-type ConnTracker struct {
-	table *Table
+type revokedGrant struct {
+	user    string
+	inbound string
+}
 
+type ConnTracker struct {
 	mu      sync.Mutex
+	table   *Table
+	revoked map[revokedGrant]bool
 	nextID  uint64
 	pairs   map[Pair]*pairCounters
 	drained map[Pair]Traffic
 	live    map[uint64]*connEntry
+	userIPs map[int64]map[string]int
 
-	visitMu       sync.Mutex
-	visits        []Visit
-	visitsDropped int64
+	peerIPs          map[int64]map[string]struct{}
+	peerIPsUpdatedAt time.Time
+	now              func() time.Time
+
+	visitsDisabled atomic.Bool
+	visitMu        sync.Mutex
+	visits         []Visit
+	visitsDropped  int64
 }
 
 func NewConnTracker(users []UserRef) *ConnTracker {
@@ -212,10 +271,146 @@ func NewConnTracker(users []UserRef) *ConnTracker {
 		pairs:   map[Pair]*pairCounters{},
 		drained: map[Pair]Traffic{},
 		live:    map[uint64]*connEntry{},
+		userIPs: map[int64]map[string]int{},
+		now:     time.Now,
 	}
 }
 
+func (t *ConnTracker) nowTime() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
+}
+
+// SetVisitsEnabled toggles close-time visit recording on this tracker. When
+// disabled, recordVisit becomes a zero-allocation no-op and any buffered visits
+// are discarded immediately.
+func (t *ConnTracker) SetVisitsEnabled(enabled bool) {
+	t.visitsDisabled.Store(!enabled)
+	if !enabled {
+		t.visitMu.Lock()
+		t.visits = nil
+		t.visitMu.Unlock()
+	}
+}
+
+// SetPeerDeviceIPs replaces the snapshot of active device IPs observed on other
+// servers for cross-server device_limit enforcement.
+func (t *ConnTracker) SetPeerDeviceIPs(byUser map[int64][]string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(byUser) == 0 {
+		t.peerIPs = nil
+		t.peerIPsUpdatedAt = time.Time{}
+		return
+	}
+	next := make(map[int64]map[string]struct{}, len(byUser))
+	for userID, ips := range byUser {
+		if len(ips) == 0 {
+			continue
+		}
+		set := make(map[string]struct{}, len(ips))
+		for _, ip := range ips {
+			if ip != "" {
+				set[ip] = struct{}{}
+			}
+		}
+		if len(set) > 0 {
+			next[userID] = set
+		}
+	}
+	t.peerIPs = next
+	t.peerIPsUpdatedAt = t.nowTime()
+}
+
+// UpdateUsers hot-swaps user authorization, speed limits, and device limits on
+// the running tracker without restarting the sing-box instance. Any grant
+// listed in revoked is denied for new connections immediately, and live
+// connections whose (user, node) grant was revoked are closed immediately;
+// surviving connections pick up updated speed limiters in place.
+func (t *ConnTracker) UpdateUsers(users []UserRef, revoked []revokedGrant) {
+	t.mu.Lock()
+	nextTable := buildTableWithReuse(users, t.table)
+	t.table = nextTable
+	if len(revoked) == 0 {
+		t.revoked = nil
+	} else {
+		rev := make(map[revokedGrant]bool, len(revoked))
+		for _, g := range revoked {
+			rev[g] = true
+		}
+		t.revoked = rev
+	}
+
+	var toClose []func() error
+	var toCancel []context.CancelFunc
+	for _, e := range t.live {
+		if t.revoked[revokedGrant{user: userName(e.userID), inbound: e.inboundTag}] || !nextTable.isAllowed(e.userID, e.nodeID) {
+			toCancel = append(toCancel, e.cancel)
+			if e.closeConn != nil {
+				toClose = append(toClose, e.closeConn)
+			}
+			continue
+		}
+		e.limiters.Store(nextTable.userRateLimiters(e.userID))
+	}
+	t.mu.Unlock()
+
+	for _, cancel := range toCancel {
+		cancel()
+	}
+	for _, closeConn := range toClose {
+		_ = closeConn()
+	}
+}
+
+func (t *ConnTracker) activePeerIPsLocked(userID int64) map[string]struct{} {
+	if len(t.peerIPs) == 0 || t.peerIPsUpdatedAt.IsZero() {
+		return nil
+	}
+	if t.nowTime().Sub(t.peerIPsUpdatedAt) > peerDeviceTTL {
+		return nil
+	}
+	return t.peerIPs[userID]
+}
+
+func (t *ConnTracker) exceedsDeviceLimitLocked(userID int64, ip string, limit int64) bool {
+	if limit <= 0 || ip == "" {
+		return false
+	}
+	local := t.userIPs[userID]
+	if local[ip] > 0 {
+		return false
+	}
+	peer := t.activePeerIPsLocked(userID)
+	if len(peer) == 0 {
+		return int64(len(local)) >= limit
+	}
+	// If this IP is already active on another server, admitting it locally does
+	// not add a distinct device.
+	if _, ok := peer[ip]; ok {
+		return false
+	}
+	distinct := int64(len(local))
+	for peerIP := range peer {
+		if local[peerIP] == 0 {
+			distinct++
+		}
+	}
+	return distinct >= limit
+}
+
 func (t *ConnTracker) entry(metadata adapter.InboundContext) (*connEntry, admission) {
+	ip := sourceAddr(metadata.Source)
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if len(t.revoked) > 0 && t.revoked[revokedGrant{user: metadata.User, inbound: metadata.Inbound}] {
+		return nil, admissionDenied
+	}
+
 	userID, ok := t.table.userID(metadata.User)
 	if !ok {
 		return nil, admissionUntracked
@@ -224,21 +419,12 @@ func (t *ConnTracker) entry(metadata adapter.InboundContext) (*connEntry, admiss
 	if !ok {
 		return nil, admissionUntracked
 	}
-	ip := sourceAddr(metadata.Source)
+	if !t.table.isAllowed(userID, nodeID) {
+		return nil, admissionDenied
+	}
 
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	if limit := t.table.deviceLimit(userID); limit > 0 && ip != "" {
-		alive := map[string]bool{}
-		for _, e := range t.live {
-			if e.userID == userID && e.ip != "" {
-				alive[e.ip] = true
-			}
-		}
-		if !alive[ip] && int64(len(alive)) >= limit {
-			return nil, admissionDenied
-		}
+	if limit := t.table.deviceLimit(userID); t.exceedsDeviceLimitLocked(userID, ip, limit) {
+		return nil, admissionDenied
 	}
 
 	pair := Pair{UserID: userID, NodeID: nodeID}
@@ -249,15 +435,12 @@ func (t *ConnTracker) entry(metadata adapter.InboundContext) (*connEntry, admiss
 	}
 	t.nextID++
 	connCtx, cancel := context.WithCancel(context.Background())
-	var upLimit, downLimit *rate.Limiter
-	if rl := t.table.userRateLimiters(userID); rl != nil {
-		upLimit, downLimit = rl.up, rl.down
-	}
 	e := &connEntry{
 		id:          t.nextID,
 		key:         rand.Text(),
 		userID:      userID,
 		nodeID:      nodeID,
+		inboundTag:  metadata.Inbound,
 		ip:          ip,
 		destHost:    destinationHost(metadata.Destination),
 		destPort:    int(metadata.Destination.Port),
@@ -265,12 +448,19 @@ func (t *ConnTracker) entry(metadata adapter.InboundContext) (*connEntry, admiss
 		connectedAt: time.Now(),
 		ctx:         connCtx,
 		cancel:      cancel,
-		upLimit:     upLimit,
-		downLimit:   downLimit,
 		pairUp:      &counters.upload,
 		pairDown:    &counters.download,
 	}
+	e.limiters.Store(t.table.userRateLimiters(userID))
 	t.live[e.id] = e
+	if ip != "" {
+		ips := t.userIPs[userID]
+		if ips == nil {
+			ips = map[string]int{}
+			t.userIPs[userID] = ips
+		}
+		ips[ip]++
+	}
 	return e, admissionTracked
 }
 
@@ -279,7 +469,7 @@ func (t *ConnTracker) entry(metadata adapter.InboundContext) (*connEntry, admiss
 // counters; entries without a destination (host == "") are skipped. The host
 // was already lowercased and truncated at entry time.
 func (t *ConnTracker) recordVisit(e *connEntry) {
-	if e.destHost == "" {
+	if t.visitsDisabled.Load() || e.destHost == "" {
 		return
 	}
 	visit := Visit{
@@ -384,7 +574,21 @@ func (t *ConnTracker) release(e *connEntry) {
 	// straggler records.
 	t.recordVisit(e)
 	t.mu.Lock()
-	delete(t.live, e.id)
+	if _, existed := t.live[e.id]; existed {
+		delete(t.live, e.id)
+		if e.ip != "" {
+			if ips := t.userIPs[e.userID]; ips != nil {
+				if ips[e.ip] <= 1 {
+					delete(ips, e.ip)
+					if len(ips) == 0 {
+						delete(t.userIPs, e.userID)
+					}
+				} else {
+					ips[e.ip]--
+				}
+			}
+		}
+	}
 	t.mu.Unlock()
 }
 

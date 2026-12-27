@@ -90,10 +90,25 @@ func TestRuntimeSwapPreservesOpenConnectionVisit(t *testing.T) {
 		t.Fatalf("open connection must not have produced a visit yet, got %+v", visits)
 	}
 
-	// Swap the tracker via a config reload. Closing the previous instance
-	// batch-closes the still-open tracked connection; its close-time record
-	// must move into visitTail, not be lost with the old tracker.
-	if err := runtime.Start(testRuntimeConfig(t, proxyPort), users); err != nil {
+	// Swap the tracker via a real config reload (adding a second user forces a
+	// box.Box restart). Closing the previous instance batch-closes the
+	// still-open tracked connection; its close-time record must move into
+	// visitTail, not be lost with the old tracker.
+	reloadedConfig := []byte(fmt.Sprintf(`{
+  "log": {"disabled": true},
+  "inbounds": [{
+    "type": "http",
+    "tag": "http-7",
+    "listen": "127.0.0.1",
+    "listen_port": %d,
+    "users": [
+      {"username": "u-1", "password": "p1"},
+      {"username": "u-2", "password": "p2"}
+    ]
+  }],
+  "outbounds": [{"type": "direct", "tag": "direct"}]
+}`, proxyPort))
+	if err := runtime.Start(reloadedConfig, users); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
 	_ = conn.Close()

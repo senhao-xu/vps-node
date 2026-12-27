@@ -57,12 +57,18 @@ type NewUser struct {
 }
 
 type UserFilter struct {
-	Query     string
-	TokenHash string
-	Status    string
-	Expiry    string
-	Page      int
-	PageSize  int
+	Query        string
+	TokenHash    string
+	Status       string
+	Expiry       string
+	GroupID      int64
+	Online       *bool
+	ExpiringDays int
+	NearQuota    bool
+	SortBy       string
+	SortDir      string
+	Page         int
+	PageSize     int
 }
 
 const (
@@ -155,24 +161,49 @@ func (r *Repo) GetUserByTokenHash(ctx context.Context, tokenHash string) (User, 
 	return scanUser(row.Scan)
 }
 
+func userOrderBy(sortBy, sortDir string) string {
+	dir := "DESC"
+	if sortDir == "asc" {
+		dir = "ASC"
+	}
+	switch sortBy {
+	case "username":
+		return "LOWER(username) " + dir + ", id DESC"
+	case "traffic":
+		return "(u + d) " + dir + ", id DESC"
+	case "expires_at":
+		return "CASE WHEN expires_at IS NULL THEN 1 ELSE 0 END ASC, expires_at " + dir + ", id DESC"
+	case "online_count":
+		return "online_count " + dir + ", id DESC"
+	case "created_at":
+		return "created_at " + dir + ", id DESC"
+	default:
+		if sortBy == "id" && sortDir == "asc" {
+			return "id ASC"
+		}
+		return "id DESC"
+	}
+}
+
 func (r *Repo) ListUsers(ctx context.Context, f UserFilter) ([]User, int64, error) {
 	where := []string{"1 = 1"}
 	args := []any{}
+	now := r.CurrentTime()
 	if f.Query != "" {
 		tokenHash := f.TokenHash
 		if tokenHash == "" {
 			tokenHash = f.Query
 		}
-		where = append(where, "(uuid = ? OR token_hash = ? OR username = ?)")
-		args = append(args, f.Query, tokenHash, f.Query)
+		where = append(where, `(uuid = ? OR token_hash = ? OR EXISTS (SELECT 1 FROM user_subscriptions us WHERE us.user_id = users.id AND us.token_hash = ?) OR LOWER(username) LIKE ? ESCAPE '\')`)
+		args = append(args, f.Query, tokenHash, tokenHash, "%"+strings.ToLower(escapeLike(f.Query))+"%")
 	}
 	if f.Status == UserStatusExpired {
 		where = append(where, "(status = 'expired' OR (status = 'active' AND expires_at <= ?))")
-		args = append(args, r.CurrentTime().Unix())
+		args = append(args, now.Unix())
 	} else if f.Status != "" {
 		if f.Status == UserStatusActive {
 			where = append(where, "(expires_at IS NULL OR expires_at > ?)")
-			args = append(args, r.CurrentTime().Unix())
+			args = append(args, now.Unix())
 		}
 		where = append(where, "status = ?")
 		args = append(args, f.Status)
@@ -180,10 +211,29 @@ func (r *Repo) ListUsers(ctx context.Context, f UserFilter) ([]User, int64, erro
 	switch f.Expiry {
 	case "valid":
 		where = append(where, "(expires_at IS NULL OR expires_at > ?)")
-		args = append(args, nowUnix())
+		args = append(args, now.Unix())
 	case "expired":
 		where = append(where, "expires_at IS NOT NULL AND expires_at <= ?")
-		args = append(args, nowUnix())
+		args = append(args, now.Unix())
+	}
+	if f.GroupID > 0 {
+		where = append(where, `EXISTS (SELECT 1 FROM user_groups ug WHERE ug.user_id = users.id AND ug.group_id = ?)`)
+		args = append(args, f.GroupID)
+	}
+	if f.Online != nil {
+		if *f.Online {
+			where = append(where, "online_count > 0")
+		} else {
+			where = append(where, "online_count = 0")
+		}
+	}
+	if f.ExpiringDays > 0 {
+		cutoff := now.Add(time.Duration(f.ExpiringDays) * 24 * time.Hour)
+		where = append(where, "(status = 'active' AND expires_at IS NOT NULL AND expires_at > ? AND expires_at <= ?)")
+		args = append(args, now.Unix(), cutoff.Unix())
+	}
+	if f.NearQuota {
+		where = append(where, "(transfer_enable > 0 AND CAST(u + d AS REAL) >= CAST(transfer_enable AS REAL) * 0.9)")
 	}
 	whereSQL := strings.Join(where, " AND ")
 
@@ -193,8 +243,9 @@ func (r *Repo) ListUsers(ctx context.Context, f UserFilter) ([]User, int64, erro
 	}
 
 	page, size := normalizePage(f.Page, f.PageSize)
+	orderBy := userOrderBy(f.SortBy, f.SortDir)
 	rows, err := r.DB.QueryContext(ctx,
-		userSelect+` WHERE `+whereSQL+` ORDER BY id DESC LIMIT ? OFFSET ?`,
+		userSelect+` WHERE `+whereSQL+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`,
 		append(args, size, (page-1)*size)...)
 	if err != nil {
 		return nil, 0, mapErr(err)

@@ -19,6 +19,7 @@ const (
 	settingRetentionAggregate      = "retention.aggregate_days"
 	settingRetentionVisit          = "retention.visit_days"
 	settingRetentionVisitAggregate = "retention.visit_aggregate_days"
+	settingServerOfflineAfter      = "server.offline_after_seconds"
 )
 
 type Janitor struct {
@@ -27,6 +28,7 @@ type Janitor struct {
 	batchSize         int64
 	logger            *slog.Logger
 	maxTrafficRecords int64
+	maxVisitRecords   int64
 }
 
 func New(store *repo.Repo, interval time.Duration, logger *slog.Logger) *Janitor {
@@ -41,6 +43,11 @@ func New(store *repo.Repo, interval time.Duration, logger *slog.Logger) *Janitor
 
 func (j *Janitor) WithCaps(maxTrafficRecords int64) *Janitor {
 	j.maxTrafficRecords = max64(maxTrafficRecords, 0)
+	return j
+}
+
+func (j *Janitor) WithVisitCap(maxVisitRecords int64) *Janitor {
+	j.maxVisitRecords = max64(maxVisitRecords, 0)
 	return j
 }
 
@@ -78,12 +85,22 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	offlineAfterSeconds, err := j.daysSetting(ctx, settingServerOfflineAfter, 60)
+	if err != nil {
+		return err
+	}
+	offlineAfter := time.Duration(offlineAfterSeconds) * time.Second
+	offlineDevicesDeleted, err := j.repo.ClearOfflineServerDevices(ctx, now.Add(-offlineAfter), now.Add(-staleDeviceHorizon))
+	if err != nil {
+		return err
+	}
 	devicesDeleted, err := j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteStaleDevicesBatch(ctx, now.Add(-staleDeviceHorizon), limit)
 	})
 	if err != nil {
 		return err
 	}
+	devicesDeleted += offlineDevicesDeleted
 	adminSessionsDeleted, err := j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteExpiredAdminSessionsBatch(ctx, now, limit)
 	})
@@ -144,6 +161,13 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	visitCapped, err := j.enforceVisitRecordsCap(ctx)
+	if err != nil {
+		return err
+	}
+	if err := j.repo.Optimize(ctx); err != nil {
+		j.logger.Warn("sqlite optimize failed", "error", err)
+	}
 
 	j.logger.Debug("retention sweep completed",
 		"aggregate_days", aggDays,
@@ -157,7 +181,8 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 		"visit_batches_deleted", visitBatchesDeleted,
 		"detection_runs_failed", failedRuns,
 		"detection_runs_deleted", detectionRunsDeleted,
-		"traffic_records_cap_deleted", trafficCapped)
+		"traffic_records_cap_deleted", trafficCapped,
+		"visit_records_cap_deleted", visitCapped)
 	return nil
 }
 
@@ -178,6 +203,26 @@ func (j *Janitor) enforceTrafficRecordsCap(ctx context.Context) (int64, error) {
 	}
 	return j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteTrafficRecordsUpToIDBatch(ctx, cutoffID, limit)
+	})
+}
+
+func (j *Janitor) enforceVisitRecordsCap(ctx context.Context) (int64, error) {
+	if j.maxVisitRecords <= 0 {
+		return 0, nil
+	}
+	count, err := j.repo.CountVisitRecords(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if count <= j.maxVisitRecords {
+		return 0, nil
+	}
+	cutoffID, ok, err := j.repo.VisitRecordsCapCutoffID(ctx, j.maxVisitRecords)
+	if err != nil || !ok {
+		return 0, err
+	}
+	return j.drain(ctx, func(limit int64) (int64, error) {
+		return j.repo.DeleteVisitRecordsUpToIDBatch(ctx, cutoffID, limit)
 	})
 }
 

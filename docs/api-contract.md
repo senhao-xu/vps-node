@@ -190,9 +190,9 @@ Optional `username` change follows the same validation as create (format → `42
 
 Response `200`: `{}`. Transactionally removes user and `user_nodes` rows. Agent removes runtime config on next sync.
 
-### POST /api/users/:id/reset-token
+### POST /api/users/:id/reset-token (deprecated)
 
-Response `200`: `{ "token": "new-plaintext-token" }`. Old token invalid immediately.
+Legacy user token rotation kept for API/schema backwards compatibility. Subscription links and the public usage page use `user_subscriptions` tokens (`POST /api/users/:id/subscription/rotate`). Response `200`: `{ "token": "new-plaintext-token" }`.
 
 ### POST /api/users/:id/reset-traffic
 

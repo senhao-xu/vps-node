@@ -99,6 +99,44 @@ func (r *Repo) DeleteTrafficRecordsBeyondCap(ctx context.Context, keep, limit in
 	return r.DeleteTrafficRecordsUpToIDBatch(ctx, cutoff, limit)
 }
 
+func (r *Repo) CountVisitRecords(ctx context.Context) (int64, error) {
+	return r.execCount(ctx, `SELECT COUNT(*) FROM visit_records`)
+}
+
+// VisitRecordsCapCutoffID returns the id of the newest visit_records row
+// beyond the keep-newest cap, or ok=false when the table is already within cap.
+func (r *Repo) VisitRecordsCapCutoffID(ctx context.Context, keep int64) (int64, bool, error) {
+	var cutoff int64
+	offset := keep
+	if offset < 0 {
+		offset = 0
+	}
+	err := r.DB.QueryRowContext(ctx,
+		`SELECT id FROM visit_records ORDER BY id DESC LIMIT 1 OFFSET ?`, offset).Scan(&cutoff)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, mapErr(err)
+	}
+	return cutoff, true, nil
+}
+
+// DeleteVisitRecordsUpToIDBatch deletes up to limit visit_records rows with
+// id <= cutoffID in ascending id order.
+func (r *Repo) DeleteVisitRecordsUpToIDBatch(ctx context.Context, cutoffID, limit int64) (int64, error) {
+	return r.execDeleteBatch(ctx,
+		`DELETE FROM visit_records WHERE id IN (SELECT id FROM visit_records WHERE id <= ? ORDER BY id LIMIT ?)`,
+		cutoffID, limit)
+}
+
+// Optimize runs SQLite's lightweight PRAGMA optimize to refresh query-planner
+// statistics after retention sweeps.
+func (r *Repo) Optimize(ctx context.Context) error {
+	_, err := r.DB.ExecContext(ctx, `PRAGMA optimize`)
+	return mapErr(err)
+}
+
 func (r *Repo) execCount(ctx context.Context, query string) (int64, error) {
 	var n int64
 	if err := r.DB.QueryRowContext(ctx, query).Scan(&n); err != nil {

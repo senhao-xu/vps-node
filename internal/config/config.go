@@ -32,6 +32,7 @@ const (
 	minSweepInterval     = time.Second
 
 	defaultMaxTrafficRecords = 5_000_000
+	defaultMaxVisitRecords   = 5_000_000
 )
 
 // AppKeySettingKey is the settings-table key used to persist an
@@ -51,6 +52,9 @@ type Retention struct {
 	// MaxTrafficRecords bounds raw rows regardless of the retention window;
 	// 0 disables the cap.
 	MaxTrafficRecords int64
+	// MaxVisitRecords bounds visit_records rows regardless of the retention
+	// window; 0 disables the cap.
+	MaxVisitRecords int64
 }
 
 type Admin struct {
@@ -148,6 +152,7 @@ type panelFile struct {
 		AggregateDays int    `yaml:"aggregate_days"`
 		SweepInterval int    `yaml:"sweep_interval_seconds"`
 		MaxTraffic    *int64 `yaml:"max_traffic_records"`
+		MaxVisits     *int64 `yaml:"max_visit_records"`
 	} `yaml:"retention"`
 }
 
@@ -178,6 +183,7 @@ func LoadPanel(path string) (*Panel, error) {
 			AggregateDays:     defaultAggregateDays,
 			SweepInterval:     defaultSweepInterval,
 			MaxTrafficRecords: defaultMaxTrafficRecords,
+			MaxVisitRecords:   defaultMaxVisitRecords,
 		},
 		Admin: Admin{Username: defaultAdminUsername},
 	}
@@ -209,6 +215,9 @@ func LoadPanel(path string) (*Panel, error) {
 		}
 		if pf.Retention.MaxTraffic != nil {
 			cfg.Retention.MaxTrafficRecords = max64(*pf.Retention.MaxTraffic, 0)
+		}
+		if pf.Retention.MaxVisits != nil {
+			cfg.Retention.MaxVisitRecords = max64(*pf.Retention.MaxVisits, 0)
 		}
 		if strings.TrimSpace(pf.Admin.Username) != "" {
 			cfg.Admin.Username = strings.TrimSpace(pf.Admin.Username)
@@ -250,6 +259,13 @@ func LoadPanel(path string) (*Panel, error) {
 			return nil, fmt.Errorf("PANEL_RETENTION_MAX_TRAFFIC_RECORDS: %w", err)
 		}
 		cfg.Retention.MaxTrafficRecords = max64(n, 0)
+	}
+	if v := os.Getenv("PANEL_RETENTION_MAX_VISIT_RECORDS"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("PANEL_RETENTION_MAX_VISIT_RECORDS: %w", err)
+		}
+		cfg.Retention.MaxVisitRecords = max64(n, 0)
 	}
 	if v := os.Getenv("PANEL_ADMIN_USER"); v != "" {
 		cfg.Admin.Username = strings.TrimSpace(v)

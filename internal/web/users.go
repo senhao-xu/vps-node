@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,6 +78,15 @@ func newUUIDv4() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", buf[0:4], buf[4:6], buf[6:8], buf[8:10], buf[10:16]), nil
 }
 
+var validUserSortBy = map[string]bool{
+	"id":           true,
+	"username":     true,
+	"traffic":      true,
+	"expires_at":   true,
+	"online_count": true,
+	"created_at":   true,
+}
+
 func (h *Handler) handleUserList(w http.ResponseWriter, r *http.Request) {
 	page, err := parsePageQuery(r)
 	if err != nil {
@@ -94,14 +104,62 @@ func (h *Handler) handleUserList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errInvalid("invalid expiry filter"))
 		return
 	}
+	groupID, err := queryID(r, "group_id")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var online *bool
+	if raw := q.Get("online"); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			writeErr(w, errInvalid("invalid online filter"))
+			return
+		}
+		online = &v
+	}
+	expiringDays := 0
+	if raw := q.Get("expiring_days"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 3650 {
+			writeErr(w, errInvalid("invalid expiring_days filter"))
+			return
+		}
+		expiringDays = n
+	}
+	nearQuota := false
+	if raw := q.Get("near_quota"); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			writeErr(w, errInvalid("invalid near_quota filter"))
+			return
+		}
+		nearQuota = v
+	}
+	sortBy := q.Get("sort_by")
+	if sortBy != "" && !validUserSortBy[sortBy] {
+		writeErr(w, errInvalid("invalid sort_by parameter"))
+		return
+	}
+	sortDir := q.Get("sort_dir")
+	if sortDir != "" && sortDir != "asc" && sortDir != "desc" {
+		writeErr(w, errInvalid("invalid sort_dir parameter"))
+		return
+	}
 
-	query := q.Get("query")
+	query := strings.TrimSpace(q.Get("query"))
 	filter := repo.UserFilter{
-		Query:    query,
-		Status:   status,
-		Expiry:   expiry,
-		Page:     page.Page,
-		PageSize: page.PageSize,
+		Query:        query,
+		Status:       status,
+		Expiry:       expiry,
+		GroupID:      groupID,
+		Online:       online,
+		ExpiringDays: expiringDays,
+		NearQuota:    nearQuota,
+		SortBy:       sortBy,
+		SortDir:      sortDir,
+		Page:         page.Page,
+		PageSize:     page.PageSize,
 	}
 	if query != "" {
 		filter.TokenHash = adminauth.HashToken(query)

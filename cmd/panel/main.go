@@ -142,7 +142,8 @@ func run() error {
 	srv := httpx.NewServer(httpx.ServerOptions{Addr: cfg.Listen, Handler: root, Logger: logger})
 
 	sweeper := janitor.New(store, cfg.Retention.SweepInterval, logger).
-		WithCaps(cfg.Retention.MaxTrafficRecords)
+		WithCaps(cfg.Retention.MaxTrafficRecords).
+		WithVisitCap(cfg.Retention.MaxVisitRecords)
 
 	refresher := janitor.NewCustomNodeRefresher(store, cfg.AppKey(), time.Minute, logger)
 

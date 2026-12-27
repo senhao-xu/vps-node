@@ -373,3 +373,50 @@ func TestSweepReclaimsStaleDetectionRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestSweepEnforcesVisitRecordsCap(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	serverID, err := f.repo.CreateServer(ctx, "s1", repo.ServerStatusActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentID, err := f.repo.CreateAgent(ctx, serverID, "key-hash-vcap", "1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeID, err := f.repo.CreateNode(ctx, repo.NewNode{
+		ServerID: serverID, Address: "1.1.1.1", Name: "n1", Protocol: "vless", Port: 443, ProtocolSettings: "{}", Rate: 1, Tags: "[]",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	userID, err := f.repo.CreateUser(ctx, repo.NewUser{UUID: "u-vcap", Username: "vcap", TokenHash: "th-vcap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	records := make([]repo.NewVisitRecord, 0, 25)
+	for i := 0; i < 25; i++ {
+		records = append(records, repo.NewVisitRecord{
+			UserID: userID, NodeID: nodeID, ServerID: serverID,
+			DestHost: "example.com", DestPort: 443, Network: "tcp",
+			Upload: 10, Download: 20, CreatedAt: now.Add(-time.Duration(25-i) * time.Minute),
+		})
+	}
+	if _, _, err := f.repo.IngestVisitBatch(ctx, agentID, 1, serverID, records); err != nil {
+		t.Fatalf("seed visits: %v", err)
+	}
+
+	j := janitor.New(f.repo, time.Hour, slog.New(slog.NewTextHandler(io.Discard, nil))).
+		WithVisitCap(10)
+	if err := j.Sweep(ctx); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+
+	if got := mustCount(t, f, `SELECT COUNT(*) FROM visit_records`); got != 10 {
+		t.Fatalf("visit records must be capped to 10, got %d", got)
+	}
+}

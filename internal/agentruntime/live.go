@@ -148,7 +148,7 @@ func (l *Loop) runLive(ctx context.Context) {
 			watch = false
 			generation = current
 		}
-		report := kernel.Activity(watch, targets && l.cfg.Collection.Visits)
+		report := kernel.Activity(watch, targets && l.visitsEnabled())
 		report.Network = network.collect()
 		report.Generation = generation
 		report.Result = result

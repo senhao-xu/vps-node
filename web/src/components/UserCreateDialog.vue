@@ -15,7 +15,6 @@ import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import NodeChecklist from '@/components/NodeChecklist.vue'
 import OneTimeSecret from '@/components/OneTimeSecret.vue'
-import CopyText from '@/components/CopyText.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 
@@ -167,12 +166,12 @@ async function submit() {
   <ModalDialog
     :open="props.open"
     :title="created ? '用户创建成功' : '创建用户'"
-    :subtitle="created ? undefined : '创建用户并分配节点授权，Token 仅显示一次'"
+    :subtitle="created ? undefined : '创建用户并分配节点授权与订阅链接'"
     :width="560"
     @close="emit('close')"
   >
     <template v-if="created">
-      <p>用户已创建，请立即保存以下一次性 Token：</p>
+      <p>用户已创建，可直接复制订阅链接分发给客户端：</p>
       <div class="created-info">
         <span class="text-secondary">用户名：</span>
         <code class="mono">{{ created.username }}</code>
@@ -184,19 +183,8 @@ async function submit() {
       <OneTimeSecret
         label="订阅链接"
         :value="created.subscription_url"
-        hint="订阅链接可随时在用户详情页查看与复制。"
+        hint="订阅链接可随时在用户详情页查看、复制或轮换。"
       />
-      <div class="token-secret">
-        <span class="text-secondary">用户 Token（仅显示一次）</span>
-        <CopyText
-          class="token-value"
-          :text="created.token"
-          :display="created.token"
-        />
-        <p class="token-hint">
-          仅显示这一次，请立即复制保存，关闭后无法再次查看。
-        </p>
-      </div>
     </template>
     <template v-else>
       <ErrorBanner
@@ -438,24 +426,5 @@ async function submit() {
 
 .created-info {
   margin: 0 0 var(--spacing-sm);
-}
-
-.token-secret {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--spacing-xs);
-}
-
-.token-value :deep(.value) {
-  font-family: var(--font-mono);
-  white-space: normal;
-  word-break: break-all;
-}
-
-.token-hint {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-warning);
 }
 </style>

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
@@ -25,8 +26,11 @@ type Runtime struct {
 	tracker         *ConnTracker
 	pendingTrackers []*ConnTracker
 	retiredTraffic  map[Pair]Traffic
+	runningConfig   []byte
 	lastConfig      []byte
 	lastUsers       []UserRef
+	peerDeviceIPs   map[int64][]string
+	visitsDisabled  atomic.Bool
 	stopGen         uint64
 	cachePath       string
 	cacheTempDir    string
@@ -35,6 +39,47 @@ type Runtime struct {
 
 func NewRuntime() *Runtime {
 	return &Runtime{}
+}
+
+// SetVisitsEnabled toggles close-time visit recording for the active tracker
+// and any future tracker created by Start/Reload.
+func (r *Runtime) SetVisitsEnabled(enabled bool) {
+	r.visitsDisabled.Store(!enabled)
+	r.mu.Lock()
+	tracker := r.tracker
+	r.mu.Unlock()
+	if tracker != nil {
+		tracker.SetVisitsEnabled(enabled)
+	}
+}
+
+// SetPeerDeviceIPs updates remote-server active device IPs on the active
+// tracker and remembers them across future reloads.
+func (r *Runtime) SetPeerDeviceIPs(byUser map[int64][]string) {
+	cloned := clonePeerDeviceIPs(byUser)
+	r.mu.Lock()
+	r.peerDeviceIPs = cloned
+	tracker := r.tracker
+	r.mu.Unlock()
+	if tracker != nil {
+		tracker.SetPeerDeviceIPs(cloned)
+	}
+}
+
+func clonePeerDeviceIPs(in map[int64][]string) map[int64][]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[int64][]string, len(in))
+	for id, ips := range in {
+		if len(ips) > 0 {
+			out[id] = append([]string(nil), ips...)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
@@ -48,7 +93,31 @@ func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 		return err
 	}
 	userSnapshot := cloneUserRefs(users)
+
+	// Fast zero-disruption path: when the running sing-box instance already
+	// matches the desired config (e.g. speed_limit / device_limit updates) or
+	// differs only by removed panel users (disable / expire / quota / revoke),
+	// update the tracker in place and close only revoked user connections
+	// without tearing down box.Box for healthy subscribers.
+	r.mu.Lock()
+	if r.stopGen == gen && r.inst != nil && r.tracker != nil {
+		if compatible, revoked := hotUpdateDiff(r.runningConfig, prepared); compatible {
+			tracker := r.tracker
+			r.lastConfig = prepared
+			r.lastUsers = userSnapshot
+			r.mu.Unlock()
+			tracker.UpdateUsers(userSnapshot, revoked)
+			return nil
+		}
+	}
+	peerIPs := clonePeerDeviceIPs(r.peerDeviceIPs)
+	r.mu.Unlock()
+
 	tracker := NewConnTracker(userSnapshot)
+	tracker.SetVisitsEnabled(!r.visitsDisabled.Load())
+	if len(peerIPs) > 0 {
+		tracker.SetPeerDeviceIPs(peerIPs)
+	}
 	inst, err := buildInstance(prepared, tracker)
 	if err != nil {
 		return err
@@ -79,6 +148,10 @@ func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 		}
 		if previousTracker == nil {
 			previousTracker = NewConnTracker(r.lastUsers)
+			previousTracker.SetVisitsEnabled(!r.visitsDisabled.Load())
+			if len(r.peerDeviceIPs) > 0 {
+				previousTracker.SetPeerDeviceIPs(r.peerDeviceIPs)
+			}
 		} else {
 			r.unretireTracker(previousTracker)
 		}
@@ -94,13 +167,171 @@ func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 			return errors.Join(applyErr, fmt.Errorf("restore previous sing-box config: %w", restoreErr))
 		}
 		r.inst = restored
+		r.runningConfig = r.lastConfig
 		return applyErr
 	}
 	r.inst = inst
 	r.tracker = tracker
+	r.runningConfig = prepared
 	r.lastConfig = prepared
 	r.lastUsers = userSnapshot
 	return nil
+}
+
+// hotUpdateDiff reports whether desiredJSON can be served by the currently
+// running sing-box instance (started with runningJSON) via an in-place
+// ConnTracker update instead of restarting box.Box. It returns true when both
+// configs are identical, or when every section and inbound matches except for
+// panel users (u-<id>) removed from inbounds[*].users, along with the list of
+// revoked (user, inbound tag) grants.
+func hotUpdateDiff(runningJSON, desiredJSON []byte) (bool, []revokedGrant) {
+	if len(runningJSON) == 0 || len(desiredJSON) == 0 {
+		return false, nil
+	}
+	if bytes.Equal(runningJSON, desiredJSON) {
+		return true, nil
+	}
+	var runningTop, desiredTop map[string]json.RawMessage
+	if json.Unmarshal(runningJSON, &runningTop) != nil || json.Unmarshal(desiredJSON, &desiredTop) != nil {
+		return false, nil
+	}
+	if len(runningTop) != len(desiredTop) {
+		return false, nil
+	}
+	for k, rv := range runningTop {
+		dv, ok := desiredTop[k]
+		if !ok {
+			return false, nil
+		}
+		if k == "inbounds" {
+			continue
+		}
+		if !canonicalJSONEqual(rv, dv) {
+			return false, nil
+		}
+	}
+	return inboundsHotDiff(runningTop["inbounds"], desiredTop["inbounds"])
+}
+
+func inboundsHotDiff(runningRaw, desiredRaw json.RawMessage) (bool, []revokedGrant) {
+	if len(runningRaw) == 0 && len(desiredRaw) == 0 {
+		return true, nil
+	}
+	var runningInbounds, desiredInbounds []map[string]json.RawMessage
+	if json.Unmarshal(runningRaw, &runningInbounds) != nil || json.Unmarshal(desiredRaw, &desiredInbounds) != nil {
+		return false, nil
+	}
+	if len(runningInbounds) != len(desiredInbounds) {
+		return false, nil
+	}
+	var revoked []revokedGrant
+	for i := range runningInbounds {
+		ri, di := runningInbounds[i], desiredInbounds[i]
+		if len(ri) != len(di) {
+			return false, nil
+		}
+		for k, rv := range ri {
+			dv, ok := di[k]
+			if !ok {
+				return false, nil
+			}
+			if k == "users" {
+				continue
+			}
+			if !canonicalJSONEqual(rv, dv) {
+				return false, nil
+			}
+		}
+		var tag string
+		if rawTag, ok := ri["tag"]; ok {
+			_ = json.Unmarshal(rawTag, &tag)
+		}
+		ok, removed := inboundUsersHotDiff(ri["users"], di["users"])
+		if !ok {
+			return false, nil
+		}
+		if len(removed) > 0 && tag == "" {
+			return false, nil
+		}
+		for _, name := range removed {
+			revoked = append(revoked, revokedGrant{user: name, inbound: tag})
+		}
+	}
+	return true, revoked
+}
+
+func inboundUsersHotDiff(runningRaw, desiredRaw json.RawMessage) (bool, []string) {
+	if len(runningRaw) == 0 && len(desiredRaw) == 0 {
+		return true, nil
+	}
+	var runningUsers, desiredUsers []map[string]any
+	if json.Unmarshal(runningRaw, &runningUsers) != nil || json.Unmarshal(desiredRaw, &desiredUsers) != nil {
+		return false, nil
+	}
+	runningMap := make(map[string]string, len(runningUsers))
+	for _, u := range runningUsers {
+		key, ok := canonicalUserEntry(u)
+		if !ok {
+			return false, nil
+		}
+		runningMap[key] = inboundUserName(u)
+	}
+	desiredSet := make(map[string]bool, len(desiredUsers))
+	for _, u := range desiredUsers {
+		key, ok := canonicalUserEntry(u)
+		if !ok {
+			return false, nil
+		}
+		if _, exists := runningMap[key]; !exists {
+			// A new user was added or an existing user's credential changed.
+			return false, nil
+		}
+		desiredSet[key] = true
+	}
+	var removed []string
+	for key, name := range runningMap {
+		if desiredSet[key] {
+			continue
+		}
+		// Only panel users (u-<id>) can be hot-revoked by ConnTracker; relay or
+		// unnamed entries require a full reload.
+		if !isPanelUserName(name) {
+			return false, nil
+		}
+		removed = append(removed, name)
+	}
+	return true, removed
+}
+
+func inboundUserName(u map[string]any) string {
+	if s, ok := u["name"].(string); ok && s != "" {
+		return s
+	}
+	if s, ok := u["username"].(string); ok && s != "" {
+		return s
+	}
+	return ""
+}
+
+func canonicalUserEntry(u map[string]any) (string, bool) {
+	b, err := json.Marshal(u)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+func canonicalJSONEqual(a, b json.RawMessage) bool {
+	if bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b)) {
+		return true
+	}
+	var va, vb any
+	if json.Unmarshal(a, &va) != nil || json.Unmarshal(b, &vb) != nil {
+		return false
+	}
+	ba, err1 := json.Marshal(va)
+	bb, err2 := json.Marshal(vb)
+	return err1 == nil && err2 == nil && bytes.Equal(ba, bb)
 }
 
 func buildInstance(configJSON []byte, tracker *ConnTracker) (*box.Box, error) {
@@ -146,6 +377,7 @@ func (r *Runtime) Stop() error {
 	}
 	err := r.stopLocked()
 	r.tracker = nil
+	r.runningConfig = nil
 	r.lastConfig = nil
 	r.lastUsers = nil
 	if r.cachePathIsTemp {

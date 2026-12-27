@@ -812,7 +812,6 @@ test('the status draft follows a header-driven disable and user switches reset s
     toDataURL: async () => 'data:image/png;base64,',
     getUserSubscription: async () => ({ configured: false, url: null }),
     createUserSubscription: async () => ({ configured: false, url: null }),
-    resetUserToken: async () => ({ token: 't' }),
     rotateUserSubscription: async () => ({ configured: false, url: null }),
     updateUser: async () => {
       throw new Error('updateUser must not run in this test')
@@ -822,7 +821,7 @@ test('the status draft follows a header-driven disable and user switches reset s
     displayUserStatus: () => ({ label: '', tone: 'success' }),
   }, [
     'statusDraft', 'error', 'usernameDraft', 'editingUsername', 'cancelUsernameEdit',
-    'showResetTokenConfirm', 'showRotateConfirm', 'showQrDialog',
+    'showRotateConfirm', 'showQrDialog',
   ])
   assert.equal(ui.statusDraft.value, 'active')
   await tick()
@@ -836,13 +835,11 @@ test('the status draft follows a header-driven disable and user switches reset s
 
   // Local mess left behind by user #1 must not leak into user #2.
   ui.error.value = 'stale failure'
-  ui.showResetTokenConfirm.value = true
   ui.showRotateConfirm.value = true
   ui.showQrDialog.value = true
   ui.props.user = bob
   await tick()
   assert.equal(ui.error.value, '')
-  assert.equal(ui.showResetTokenConfirm.value, false)
   assert.equal(ui.showRotateConfirm.value, false)
   assert.equal(ui.showQrDialog.value, false)
   assert.equal(ui.editingUsername.value, false)
@@ -2687,7 +2684,6 @@ test('UserDetailBasic resets rotatingSubscription and ignores stale mutations ac
     toDataURL: async () => 'data:image/png;base64,',
     getUserSubscription: async id => ({ configured: true, url: `https://sub.example/${id}` }),
     createUserSubscription: async () => ({ configured: false, url: null }),
-    resetUserToken: async () => ({ token: 't' }),
     rotateUserSubscription: () => rotateReq.promise,
     updateUser: () => saveReq.promise,
     useCopyFeedback: () => ({ copied: ref(false), copy: async () => true }),
@@ -3721,7 +3717,6 @@ test('UserDetailBasic sing-box deep link explicitly requests flag=sing-box', asy
     getUserSubscription: async () => ({ configured: true, url: 'https://panel.example.com/s/tok123' }),
     createUserSubscription: async () => ({ configured: true, url: null }),
     rotateUserSubscription: async () => ({ configured: true, url: null }),
-    resetUserToken: async () => ({ token: '' }),
     updateUser: async () => ({}),
     toDataURL: async () => 'data:image/png;base64,ok',
     useCopyFeedback: () => ({ copied: ref(false), copy: async () => {} }),
@@ -3906,4 +3901,56 @@ test('public usage API client posts token in JSON body without auth redirect', a
       },
     },
   ])
+})
+
+test('UsersPage sends quick filters, group filter and sort parameters directly to backend', async t => {
+  const calls = []
+  const ui = component(t, '../pages/UsersPage', {}, {
+    onMounted: fn => fn(),
+    useRouter: () => ({ push: async () => {} }),
+    useToastStore: () => ({ show: () => {} }),
+    listGroups: async () => ({ items: [{ id: 5, name: 'VIP' }] }),
+    listUsers: async params => {
+      calls.push({ ...params })
+      return { items: [], total: 0, page: params.page ?? 1, page_size: params.pageSize ?? 20 }
+    },
+    updateUser: async () => ({}),
+    deleteUser: async () => {},
+    batchSetStatus: async () => ({ updated: 0, missing_ids: [] }),
+    batchDeleteUsers: async () => ({ deleted: 0, missing_ids: [] }),
+  }, ['selectFilter', 'onGroupFilterChange', 'onSort', 'resetFilters', 'query', 'applySearch'])
+  await tick()
+
+  ui.selectFilter('online')
+  await tick()
+  assert.equal(calls.at(-1).online, true)
+  assert.equal(calls.at(-1).status, 'active')
+  assert.equal(calls.at(-1).pageSize, 20)
+
+  ui.selectFilter('expiring')
+  await tick()
+  assert.equal(calls.at(-1).expiringDays, 7)
+
+  ui.selectFilter('quota')
+  await tick()
+  assert.equal(calls.at(-1).nearQuota, true)
+
+  ui.onGroupFilterChange('5')
+  await tick()
+  assert.equal(calls.at(-1).groupId, 5)
+
+  ui.onSort('traffic')
+  await tick()
+  assert.equal(calls.at(-1).sortBy, 'traffic')
+  assert.equal(calls.at(-1).sortDir, 'asc')
+
+  ui.onSort('traffic')
+  await tick()
+  assert.equal(calls.at(-1).sortDir, 'desc')
+
+  ui.resetFilters()
+  await tick()
+  assert.equal(calls.at(-1).groupId, undefined)
+  assert.equal(calls.at(-1).sortBy, undefined)
+  assert.equal(calls.at(-1).nearQuota, undefined)
 })

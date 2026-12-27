@@ -2,11 +2,10 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, X } from 'lucide-vue-next'
-import { batchDeleteUsers, batchSetStatus as batchSetStatusApi, deleteUser, listUsers, updateUser } from '@/api/users'
-import { fetchAllPages } from '@/api/pagination'
+import { batchDeleteUsers, batchSetStatus as batchSetStatusApi, deleteUser, listUsers, updateUser, type UserListParams, type UserSortBy } from '@/api/users'
 import { listGroups } from '@/api/groups'
 import { errorMessage } from '@/api/http'
-import type { Group, User, UserExpiryFilter, UserStatus } from '@/api/types'
+import type { Group, User, UserStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -14,6 +13,7 @@ import ProgressBar from '@/components/ProgressBar.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TablePaginator from '@/components/TablePaginator.vue'
 import UserCreateDialog from '@/components/UserCreateDialog.vue'
+import AppSelect from '@/components/ui/AppSelect.vue'
 import OverflowMenu, { type OverflowMenuItem } from '@/components/ui/OverflowMenu.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
@@ -37,6 +37,7 @@ const error = ref('')
 
 const query = ref('')
 const activeFilter = ref<QuickFilter>('all')
+const selectedGroupId = ref<string>('')
 const showCreate = ref(false)
 
 const deleteTarget = ref<User | null>(null)
@@ -46,7 +47,7 @@ const batchBusy = ref(false)
 const showBatchDelete = ref(false)
 const batchDeleting = ref(false)
 
-const sortKey = ref('')
+const sortKey = ref<UserSortBy | ''>('')
 const sortDir = ref<'asc' | 'desc'>('asc')
 
 const filterPills: Array<{ key: QuickFilter; label: string }> = [
@@ -73,6 +74,10 @@ const columns: Column[] = [
 ]
 
 const groupNameById = computed(() => new Map(groups.value.map((g) => [g.id, g.name])))
+const groupFilterOptions = computed<Array<{ value: string; label: string }>>(() => [
+  { value: '', label: '全部权限组' },
+  ...groups.value.map((g) => ({ value: String(g.id), label: g.name })),
+])
 
 function userGroupNames(user: User): string[] {
   return (user.group_ids ?? [])
@@ -104,70 +109,39 @@ function expiryCellTone(iso: string | null): string {
   return 'text-secondary'
 }
 
-function isExpiringSoon(u: User): boolean {
-  if (u.status !== 'active') return false
-  const d = daysLeft(u.expires_at)
-  return d !== null && d > 0 && d <= 7
-}
-
-function isNearQuota(u: User): boolean {
-  return u.transfer_enable > 0 && u.used_bytes / u.transfer_enable >= 0.9
-}
-
-function backendFilterParams(): { status?: UserStatus; expiry?: UserExpiryFilter } {
+function backendFilterParams(): Omit<UserListParams, 'query' | 'page' | 'pageSize' | 'sortBy' | 'sortDir' | 'groupId'> {
   switch (activeFilter.value) {
-    // "正常" and the client-side quick filters must exclude already-expired
-    // accounts, whose status still reads "active" until the backend flips it.
     case 'active':
-    case 'expiring':
+      return { status: 'active' }
     case 'online':
-      return { status: 'active', expiry: 'valid' }
+      return { status: 'active', online: true }
+    case 'expiring':
+      return { expiringDays: 7 }
+    case 'quota':
+      return { nearQuota: true }
     case 'disabled':
       return { status: 'disabled' }
     case 'expired':
-      return { expiry: 'expired' }
+      return { status: 'expired' }
     default:
       return {}
   }
 }
 
-const visibleItems = computed(() => {
-  let list = items.value
-  if (activeFilter.value === 'online') {
-    list = list.filter((u) => u.online_count > 0)
-  } else if (activeFilter.value === 'expiring') {
-    list = list.filter((u) => isExpiringSoon(u))
-  } else if (activeFilter.value === 'quota') {
-    list = list.filter((u) => isNearQuota(u))
-  }
-
-  if (!sortKey.value) return list
-  const dir = sortDir.value === 'asc' ? 1 : -1
-  return [...list].sort((a, b) => {
-    switch (sortKey.value) {
-      case 'username':
-        return a.username.localeCompare(b.username) * dir
-      case 'traffic':
-        return (a.used_bytes - b.used_bytes) * dir
-      case 'expires_at':
-        return (a.expires_at ?? '').localeCompare(b.expires_at ?? '') * dir
-      default:
-        return 0
-    }
-  })
-})
-
 function onSort(key: string) {
-  if (sortKey.value === key) {
+  const nextKey = key as UserSortBy
+  if (sortKey.value === nextKey) {
     if (sortDir.value === 'asc') sortDir.value = 'desc'
     else {
       sortKey.value = ''
       sortDir.value = 'asc'
     }
   } else {
-    sortKey.value = key
+    sortKey.value = nextKey
     sortDir.value = 'asc'
   }
+  page.value = 1
+  void load()
 }
 
 function rowActions(row: User): OverflowMenuItem[] {
@@ -190,31 +164,16 @@ async function load() {
   selectedIds.value = []
   try {
     const params = backendFilterParams()
-    // online/expiring/quota are decided client-side, so the backend filter can
-    // only narrow the candidates — the full active list has to be loaded,
-    // otherwise rows past the first page (or the 100-item cap) vanish.
-    const isClientFilter =
-      activeFilter.value === 'online' ||
-      activeFilter.value === 'expiring' ||
-      activeFilter.value === 'quota'
-    const listRequest = isClientFilter
-      ? fetchAllPages((reqPage) =>
-          listUsers({
-            query: query.value.trim() || undefined,
-            status: params.status,
-            expiry: params.expiry,
-            page: reqPage,
-            pageSize: 100,
-          }),
-        )
-      : listUsers({
-          query: query.value.trim() || undefined,
-          status: params.status,
-          expiry: params.expiry,
-          page: page.value,
-          pageSize: pageSize.value,
-        })
-    const result = await listRequest
+    const groupId = selectedGroupId.value ? Number(selectedGroupId.value) : undefined
+    const result = await listUsers({
+      query: query.value.trim() || undefined,
+      ...params,
+      groupId,
+      sortBy: sortKey.value || undefined,
+      sortDir: sortKey.value ? sortDir.value : undefined,
+      page: page.value,
+      pageSize: pageSize.value,
+    })
     if (seq !== loadSeq) return
     items.value = result.items
     total.value = result.total
@@ -247,6 +206,12 @@ function selectFilter(filter: QuickFilter) {
   void load()
 }
 
+function onGroupFilterChange(value: string) {
+  selectedGroupId.value = value
+  page.value = 1
+  void load()
+}
+
 function applySearch() {
   page.value = 1
   void load()
@@ -255,6 +220,9 @@ function applySearch() {
 function resetFilters() {
   query.value = ''
   activeFilter.value = 'all'
+  selectedGroupId.value = ''
+  sortKey.value = ''
+  sortDir.value = 'asc'
   page.value = 1
   void load()
 }
@@ -373,9 +341,20 @@ onMounted(() => {
     <div class="table-toolbar">
       <SearchInput
         v-model="query"
-        placeholder="用户名 / UUID / Token"
+        placeholder="用户名 / UUID / 订阅 Token"
         @search="applySearch"
       />
+      <div
+        v-if="groups.length > 0"
+        class="group-filter"
+      >
+        <AppSelect
+          :model-value="selectedGroupId"
+          :options="groupFilterOptions"
+          label="按权限组筛选"
+          @update:model-value="onGroupFilterChange"
+        />
+      </div>
       <div
         class="pill-group"
         role="group"
@@ -393,7 +372,7 @@ onMounted(() => {
         </button>
       </div>
       <button
-        v-if="query || activeFilter !== 'all'"
+        v-if="query || activeFilter !== 'all' || selectedGroupId || sortKey"
         type="button"
         class="btn ghost small"
         @click="resetFilters"
@@ -405,7 +384,7 @@ onMounted(() => {
 
     <DataTable
       :columns="columns"
-      :rows="visibleItems"
+      :rows="items"
       :row-key="(row) => row.id"
       :loading="loading"
       selectable
@@ -538,7 +517,6 @@ onMounted(() => {
     </DataTable>
 
     <TablePaginator
-      v-if="activeFilter !== 'online' && activeFilter !== 'expiring' && activeFilter !== 'quota'"
       :page="page"
       :page-size="pageSize"
       :total="total"
@@ -621,6 +599,11 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.group-filter {
+  width: 150px;
+  flex: none;
+}
+
 .ucell {
   display: flex;
   align-items: center;

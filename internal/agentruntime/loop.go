@@ -51,6 +51,18 @@ type trafficDrainer interface {
 	DrainTraffic() map[kernelsingbox.Pair]kernelsingbox.Traffic
 }
 
+// visitToggler is an optional Kernel extension that stops close-time visit
+// buffering inside the tracker when visit collection is disabled.
+type visitToggler interface {
+	SetVisitsEnabled(enabled bool)
+}
+
+// peerDeviceTracker is an optional Kernel extension that feeds remote-server
+// active device IPs into cross-server device_limit checks.
+type peerDeviceTracker interface {
+	SetPeerDeviceIPs(byUser map[int64][]string)
+}
+
 type Loop struct {
 	hops     hopManager
 	cfg      *config.Agent
@@ -84,6 +96,7 @@ type Loop struct {
 	visitInflight      []agentclient.VisitBatch
 	visitInflightIdx   int
 	pendingVisits      []kernelsingbox.Visit
+	panelVisitsEnabled *bool
 	lastApplyError     string
 	lastSyncAt         time.Time
 	lastSyncError      string
@@ -134,7 +147,7 @@ func NewLoop(o LoopOptions) *Loop {
 	if o.State == nil {
 		o.State = &agentstate.State{}
 	}
-	return &Loop{
+	l := &Loop{
 		instance:    rand.Text(),
 		hops:        hopManager{sync: syncHops},
 		cfg:         o.Config,
@@ -154,6 +167,26 @@ func NewLoop(o LoopOptions) *Loop {
 		forceApply:  true,
 		now:         time.Now,
 	}
+	if toggler, ok := l.kernel.(visitToggler); ok {
+		toggler.SetVisitsEnabled(l.cfg.Collection.Visits)
+	}
+	return l
+}
+
+func (l *Loop) visitsEnabledLocked() bool {
+	if !l.cfg.Collection.Visits {
+		return false
+	}
+	if l.panelVisitsEnabled != nil {
+		return *l.panelVisitsEnabled
+	}
+	return true
+}
+
+func (l *Loop) visitsEnabled() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.visitsEnabledLocked()
 }
 
 func (l *Loop) nowTime() time.Time {
@@ -343,11 +376,12 @@ func (l *Loop) shutdownFlush() {
 	} else {
 		l.collectDeltas(preStopSnapshot.Traffic)
 	}
-	if l.cfg.Collection.Visits {
+	if l.visitsEnabled() {
 		l.appendPendingVisits(visits)
 	}
 	l.mu.Lock()
 	waiting := l.awaitingHeartbeat
+	visitsEnabled := l.visitsEnabledLocked()
 	l.mu.Unlock()
 	if waiting || l.client == nil {
 		return
@@ -355,7 +389,7 @@ func (l *Loop) shutdownFlush() {
 	flushCtx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	now := time.Now().UTC()
-	sendTraffic, sendVisits := l.cfg.Collection.Traffic, l.cfg.Collection.Visits
+	sendTraffic, sendVisits := l.cfg.Collection.Traffic, visitsEnabled
 	for (sendTraffic || sendVisits) && flushCtx.Err() == nil {
 		if sendTraffic {
 			l.flushTraffic(flushCtx, now)
@@ -473,6 +507,16 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	}
 	l.liveGeneration = resp.Generation
 	l.publicIPRefreshAckPending = false
+	if resp.CollectionVisits != nil {
+		enabled := *resp.CollectionVisits
+		l.panelVisitsEnabled = &enabled
+	}
+	visitsEnabled := l.visitsEnabledLocked()
+	if !visitsEnabled {
+		l.pendingVisits = nil
+		l.visitInflight = nil
+		l.visitInflightIdx = 0
+	}
 	if l.failedAttempts > 0 && resp.ServerRevision != l.lastFailedRevision {
 		l.lastFailedRevision = 0
 		l.failedAttempts = 0
@@ -482,6 +526,12 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	needsConfig := resp.ServerRevision > l.state.AppliedRevision || (resp.Generation != "" && resp.ServerRevision > 0 && resp.Generation != l.state.AppliedGeneration)
 	needsSync := resp.Disabled != l.stopped || (!resp.Disabled && needsConfig && !inFailedBackoff)
 	l.mu.Unlock()
+	if toggler, ok := l.kernel.(visitToggler); ok {
+		toggler.SetVisitsEnabled(visitsEnabled)
+	}
+	if peerTracker, ok := l.kernel.(peerDeviceTracker); ok {
+		peerTracker.SetPeerDeviceIPs(resp.PeerDeviceIPs)
+	}
 	if needsSync && nudge != nil {
 		nudge()
 	}
@@ -669,8 +719,10 @@ func (l *Loop) syncPass(ctx context.Context) {
 	} else {
 		l.collectDeltas(l.kernel.Snapshot().Traffic)
 	}
-	if l.cfg.Collection.Visits {
+	if l.visitsEnabled() {
 		l.appendPendingVisits(l.kernel.DrainVisits())
+	} else {
+		_ = l.kernel.DrainVisits()
 	}
 	if err := l.kernel.Start(resp.Config.Singbox, toUserRefs(resp.Users)); err != nil {
 		failNow := l.nowTime()
@@ -693,8 +745,10 @@ func (l *Loop) syncPass(ctx context.Context) {
 	}
 
 	if hasDrainer {
-		if l.cfg.Collection.Visits {
+		if l.visitsEnabled() {
 			l.appendPendingVisits(l.kernel.DrainVisits())
+		} else {
+			_ = l.kernel.DrainVisits()
 		}
 		l.addTrafficDeltas(drainer.DrainTraffic())
 	}
@@ -734,7 +788,8 @@ func (l *Loop) telemetryPass(ctx context.Context) {
 	} else {
 		l.collectDeltas(snapshot.Traffic)
 	}
-	if l.cfg.Collection.Visits {
+	visitsEnabled := l.visitsEnabled()
+	if visitsEnabled {
 		l.appendPendingVisits(visits)
 	}
 	l.mu.Lock()
@@ -747,7 +802,7 @@ func (l *Loop) telemetryPass(ctx context.Context) {
 		l.flushTraffic(ctx, now)
 	}
 	l.flushDevices(ctx, snapshot.Devices, now)
-	if l.cfg.Collection.Visits {
+	if visitsEnabled {
 		l.flushVisits(ctx, nil)
 	}
 }

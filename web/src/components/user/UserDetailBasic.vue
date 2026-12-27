@@ -2,14 +2,13 @@
 import { computed, ref, watch } from 'vue'
 import { toDataURL } from 'qrcode'
 import { Box, Check, Copy, ExternalLink, Gauge, Pencil, QrCode, RefreshCw, Rocket, Send } from 'lucide-vue-next'
-import { createUserSubscription, getUserSubscription, resetUserToken, rotateUserSubscription, updateUser } from '@/api/users'
+import { createUserSubscription, getUserSubscription, rotateUserSubscription, updateUser } from '@/api/users'
 import { errorMessage } from '@/api/http'
 import type { UserDetail, UserStatus, Subscription } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CopyText from '@/components/CopyText.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
-import OneTimeSecret from '@/components/OneTimeSecret.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
@@ -26,7 +25,6 @@ const emit = defineEmits<{
   (e: 'updated', user: UserDetail): void
 }>()
 
-const tokenRevealed = ref<string | null>(null)
 const statusDraft = ref<UserStatus>('active')
 const savingStatus = ref(false)
 const usernameDraft = ref('')
@@ -37,8 +35,6 @@ const subscription = ref<Subscription>({ configured: false, url: null })
 const loadingSubscription = ref(false)
 const rotatingSubscription = ref(false)
 
-const showResetTokenConfirm = ref(false)
-const resettingToken = ref(false)
 const showRotateConfirm = ref(false)
 const showQrDialog = ref(false)
 const qrDataUrl = ref('')
@@ -58,7 +54,6 @@ watch(
   async (userId) => {
     const seq = ++subscriptionSeq
     rotateSeq += 1
-    tokenRevealed.value = null
     // Only `active` counts as "on": an expired user must show the switch off
     // so toggling it on sends an explicit active (re-enable) request.
     statusDraft.value = props.user.status === 'active' ? 'active' : 'disabled'
@@ -66,12 +61,10 @@ watch(
     editingUsername.value = false
     savingUsername.value = false
     savingStatus.value = false
-    resettingToken.value = false
     rotatingSubscription.value = false
     // Switching users must not leak the previous user's error banner or any
     // dialog that was left open.
     error.value = ''
-    showResetTokenConfirm.value = false
     showRotateConfirm.value = false
     showQrDialog.value = false
     subscription.value = { configured: false, url: null }
@@ -253,23 +246,6 @@ async function saveStatus(enabled: boolean) {
     error.value = errorMessage(err)
   } finally {
     if (targetId === props.user.id) savingStatus.value = false
-  }
-}
-
-async function resetToken() {
-  const targetId = props.user.id
-  resettingToken.value = true
-  error.value = ''
-  try {
-    const result = await resetUserToken(targetId)
-    if (targetId !== props.user.id) return
-    tokenRevealed.value = result.token
-    showResetTokenConfirm.value = false
-  } catch (err) {
-    if (targetId !== props.user.id) return
-    error.value = errorMessage(err)
-  } finally {
-    if (targetId === props.user.id) resettingToken.value = false
   }
 }
 </script>
@@ -548,43 +524,8 @@ async function resetToken() {
             {{ formatDateTime(props.user.created_at) }}
           </dd>
         </div>
-        <div
-          class="kv-cell"
-          :class="{ 'span-all': Boolean(tokenRevealed), stack: Boolean(tokenRevealed) }"
-        >
-          <dt>Token</dt>
-          <dd v-if="tokenRevealed">
-            <div class="token-body">
-              <OneTimeSecret
-                label="新 Token（旧 Token 已失效）"
-                :value="tokenRevealed"
-              />
-            </div>
-          </dd>
-          <dd v-else>
-            <span class="masked mono">••••••••••••</span>
-            <button
-              type="button"
-              class="btn ghost small"
-              @click="showResetTokenConfirm = true"
-            >
-              <RefreshCw :size="12" />
-              重置
-            </button>
-          </dd>
-        </div>
       </dl>
     </div>
-
-    <ConfirmDialog
-      :open="showResetTokenConfirm"
-      title="重置 Token"
-      :message="`确定重置用户 #${props.user.id} 的 Token 吗？\n旧 Token 将立即失效。新 Token 仅显示一次。`"
-      confirm-text="重置"
-      :loading="resettingToken"
-      @cancel="showResetTokenConfirm = false"
-      @confirm="resetToken"
-    />
 
     <ConfirmDialog
       :open="showRotateConfirm"
@@ -897,15 +838,6 @@ async function resetToken() {
   min-height: 28px;
   padding: 4px 8px;
   font-size: 12.5px;
-}
-
-.token-body {
-  width: 100%;
-}
-
-.masked {
-  letter-spacing: 2px;
-  color: var(--color-text-secondary);
 }
 
 .qr-body {
