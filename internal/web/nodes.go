@@ -105,9 +105,19 @@ func (h *Handler) handleNodeList(w http.ResponseWriter, r *http.Request) {
 	h.populateRoutingRefs(r.Context(), nodes)
 	offlineAfter := h.offlineAfter(r.Context())
 	now := time.Now()
+	ids := make([]int64, 0, len(nodes))
+	for _, n := range nodes {
+		ids = append(ids, n.ID)
+	}
+	health, err := h.healthByNode(r.Context(), ids)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	items := make([]nodeDTO, 0, len(nodes))
 	for _, n := range nodes {
 		dto := toNodeDTO(n)
+		dto.Health = health[n.ID]
 		dto.ServerStatus = effectiveServerStatus(repo.Server{Status: n.ServerStatus, LastSeenAt: n.ServerLastSeenAt}, offlineAfter, now)
 		items = append(items, dto)
 	}

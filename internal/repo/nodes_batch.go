@@ -50,36 +50,13 @@ func (r *Repo) BatchSetNodeStatusAndBump(ctx context.Context, ids []int64, statu
 				updated++
 				continue
 			}
-			if status == NodeStatusActive {
-				// Guard active-port collision per server before updating.
-				var conflictID int64
-				err := tx.QueryRowContext(ctx,
-					`SELECT id FROM nodes WHERE server_id = ? AND port = ? AND status = 'active' AND id != ? LIMIT 1`,
-					n.ServerID, n.Port, n.ID).Scan(&conflictID)
-				if err == nil {
-					skipped = append(skipped, NodeBatchSkip{ID: n.ID, Name: n.Name, Reason: "该服务器端口已被其他启用节点占用"})
-					continue
-				} else if !errors.Is(err, sql.ErrNoRows) {
-					return mapErr(err)
-				}
-				settings, err := prepareHopRange(ctx, tx, n.ServerID, n.ID, n.Protocol, n.Port, n.ProtocolSettings, status)
-				if errors.Is(err, ErrHopConflict) {
-					skipped = append(skipped, NodeBatchSkip{ID: n.ID, Name: n.Name, Reason: err.Error()})
-					continue
-				}
-				if err != nil {
-					return err
-				}
-				n.ProtocolSettings = settings
+			reason, err := applyBatchNodeStatus(ctx, tx, n, status, now)
+			if err != nil {
+				return err
 			}
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE nodes SET status = ?, protocol_settings = ?, updated_at = ? WHERE id = ?`,
-				status, n.ProtocolSettings, now, n.ID); err != nil {
-				if errors.Is(mapErr(err), ErrConflict) {
-					skipped = append(skipped, NodeBatchSkip{ID: n.ID, Name: n.Name, Reason: "端口冲突"})
-					continue
-				}
-				return mapErr(err)
+			if reason != "" {
+				skipped = append(skipped, NodeBatchSkip{ID: n.ID, Name: n.Name, Reason: reason})
+				continue
 			}
 			updated++
 			mutated = true
@@ -249,4 +226,37 @@ func (r *Repo) BatchDeleteNodesAndBump(ctx context.Context, ids []int64) (int64,
 		BumpContentEpoch()
 	}
 	return deleted, skipped, missing, nil
+}
+
+func applyBatchNodeStatus(ctx context.Context, tx *sql.Tx, n Node, status string, now int64) (string, error) {
+	if status == NodeStatusActive {
+		// Guard active-port collision per server before updating.
+		var conflictID int64
+		err := tx.QueryRowContext(ctx,
+			`SELECT id FROM nodes WHERE server_id = ? AND port = ? AND status = 'active' AND id != ? LIMIT 1`,
+			n.ServerID, n.Port, n.ID).Scan(&conflictID)
+		if err == nil {
+			return "该服务器端口已被其他启用节点占用", nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return "", mapErr(err)
+		}
+		settings, err := prepareHopRange(ctx, tx, n.ServerID, n.ID, n.Protocol, n.Port, n.ProtocolSettings, status)
+		if errors.Is(err, ErrHopConflict) {
+			return err.Error(), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		n.ProtocolSettings = settings
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE nodes SET status = ?, protocol_settings = ?, updated_at = ? WHERE id = ?`,
+		status, n.ProtocolSettings, now, n.ID); err != nil {
+		if errors.Is(mapErr(err), ErrConflict) {
+			return "端口冲突", nil
+		}
+		return "", mapErr(err)
+	}
+
+	return "", nil
 }

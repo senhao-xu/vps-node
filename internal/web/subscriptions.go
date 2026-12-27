@@ -171,6 +171,9 @@ func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Reques
 		writeErr(w, err)
 		return
 	}
+	access := &subscriptionResponse{ResponseWriter: w, status: http.StatusOK}
+	w = access
+	defer h.recordSubscription(r, u.ID, tokenHash, flag, access, h.subCache)
 	now := time.Now()
 	if u.Status != repo.UserStatusActive || (u.StartedAt != nil && u.StartedAt.After(now)) || (u.ExpiresAt != nil && !u.ExpiresAt.After(now)) || (u.TransferEnable > 0 && u.UsedBytes() >= u.TransferEnable) {
 		h.repo.Maintenance.RUnlock()
@@ -202,7 +205,7 @@ func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		// Phase 2: decrypt, deduplicated upstream fetches (without holding
 		// Maintenance.RLock), and pure CPU rendering.
-		body, err := h.renderSubscriptionFromSnapshot(ctx, u, flag, snap)
+		body, count, err := h.renderSubscriptionFromSnapshot(ctx, u, flag, snap)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -217,7 +220,7 @@ func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Reques
 			writeErr(w, errUnavailable("panel restore in progress"))
 			return
 		}
-		entry = cache.put(key, body)
+		entry = cache.putCounted(key, body, count)
 		h.repo.Maintenance.RUnlock()
 	}
 	// Credential-bearing responses must never be stored by shared proxies/CDNs,
@@ -241,6 +244,7 @@ func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+	access.nodes = entry.nodes
 	_, _ = w.Write(entry.body)
 }
 
@@ -340,12 +344,12 @@ func (h *Handler) loadSubscriptionSnapshot(ctx context.Context, userID int64, fl
 // renderSubscriptionFromSnapshot performs the full subscription render using a
 // previously loaded DB snapshot without holding Maintenance.RLock across
 // upstream custom-node fetches.
-func (h *Handler) renderSubscriptionFromSnapshot(ctx context.Context, u repo.User, flag string, snap subscriptionSnapshot) ([]byte, error) {
+func (h *Handler) renderSubscriptionFromSnapshot(ctx context.Context, u repo.User, flag string, snap subscriptionSnapshot) ([]byte, int, error) {
 	nodes := make([]subscription.Node, 0, len(snap.nodes))
 	for _, n := range snap.nodes {
 		subNode, ok, err := h.renderableSubscriptionNode(n.Node, n.HopBackend)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if !ok {
 			continue
@@ -362,11 +366,12 @@ func (h *Handler) renderSubscriptionFromSnapshot(ctx context.Context, u repo.Use
 	user := subscription.User{ID: u.ID, UUID: u.UUID}
 	switch flag {
 	case "general":
-		return []byte(subscription.RenderGeneralLinksMerged(snap.identityKey, user, nodes, customSources, skipNode, skipCustom)), nil
+		body, count := subscription.RenderGeneralLinksCounted(snap.identityKey, user, nodes, customSources, skipNode, skipCustom)
+		return []byte(body), count, nil
 	case "sing-box":
-		return subscription.RenderSingBoxFilteredMerged(snap.identityKey, user, snap.singBoxTemplate, nodes, customSources, skipNode, skipCustom)
+		return subscription.RenderSingBoxFilteredCounted(snap.identityKey, user, snap.singBoxTemplate, nodes, customSources, skipNode, skipCustom)
 	default:
-		return subscription.RenderClashFilteredMerged(snap.identityKey, user, snap.clashTemplate, nodes, customSources, skipNode, skipCustom)
+		return subscription.RenderClashFilteredCounted(snap.identityKey, user, snap.clashTemplate, nodes, customSources, skipNode, skipCustom)
 	}
 }
 

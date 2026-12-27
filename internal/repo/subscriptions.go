@@ -116,7 +116,9 @@ func (r *Repo) ResolveSubscription(ctx context.Context, tokenHash string) (User,
 func (r *Repo) ListSubscriptionNodes(ctx context.Context, userID int64) ([]SubscriptionNode, error) {
 	rows, err := r.DB.QueryContext(ctx, `SELECT n.id, n.server_id, n.address, n.ipv6_enabled, n.ipv6_address, n.name, n.protocol, n.port, n.protocol_settings, n.secret_enc, n.status, n.created_at, n.updated_at, `+hopBackendSQL+`
 		FROM nodes n JOIN `+effectiveUserNodesSQL+` un ON un.node_id = n.id JOIN servers ON servers.id = n.server_id
-		WHERE un.user_id = ? AND n.status = 'active' AND servers.status = 'active' ORDER BY n.id`, userID)
+		WHERE un.user_id = ? AND n.status = 'active' AND servers.status = 'active'
+        AND NOT EXISTS (SELECT 1 FROM node_health h WHERE h.node_id=n.id AND h.auto_hide=1 AND h.down=1)
+        ORDER BY n.id`, userID)
 	if err != nil {
 		return nil, mapErr(err)
 	}

@@ -48,9 +48,15 @@ func (database *DB) Migrate(ctx context.Context) error {
 	upgrade := !maps.Equal(actual, expected)
 	if upgrade {
 		optionalTables := map[string]bool{
-			"table:server_samples":   true,
-			"table:node_tests":       true,
-			"table:tls_certificates": true,
+			"table:subscription_access":      true,
+			"index:subscription_access_at":   true,
+			"index:subscription_access_user": true,
+			"table:node_health":              true,
+			"table:health_samples":           true,
+			"trigger:reset_node_health":      true,
+			"table:server_samples":           true,
+			"table:node_tests":               true,
+			"table:tls_certificates":         true,
 		}
 		eligible := true
 		for k, v := range actual {

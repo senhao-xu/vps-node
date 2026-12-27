@@ -73,7 +73,7 @@ func TestSnapshotTableCoverage(test *testing.T) {
 		test.Fatal(err)
 	}
 	defer rows.Close()
-	excluded := []string{"admins", "admin_sessions", "schema_migrations", "online_devices", "server_samples", "node_tests", "tls_certificates"}
+	excluded := []string{"admins", "admin_sessions", "schema_migrations", "online_devices", "server_samples", "node_tests", "tls_certificates", "node_health", "health_samples", "subscription_access"}
 	for rows.Next() {
 		var name, statement string
 		if err := rows.Scan(&name, &statement); err != nil {

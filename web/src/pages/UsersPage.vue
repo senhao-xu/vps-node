@@ -20,7 +20,7 @@ import type { Group, User, UserStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
-import ModalDialog from '@/components/ModalDialog.vue'
+import BatchDialog from '@/components/BatchDialog.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TablePaginator from '@/components/TablePaginator.vue'
@@ -56,6 +56,7 @@ const deleteTarget = ref<User | null>(null)
 const deleting = ref(false)
 const selectedIds = ref<number[]>([])
 const batchBusy = ref(false)
+const batchStatus = ref<'active' | 'disabled' | null>(null)
 const showBatchDelete = ref(false)
 const batchDeleting = ref(false)
 const showBatchExtend = ref(false)
@@ -279,6 +280,7 @@ async function batchSetStatus(status: UserStatus) {
   error.value = ''
   try {
     const result = await batchSetStatusApi(selectedIds.value, status)
+    batchStatus.value = null
     const missing = result.missing_ids.length
     if (missing > 0) {
       toast.show(`已${status === 'active' ? '启用' : '禁用'} ${result.updated} 位用户，${missing} 位用户不存在`, 'success')
@@ -618,7 +620,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="batchSetStatus('active')"
+          @click="batchStatus = 'active'"
         >
           批量启用
         </button>
@@ -626,7 +628,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="batchSetStatus('disabled')"
+          @click="batchStatus = 'disabled'"
         >
           批量禁用
         </button>
@@ -691,33 +693,56 @@ onMounted(() => {
       @confirm="confirmDelete"
     />
 
-    <ConfirmDialog
-      :open="showBatchDelete"
+    <BatchDialog
+      v-if="batchStatus"
+      scope="users"
+      :ids="selectedIds"
+      :action="batchStatus"
+      :title="batchStatus === 'active' ? '批量启用用户' : '批量禁用用户'"
+      :subtitle="'已选 ' + selectedIds.length + ' 项，以下为本次变更涉及的对象'"
+      :confirm-text="batchStatus === 'active' ? '确认启用' : '确认禁用'"
+      :loading="batchBusy"
+      @close="batchStatus = null"
+      @confirm="batchSetStatus(batchStatus)"
+    />
+
+    <BatchDialog
+      v-if="showBatchDelete"
+      scope="users"
+      :ids="selectedIds"
+      action="delete"
       title="批量删除用户"
-      :message="`确定删除已选的 ${selectedIds.length} 位用户吗？\n将同时移除其节点授权和当前连接，Agent 下一次同步后删除本地配置。`"
-      danger
+      :subtitle="`确定删除已选的 ${selectedIds.length} 位用户吗？ 将同时移除其节点授权和当前连接，Agent 下一次同步后删除本地配置。`"
       confirm-text="删除"
       :loading="batchDeleting"
-      @cancel="showBatchDelete = false"
+      @close="showBatchDelete = false"
       @confirm="confirmBatchDelete"
     />
 
-    <ConfirmDialog
-      :open="showBatchResetTraffic"
+    <BatchDialog
+      v-if="showBatchResetTraffic"
+      scope="users"
+      :ids="selectedIds"
+      action="reset-traffic"
       title="批量重置流量"
-      :message="`确定清零已选的 ${selectedIds.length} 位用户的已用流量吗？\n重置后超额暂停的用户将自动恢复可用。`"
+      :subtitle="`确定清零已选的 ${selectedIds.length} 位用户的已用流量吗？ 重置后超额暂停的用户将自动恢复可用。`"
       confirm-text="重置流量"
       :loading="batchBusy"
-      @cancel="showBatchResetTraffic = false"
+      @close="showBatchResetTraffic = false"
       @confirm="confirmBatchResetTraffic"
     />
 
-    <ModalDialog
-      :open="showBatchExtend"
+    <BatchDialog
+      v-if="showBatchExtend"
+      scope="users"
+      :ids="selectedIds"
+      action="extend"
       title="批量续期"
-      :subtitle="`为已选的 ${selectedIds.length} 位用户延长有效期；未过期者在原到期日顺延，已过期或长期有效者从当前时间起算`"
-      :width="420"
+      :subtitle="`为已选的 ${selectedIds.length} 位用户延长有效期，未过期者在原到期日顺延，已过期或长期有效者从当前时间起算`"
+      confirm-text="确认续期"
+      :loading="batchBusy"
       @close="showBatchExtend = false"
+      @confirm="confirmBatchExtend"
     >
       <div class="batch-modal-body">
         <div class="preset-row">
@@ -743,32 +768,20 @@ onMounted(() => {
           >
         </div>
       </div>
-      <template #footer>
-        <button
-          type="button"
-          class="btn secondary"
-          :disabled="batchBusy"
-          @click="showBatchExtend = false"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          class="btn"
-          :disabled="batchBusy"
-          @click="confirmBatchExtend"
-        >
-          {{ batchBusy ? '提交中…' : '确认续期' }}
-        </button>
-      </template>
-    </ModalDialog>
+    </BatchDialog>
 
-    <ModalDialog
-      :open="showBatchGroup"
+    <BatchDialog
+      v-if="showBatchGroup"
+      scope="users"
+      :ids="selectedIds"
+      action="group"
+      :group-id="batchGroupId"
       title="批量分配权限组"
       :subtitle="`调整已选的 ${selectedIds.length} 位用户的权限组归属`"
-      :width="420"
+      confirm-text="确认分配"
+      :loading="batchBusy"
       @close="showBatchGroup = false"
+      @confirm="confirmBatchGroup"
     >
       <div class="batch-modal-body">
         <div class="field">
@@ -780,25 +793,7 @@ onMounted(() => {
           />
         </div>
       </div>
-      <template #footer>
-        <button
-          type="button"
-          class="btn secondary"
-          :disabled="batchBusy"
-          @click="showBatchGroup = false"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          class="btn"
-          :disabled="batchBusy"
-          @click="confirmBatchGroup"
-        >
-          {{ batchBusy ? '提交中…' : '确认分配' }}
-        </button>
-      </template>
-    </ModalDialog>
+    </BatchDialog>
   </section>
 </template>
 

@@ -238,12 +238,26 @@ func RenderSingBoxFilteredMerged(
 	onSkip func(Node, error),
 	onSkipCustom func(sourceID int64, item string, err error),
 ) ([]byte, error) {
+	body, _, err := RenderSingBoxFilteredCounted(appKey, user, template, nodes, custom, onSkip, onSkipCustom)
+	return body, err
+}
+
+// RenderSingBoxFilteredCounted counts emitted entries after filtering and IPv6 expansion.
+func RenderSingBoxFilteredCounted(
+	appKey []byte,
+	user User,
+	template string,
+	nodes []Node,
+	custom []CustomSource,
+	onSkip func(Node, error),
+	onSkipCustom func(sourceID int64, item string, err error),
+) ([]byte, int, error) {
 	if err := ValidateSingBoxTemplate(template); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var config map[string]any
 	if err := json.Unmarshal([]byte(template), &config); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	usedTags := reservedSingBoxTags(config)
@@ -275,10 +289,11 @@ func RenderSingBoxFilteredMerged(
 
 	outbounds, _, err := expandSingBoxOutbounds(config, dynamicOutbounds, names, false)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	config["outbounds"] = outbounds
-	return json.MarshalIndent(config, "", "  ")
+	body, err := json.MarshalIndent(config, "", "  ")
+	return body, len(dynamicOutbounds), err
 }
 
 func reservedSingBoxTags(config map[string]any) map[string]bool {

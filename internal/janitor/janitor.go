@@ -128,6 +128,14 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 		return err
 	}
 	visitCutoff := now.AddDate(0, 0, -visitDays)
+	if _, err := j.drain(ctx, func(limit int64) (int64, error) {
+		return j.repo.DeleteSubscriptionAccessBatch(ctx, visitCutoff, limit)
+	}); err != nil {
+		return err
+	}
+	if _, err := j.repo.DB.ExecContext(ctx, `DELETE FROM health_samples WHERE at < ?`, now.Add(-30*24*time.Hour).Unix()); err != nil {
+		return err
+	}
 	visitAggCutoff := now.AddDate(0, 0, -visitAggregateDays)
 	visitRecordsDeleted, err := j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteVisitRecordsBatch(ctx, visitCutoff, limit)

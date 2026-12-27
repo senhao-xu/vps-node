@@ -43,6 +43,7 @@ const defaultAlertRules = (): AlertRules => ({
   server_traffic_threshold: 80,
   server_expiry_days: 7,
   cert_expiry_days: 14,
+  subscription_burst: false,
   user_quota_exhausted: false,
 })
 
@@ -380,7 +381,7 @@ onMounted(() => {
                 <span class="input-suffix">天</span>
               </div>
               <p class="form-help">
-                含来源 IP 与目标站点
+                含站点访问明细与脱敏订阅记录
               </p>
             </div>
 
@@ -739,6 +740,17 @@ onMounted(() => {
             <ToggleSwitch
               v-model="alertRules.user_quota_exhausted"
               label="用户流量耗尽提醒"
+            />
+          </div>
+
+          <div class="toggle-row">
+            <div class="toggle-row-text">
+              <span class="toggle-row-label">订阅请求频繁提醒</span>
+              <span class="toggle-row-desc">单个用户最近 60 秒内请求订阅达到 30 次时通知，持续超限期间仅推送一次</span>
+            </div>
+            <ToggleSwitch
+              v-model="alertRules.subscription_burst"
+              label="订阅请求频繁提醒"
             />
           </div>
 

@@ -13,6 +13,7 @@ import (
 const subscriptionCacheMaxEntries = 1024
 
 type subscriptionCacheEntry struct {
+	nodes   int
 	body    []byte
 	etag    string
 	expires time.Time
@@ -71,13 +72,16 @@ func (c *subscriptionCache) get(key string) (subscriptionCacheEntry, bool) {
 }
 
 func (c *subscriptionCache) put(key string, body []byte) subscriptionCacheEntry {
+	return c.putCounted(key, body, 0)
+}
+func (c *subscriptionCache) putCounted(key string, body []byte, nodes int) subscriptionCacheEntry {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.capacity {
 		c.evictLocked(now)
 	}
-	entry := subscriptionCacheEntry{body: body, etag: strongETag(body), expires: now.Add(c.ttl(key))}
+	entry := subscriptionCacheEntry{nodes: nodes, body: body, etag: strongETag(body), expires: now.Add(c.ttl(key))}
 	c.entries[key] = entry
 	return entry
 }

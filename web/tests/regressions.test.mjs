@@ -4084,3 +4084,47 @@ test('CertificatesSection validates PEM pairing and passes sync_nodes on renewal
   assert.equal(updates[0].id, 9)
   assert.equal(updates[0].input.sync_nodes, true)
 })
+
+test('a stale preview cannot enable confirmation after changing the target group', async t => {
+  const calls = []
+  const ui = component(t, 'BatchDialog', {
+    scope: 'users', ids: [17], action: 'group', groupId: '',
+  }, {
+    window: { clearTimeout() {} },
+    request(url, { body }) {
+      const task = deferred()
+      calls.push({ url, body, ...task })
+      return task.promise
+    },
+  }, ['ready', 'impact'])
+  ui.props.groupId = '8'
+  await Promise.resolve()
+  assert.equal(calls[1].url, '/api/users/batch-preview')
+  assert.deepEqual(calls[1].body, { ids: [17], action: 'group', group_id: 8 })
+  calls[0].resolve({ impact: { users: [17], lost: ['alice'] } })
+  await Promise.resolve()
+  assert.equal(ui.ready.value, false)
+  calls[1].resolve({ impact: { users: [17], lost: [] } })
+  await Promise.resolve()
+  assert.equal(ui.ready.value, true)
+  assert.deepEqual(ui.impact.value.lost, [])
+})
+
+test('health polling preserves edits and manual-only mode clears automatic removal', async t => {
+  const calls = []
+  const ui = component(t, 'NodeHealthPanel', { nodeId: 17, enabled: true }, {
+    usePolling() {},
+    useToastStore: () => ({ show() {} }),
+    async request(url, options) {
+      calls.push({ url, ...options })
+      return options.body ?? { interval_minutes: 10, auto_hide: true, fail_after: 3, recover_after: 2, notify: false }
+    },
+  }, ['form', 'update'])
+  await ui.update('GET')
+  ui.form.value.interval_minutes = 0
+  await ui.update('GET')
+  await ui.update('PUT')
+  assert.equal(calls[2].url, '/api/nodes/17/health')
+  assert.equal(calls[2].body.interval_minutes, 0)
+  assert.equal(calls[2].body.auto_hide, false)
+})

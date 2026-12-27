@@ -257,6 +257,12 @@ func RenderGeneralLinks(appKey []byte, user User, nodes []Node, onSkip func(Node
 // links so link-only clients see every entry. Proxies that cannot be encoded
 // (unsupported type or missing fields) are reported via onSkipCustom.
 func RenderGeneralLinksMerged(appKey []byte, user User, nodes []Node, custom []CustomSource, onSkip func(Node, error), onSkipCustom func(sourceID int64, item string, err error)) string {
+	body, _ := RenderGeneralLinksCounted(appKey, user, nodes, custom, onSkip, onSkipCustom)
+	return body
+}
+
+// RenderGeneralLinksCounted counts emitted entries after filtering and IPv6 expansion.
+func RenderGeneralLinksCounted(appKey []byte, user User, nodes []Node, custom []CustomSource, onSkip func(Node, error), onSkipCustom func(sourceID int64, item string, err error)) (string, int) {
 	links := make([]string, 0, len(nodes))
 	for _, node := range expandNodes(nodes) {
 		link, err := renderURI(appKey, user, node)
@@ -281,7 +287,7 @@ func RenderGeneralLinksMerged(appKey []byte, user User, nodes []Node, custom []C
 			links = append(links, link)
 		}
 	}
-	return base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n")))
+	return base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n"))), len(links)
 }
 
 // RenderClashFiltered assembles the Clash Meta config from the renderable
@@ -297,6 +303,12 @@ func RenderClashFiltered(appKey []byte, user User, template string, nodes []Node
 // suffixed with the source id so Clash proxy names stay unique. Custom
 // proxies join the __ALL_PROXIES__ group only.
 func RenderClashFilteredMerged(appKey []byte, user User, template string, nodes []Node, custom []CustomSource, onSkip func(Node, error), onSkipCustom func(sourceID int64, item string, err error)) ([]byte, error) {
+	body, _, err := RenderClashFilteredCounted(appKey, user, template, nodes, custom, onSkip, onSkipCustom)
+	return body, err
+}
+
+// RenderClashFilteredCounted counts emitted entries after filtering and IPv6 expansion.
+func RenderClashFilteredCounted(appKey []byte, user User, template string, nodes []Node, custom []CustomSource, onSkip func(Node, error), onSkipCustom func(sourceID int64, item string, err error)) ([]byte, int, error) {
 	proxies := make([]map[string]any, 0, len(nodes))
 	names := map[string][]string{"all": {}}
 	usedNames := reservedClashNames(template)
@@ -325,7 +337,8 @@ func RenderClashFilteredMerged(appKey []byte, user User, template string, nodes 
 			names["all"] = append(names["all"], name)
 		}
 	}
-	return assembleClash(template, proxies, names)
+	body, err := assembleClash(template, proxies, names)
+	return body, len(proxies), err
 }
 
 func reservedClashNames(template string) map[string]bool {

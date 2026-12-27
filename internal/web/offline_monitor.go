@@ -103,6 +103,19 @@ func checkOfflineNotifications(ctx context.Context, store *repo.Repo, key []byte
 			})
 		}
 	}
+	health, err := healthAlerts(ctx, store)
+	if err != nil {
+		store.Maintenance.RUnlock()
+		return err
+	}
+	var bursts []offlineEvent
+	if rules.SubscriptionBurst {
+		bursts, err = subscriptionAlerts(ctx, store, now)
+		if err != nil {
+			store.Maintenance.RUnlock()
+			return err
+		}
+	}
 	store.Maintenance.RUnlock()
 
 	destination, err := decodeOfflineDestination(value, key)
@@ -170,6 +183,21 @@ func checkOfflineNotifications(ctx context.Context, store *repo.Repo, key []byte
 			return
 		}
 		next.Sent[dedupKey] = true
+	}
+
+	for _, event := range bursts {
+		sendOnce(fmt.Sprintf("subscription_burst:%d", event.ResourceID), event)
+	}
+	for _, event := range health {
+		key := fmt.Sprintf("node_down:%d", event.ResourceID)
+		if event.Event == "node_down" {
+			sendOnce(key, event)
+		} else if previous.Sent[key] {
+			if err := destination.send(ctx, client, event); err != nil {
+				logger.Warn("node recovery notification failed", "node_id", event.ResourceID, "error", err)
+				next.Sent[key] = true
+			}
+		}
 	}
 
 	// Server monthly traffic quota threshold & exhaustion alerts.
@@ -281,4 +309,51 @@ func checkOfflineNotifications(ctx context.Context, store *repo.Repo, key []byte
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
 		settingOfflineDelivered, string(raw), settingOfflineDestination, value)
 	return err
+}
+
+func healthAlerts(ctx context.Context, store *repo.Repo) ([]offlineEvent, error) {
+	rows, err := store.DB.QueryContext(ctx, `SELECT n.id,n.name,n.server_id,h.down,h.error FROM node_health h JOIN nodes n ON n.id=h.node_id
+ JOIN servers s ON s.id=n.server_id WHERE h.notify=1 AND h.checked_at>0 AND n.status='active' AND s.status='active'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var alerts []offlineEvent
+	for rows.Next() {
+		var e offlineEvent
+		var down bool
+		var reason string
+		if err := rows.Scan(&e.ResourceID, &e.Resource, &e.ServerID, &down, &reason); err != nil {
+			return nil, err
+		}
+		if down {
+			e.Event = "node_down"
+			e.Text = fmt.Sprintf("节点「%s」健康检查异常 %s", e.Resource, reason)
+		} else {
+			e.Event = "node_recovered"
+			e.Text = fmt.Sprintf("节点「%s」健康检查已恢复正常", e.Resource)
+		}
+		alerts = append(alerts, e)
+	}
+	return alerts, rows.Err()
+}
+
+func subscriptionAlerts(ctx context.Context, store *repo.Repo, now time.Time) ([]offlineEvent, error) {
+	rows, err := store.DB.QueryContext(ctx, `SELECT a.user_id,u.username,count(*) FROM subscription_access a
+ JOIN users u ON u.id=a.user_id WHERE a.at>=? GROUP BY a.user_id HAVING count(*)>=?`, now.Unix()-60, accessBurst)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var alerts []offlineEvent
+	for rows.Next() {
+		e := offlineEvent{Event: "subscription_burst"}
+		var count int
+		if err := rows.Scan(&e.ResourceID, &e.Resource, &count); err != nil {
+			return nil, err
+		}
+		e.Text = fmt.Sprintf("用户「%s」最近一分钟请求订阅 %d 次", e.Resource, count)
+		alerts = append(alerts, e)
+	}
+	return alerts, rows.Err()
 }

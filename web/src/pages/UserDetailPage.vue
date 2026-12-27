@@ -34,6 +34,7 @@ import LiveConnections from '@/components/LiveConnections.vue'
 import UserDevices from '@/components/user/UserDevices.vue'
 import UserGroupAuth from '@/components/user/UserGroupAuth.vue'
 import UserNodeAuth from '@/components/user/UserNodeAuth.vue'
+import SubscriptionAccess from '@/components/user/SubscriptionAccess.vue'
 import UserVisits from '@/components/user/UserVisits.vue'
 import { useToastStore } from '@/stores/toast'
 import { avatarColor, nameInitials } from '@/utils/avatar'
@@ -324,6 +325,10 @@ onMounted(() => {
       <UserDetailBasic
         :user="user"
         @updated="onUserUpdated"
+      />
+      <SubscriptionAccess
+        :key="`subscription-${user.id}`"
+        :user-id="user.id"
       />
       <UserGroupAuth
         :user-id="user.id"

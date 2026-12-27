@@ -92,7 +92,30 @@ export type ServerRef = NodeRef & {
   hy2_status?: Hy2Status
 }
 
+export type HealthConfig = {
+  interval_minutes: number
+  fail_after: number
+  recover_after: number
+  auto_hide: boolean
+  notify: boolean
+}
+
+export type NodeHealth = HealthConfig & {
+  checked_at: number
+  due: number
+  down: boolean
+  streak: number
+  mode: string
+  error: string
+  latency_ms: number
+  loss: number | null
+  week: number | null
+  month: number | null
+  history?: { at: number; ok: boolean; latency_ms: number; loss: number | null }[]
+}
+
 export type NodeBrief = {
+  health?: NodeHealth
   id: number
   server_id: number
   address: string
@@ -421,6 +444,7 @@ export type AlertRules = {
   server_traffic_threshold: number
   server_expiry_days: number
   cert_expiry_days: number
+  subscription_burst: boolean
   user_quota_exhausted: boolean
 }
 

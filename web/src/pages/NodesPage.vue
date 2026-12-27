@@ -30,7 +30,8 @@ import type { NodeBatchSkip, NodeBrief, NodeStatus, Paged, Protocol, Server } fr
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
-import ModalDialog from '@/components/ModalDialog.vue'
+import NodeHealthLabel from '@/components/NodeHealthLabel.vue'
+import BatchDialog from '@/components/BatchDialog.vue'
 import NodeFormDialog from '@/components/NodeFormDialog.vue'
 import NodeShareDialog from '@/components/NodeShareDialog.vue'
 import NodeUserAuthDialog from '@/components/NodeUserAuthDialog.vue'
@@ -99,6 +100,7 @@ const deleting = ref(false)
 
 const selectedIds = ref<number[]>([])
 const batchBusy = ref(false)
+const batchStatus = ref<'active' | 'disabled' | null>(null)
 const showBatchDelete = ref(false)
 const showBatchRate = ref(false)
 const batchRateValue = ref<number>(1)
@@ -355,6 +357,7 @@ async function batchSetStatus(status: NodeStatus) {
   error.value = ''
   try {
     const res = await batchSetNodesStatus(selectedIds.value, status)
+    batchStatus.value = null
     const label = status === 'active' ? '启用' : '停用'
     if (res.skipped.length > 0) {
       toast.show(`已${label} ${res.updated} 个节点，跳过 ${res.skipped.length} 个`, 'default')
@@ -700,6 +703,10 @@ onMounted(() => {
                 <RouterLink :to="`/nodes/${row.id}`">
                   <strong>{{ row.name }}</strong>
                 </RouterLink>
+                <NodeHealthLabel
+                  v-if="row.health && row.status === 'active'"
+                  :health="row.health"
+                />
                 <span
                   v-if="routingLabel(row)"
                   class="chain-meta"
@@ -816,6 +823,10 @@ onMounted(() => {
           <RouterLink :to="`/nodes/${row.id}`">
             <strong>{{ row.name }}</strong>
           </RouterLink>
+          <NodeHealthLabel
+            v-if="row.health && row.status === 'active'"
+            :health="row.health"
+          />
           <span
             v-if="routingLabel(row)"
             class="chain-meta"
@@ -943,7 +954,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="batchSetStatus('active')"
+          @click="batchStatus = 'active'"
         >
           批量启用
         </button>
@@ -951,7 +962,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="batchSetStatus('disabled')"
+          @click="batchStatus = 'disabled'"
         >
           批量停用
         </button>
@@ -982,12 +993,30 @@ onMounted(() => {
       </div>
     </Teleport>
 
-    <ModalDialog
-      :open="showBatchRate"
+    <BatchDialog
+      v-if="batchStatus"
+      scope="nodes"
+      :ids="selectedIds"
+      :action="batchStatus"
+      :title="batchStatus === 'active' ? '批量启用节点' : '批量停用节点'"
+      :subtitle="'已选 ' + selectedIds.length + ' 项，以下为本次变更涉及的对象'"
+      :confirm-text="batchStatus === 'active' ? '确认启用' : '确认停用'"
+      :loading="batchBusy"
+      @close="batchStatus = null"
+      @confirm="batchSetStatus(batchStatus)"
+    />
+
+    <BatchDialog
+      v-if="showBatchRate"
+      scope="nodes"
+      :ids="selectedIds"
+      action="rate"
       title="批量调整节点倍率"
       :subtitle="`为已选的 ${selectedIds.length} 个节点统一设置流量倍率`"
-      :width="400"
+      confirm-text="确认调整"
+      :loading="batchBusy"
       @close="showBatchRate = false"
+      @confirm="confirmBatchRate"
     >
       <div class="batch-modal-body">
         <div class="preset-row">
@@ -1013,34 +1042,18 @@ onMounted(() => {
           >
         </div>
       </div>
-      <template #footer>
-        <button
-          type="button"
-          class="btn secondary"
-          :disabled="batchBusy"
-          @click="showBatchRate = false"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          class="btn"
-          :disabled="batchBusy"
-          @click="confirmBatchRate"
-        >
-          {{ batchBusy ? '保存中…' : '确认调整' }}
-        </button>
-      </template>
-    </ModalDialog>
+    </BatchDialog>
 
-    <ConfirmDialog
-      :open="showBatchDelete"
+    <BatchDialog
+      v-if="showBatchDelete"
+      scope="nodes"
+      :ids="selectedIds"
+      action="delete"
       title="批量删除节点"
-      :message="`确定删除已选的 ${selectedIds.length} 个节点吗？\n正在被分流规则引用为落地出口的节点将自动跳过。`"
-      danger
+      :subtitle="`确定删除已选的 ${selectedIds.length} 个节点吗？ 正在被分流规则引用为落地出口的节点将自动跳过。`"
       confirm-text="删除"
       :loading="batchBusy"
-      @cancel="showBatchDelete = false"
+      @close="showBatchDelete = false"
       @confirm="confirmBatchDelete"
     />
 

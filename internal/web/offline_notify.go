@@ -30,6 +30,7 @@ const (
 )
 
 type alertRules struct {
+	SubscriptionBurst      bool `json:"subscription_burst"`
 	ServerOffline          bool `json:"server_offline"`
 	ServerTrafficThreshold int  `json:"server_traffic_threshold"`
 	ServerExpiryDays       int  `json:"server_expiry_days"`

@@ -17,6 +17,7 @@ import ErrorBanner from '@/components/ErrorBanner.vue'
 import NodeFormDialog from '@/components/NodeFormDialog.vue'
 import NodeShareDialog from '@/components/NodeShareDialog.vue'
 import NodeUserAuthDialog from '@/components/NodeUserAuthDialog.vue'
+import NodeHealthPanel from '@/components/NodeHealthPanel.vue'
 import NodeSpeed from '@/components/NodeSpeed.vue'
 import LiveConnections from '@/components/LiveConnections.vue'
 import TrafficTrendCard from '@/components/TrafficTrendCard.vue'
@@ -121,6 +122,10 @@ function saved() {
       v-if="node"
       :key="node.id"
     >
+      <NodeHealthPanel
+        :node-id="node.id"
+        :enabled="node.status === 'active'"
+      />
       <NodeSpeed
         :node-id="node.id"
         :enabled="node.status === 'active'"

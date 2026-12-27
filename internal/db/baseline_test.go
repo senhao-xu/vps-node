@@ -46,8 +46,8 @@ func TestConcurrentBaselineInitialization(test *testing.T) {
 	}
 	expectNumber(test, database, `SELECT COUNT(*) FROM schema_migrations`, 1)
 	expectNumber(test, database, `SELECT version FROM schema_migrations`, db.SchemaVersion)
-	expectNumber(test, database, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL`, 41)
-	expectNumber(test, database, `SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger'`, 2)
+	expectNumber(test, database, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL`, 43)
+	expectNumber(test, database, `SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger'`, 3)
 }
 
 func TestBaselineInitializationRollback(test *testing.T) {
@@ -150,4 +150,21 @@ func TestCurrentSchemaKeepsIdentitiesAndAccounting(test *testing.T) {
 	expectNumber(test, database, `SELECT COUNT(*) FROM traffic_records WHERE user_id=9 AND node_id=7 AND server_id=8`, 2)
 	expectNumber(test, database, `SELECT COUNT(*) FROM pragma_foreign_key_check`, 0)
 	expectNumber(test, database, `SELECT COUNT(*) FROM pragma_integrity_check WHERE integrity_check='ok'`, 1)
+}
+
+func TestAddHealthAndAccessTablesToExistingPanel(t *testing.T) {
+	database := blankDatabase(t)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	execute(t, database, `INSERT INTO settings VALUES ('sample','preserve',1);
+        DROP TRIGGER reset_node_health;
+        DROP TABLE node_health;
+        DROP TABLE health_samples;
+        DROP TABLE subscription_access;`)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	expectNumber(t, database, `SELECT count(*) FROM sqlite_schema WHERE name IN ('node_health','health_samples','subscription_access','reset_node_health','subscription_access_at','subscription_access_user')`, 6)
+	expectNumber(t, database, `SELECT count(*) FROM settings WHERE value='preserve'`, 1)
 }

@@ -36,6 +36,10 @@ func (r *Repo) DeleteDeviceBatchesBatch(ctx context.Context, cutoff time.Time, l
 		cutoff.Unix(), limit)
 }
 
+func (r *Repo) DeleteSubscriptionAccessBatch(ctx context.Context, cutoff time.Time, limit int64) (int64, error) {
+	return r.execDeleteBatch(ctx, `DELETE FROM subscription_access WHERE id IN (SELECT id FROM subscription_access WHERE at < ? LIMIT ?)`, cutoff.Unix(), limit)
+}
+
 func (r *Repo) DeleteVisitRecordsBatch(ctx context.Context, cutoff time.Time, limit int64) (int64, error) {
 	return r.execDeleteBatch(ctx,
 		`DELETE FROM visit_records WHERE id IN (SELECT id FROM visit_records WHERE created_at < ? LIMIT ?)`,

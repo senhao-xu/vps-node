@@ -202,6 +202,14 @@ Response `200`: user DTO with `u = 0`, `d = 0`, `reset_count` incremented and `l
 
 Response `200`: user DTO with `expires_at = now` (status becomes `expired`).
 
+### POST /api/users/batch-preview and POST /api/nodes/batch-preview
+
+Both admin routes accept `ids` (up to 500 unique IDs) and `action` (`active`, `disabled` or `delete`). Nodes also accept `rate`. Users also accept `extend`, `reset-traffic` and `group` with an optional `group_id` (null clears membership).
+
+The response includes `impact` with related user, node, server, group and ruleset IDs in `users`, `nodes`, `servers`, `groups` and `rules`. Empty lists may be null. `lost` lists usernames losing their last eligible managed node or active custom source. The preview considers grants before client-specific filtering. `skipped` includes node IDs and reasons, `missing` lists missing IDs and `unchanged` counts matching status or membership. User previews include `used` bytes, `unlimited` (no expiry) and `group_managed` counts.
+
+Top-level `connections` counts matching sessions in available snapshots. `waiting` and `partial` count servers awaiting snapshots or with missing or truncated data. Preview requests activate live reporting and roll back all simulated changes. Confirmed actions use the existing batch routes and current database state.
+
 ### POST /api/users/batch-status
 
 Admin endpoint. Body:
@@ -654,6 +662,12 @@ Response `200`: node DTO plus `user_count`, `online_users`, `server: { id, name 
 ### GET /api/nodes/:id/traffic
 
 Accepts the same time and bucket parameters as `GET /api/dashboard/traffic` and returns the traffic series for this node across all users.
+
+### GET, POST, PUT /api/nodes/:id/health
+
+Admin GET returns the node's health policy and last result. POST queues an immediate check. PUT replaces the policy, for example `{"interval_minutes":5,"fail_after":3,"recover_after":2,"auto_hide":true,"notify":true}`. The interval ranges from 0 (manual only, default) to 1440 minutes. Thresholds range from 1 to 20. Automatic subscription removal requires periodic checks. Notifications use the panel's configured channel.
+
+The panel checks the primary public endpoint using TCP, TLS or QUIC. Consecutive failed checks set `down` and consecutive successes clear it. Only `auto_hide && down` excludes a node from new subscriptions. `streak` is negative for failures. `checked_at` and `due` use Unix seconds, with 0 for unset and 1 for immediately queued. `loss` is an optional IPv4 ICMP percentage, independent of availability. `week` and `month` give sample success percentages for 7 and 30 days. `history` contains up to 100 recent samples. Node lists include a `health` summary when configured. Monitoring state is local to this panel.
 
 ### GET, POST, PUT /api/nodes/:id/speed
 
@@ -1112,6 +1126,12 @@ JSON `{ "password": "<backup password>", "admin_password": "<current admin passw
 Errors use the standard envelope: `400` malformed request, `401` missing/expired session, `403` origin or admin reauthentication failure, `409` busy or stale/mismatched confirmation, `413` size limit, `422` invalid passphrase or unsupported/corrupt backup, `429` repeated admin verification failures, `500` storage or safety copy failure. During the exclusive restore window ordinary requests can return `503 unavailable`; health checks remain available.
 
 ## Subscriptions
+
+### GET /api/users/:id/subscription/access
+
+Returns the admin-only paginated access history for resolved subscription credentials. Each item includes Unix time `at`, recognized `client`, masked `subnet` (IPv4 /24 or IPv6 /48), `format`, `method`, HTTP `status` and emitted `nodes` count (zero for HEAD, 304 or failed requests). The response includes `last_at`, `recent` (last minute) and `frequent` (at least 30 requests). Set `alert_rules.subscription_burst` to enable notifications. Local history follows the visit detail retention period.
+
+### Subscription credentials
 
 `GET /api/users/:id/subscription` returns `{ "configured": false, "url": null }` until an
 administrator explicitly creates a subscription. `POST` creates it and
