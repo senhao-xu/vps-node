@@ -93,14 +93,20 @@ func (r *Repo) UpdateTLSCertificate(ctx context.Context, id int64, in NewTLSCert
 }
 
 func (r *Repo) DeleteTLSCertificate(ctx context.Context, id int64) error {
-	res, err := r.DB.ExecContext(ctx, `DELETE FROM tls_certificates WHERE id = ?`, id)
-	if err != nil {
+	return Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM tls_certificates WHERE id = ?`, id)
+		if err != nil {
+			return mapErr(err)
+		}
+		if rowsAffected(res) == 0 {
+			return ErrNotFound
+		}
+		// Keep each node's encrypted PEM and detach only the vault reference.
+		_, err = tx.ExecContext(ctx, `UPDATE nodes
+			SET protocol_settings = json_remove(protocol_settings, '$.cert_id'), updated_at = ?
+			WHERE json_extract(protocol_settings, '$.cert_id') = ?`, nowUnix(), id)
 		return mapErr(err)
-	}
-	if rowsAffected(res) == 0 {
-		return ErrNotFound
-	}
-	return nil
+	})
 }
 
 // ListAllNodes returns every managed node across all servers, ordered by id.
@@ -112,38 +118,62 @@ func (r *Repo) ListAllNodes(ctx context.Context) ([]Node, error) {
 	return collectNodes(rows)
 }
 
-// UpdateNodesSecretsAndBump updates protocol_settings and secret_enc for a
-// batch of nodes in a single transaction and bumps every affected server's
-// revision once.
 type NodeSecretUpdate struct {
-	NodeID           int64
-	ServerID         int64
+	Original         Node
 	ProtocolSettings string
 	SecretEnc        []byte
 }
 
-func (r *Repo) UpdateNodesSecretsAndBump(ctx context.Context, updates []NodeSecretUpdate) error {
+// UpdateNodesSecretsAndBump returns nodes changed or removed while their new
+// settings were being prepared. Only successful writes affect server revisions.
+func (r *Repo) UpdateNodesSecretsAndBump(ctx context.Context, cert TLSCertificate, updates []NodeSecretUpdate) ([]Node, error) {
 	if len(updates) == 0 {
-		return nil
+		return nil, nil
 	}
+	var stale []Node
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM tls_certificates WHERE id = ? AND cert_enc = ? AND key_enc = ?
+		)`, cert.ID, cert.CertEnc, cert.KeyEnc).Scan(&current); err != nil {
+			return mapErr(err)
+		}
+		if !current {
+			return ErrConflict
+		}
 		now := nowUnix()
 		serverIDs := make([]int64, 0, len(updates))
 		for _, u := range updates {
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE nodes SET protocol_settings = ?, secret_enc = ?, updated_at = ? WHERE id = ?`,
-				u.ProtocolSettings, u.SecretEnc, now, u.NodeID); err != nil {
+			n := u.Original
+			// updated_at has second precision. Match the actual inputs to the
+			// merge, including a possibly NULL secret, even within one second.
+			res, err := tx.ExecContext(ctx,
+				`UPDATE nodes SET protocol_settings = ?, secret_enc = ?, updated_at = ?
+				 WHERE id = ? AND server_id = ? AND protocol = ? AND protocol_settings = ? AND secret_enc IS ?`,
+				u.ProtocolSettings, u.SecretEnc, now, n.ID, n.ServerID, n.Protocol, n.ProtocolSettings, n.SecretEnc)
+			if err != nil {
 				return mapErr(err)
 			}
-			serverIDs = append(serverIDs, u.ServerID)
+			if rowsAffected(res) == 0 {
+				stale = append(stale, n)
+				continue
+			}
+			entries, err := entryServersForExitExec(ctx, tx, n.ID)
+			if err != nil {
+				return err
+			}
+			serverIDs = append(serverIDs, n.ServerID)
+			serverIDs = append(serverIDs, entries...)
 		}
 		return bumpServersExec(ctx, tx, serverIDs...)
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	BumpContentEpoch()
-	return nil
+	if len(stale) < len(updates) {
+		BumpContentEpoch()
+	}
+	return stale, nil
 }
 
 func scanTLSCertificate(scan func(dest ...any) error) (TLSCertificate, error) {

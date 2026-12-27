@@ -24,11 +24,16 @@ func resolveUpdateDir() string {
 	if raw == "" {
 		return ""
 	}
-	cleaned := filepath.Clean(raw)
-	if !filepath.IsAbs(cleaned) || cleaned == "/" {
+	if !filepath.IsAbs(raw) {
 		return ""
 	}
-	return cleaned
+	// Linux reports the resolved executable path for both the agent and
+	// its watchdog. Compare slots against the same physical directory.
+	dir, err := filepath.EvalSymlinks(raw)
+	if err != nil || dir == "/" {
+		return ""
+	}
+	return dir
 }
 
 func mounted() bool {
@@ -102,16 +107,12 @@ func updateDirReady(dir string) bool {
 	if err != nil || !info.IsDir() {
 		return false
 	}
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return false
-	}
 	mountFile, err := os.Open("/proc/self/mountinfo")
 	if err != nil {
 		return false
 	}
 	defer mountFile.Close()
-	if !execMountAllowedFrom(mountFile, resolved) {
+	if !execMountAllowedFrom(mountFile, dir) {
 		return false
 	}
 	probe, err := os.CreateTemp(dir, ".agent-update-probe-*")

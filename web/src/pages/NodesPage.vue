@@ -26,7 +26,7 @@ import {
 import { fetchAllPages } from '@/api/pagination'
 import { listServers } from '@/api/servers'
 import { errorMessage } from '@/api/http'
-import type { NodeBrief, NodeStatus, Paged, Protocol, Server } from '@/api/types'
+import type { NodeBatchSkip, NodeBrief, NodeStatus, Paged, Protocol, Server } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
@@ -234,10 +234,10 @@ function onSort(key: string) {
 
 let loadSeq = 0
 
-async function load() {
+async function load(skipped: NodeBatchSkip[] = []) {
   const seq = ++loadSeq
   loading.value = true
-  error.value = ''
+  error.value = skipped.map((s) => `${s.name}：${s.reason}`).join('；')
   selectedIds.value = []
   try {
     const serverId = Number(serverFilter.value)
@@ -260,7 +260,7 @@ async function load() {
     if (result.items.length === 0 && result.total > 0 && page.value > 1) {
       page.value = Math.ceil(result.total / pageSize.value)
       syncQuery()
-      void load()
+      void load(skipped)
     }
   } catch (err) {
     if (seq !== loadSeq) return
@@ -358,11 +358,10 @@ async function batchSetStatus(status: NodeStatus) {
     const label = status === 'active' ? '启用' : '停用'
     if (res.skipped.length > 0) {
       toast.show(`已${label} ${res.updated} 个节点，跳过 ${res.skipped.length} 个`, 'default')
-      error.value = res.skipped.map((s) => `${s.name}: ${s.reason}`).join('；')
     } else {
       toast.show(`已${label} ${res.updated} 个节点`, 'success')
     }
-    await load()
+    await load(res.skipped)
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -400,11 +399,10 @@ async function confirmBatchDelete() {
     showBatchDelete.value = false
     if (res.skipped.length > 0) {
       toast.show(`已删除 ${res.deleted} 个节点，跳过 ${res.skipped.length} 个`, 'default')
-      error.value = res.skipped.map((s) => `${s.name}: ${s.reason}`).join('；')
     } else {
       toast.show(`已删除 ${res.deleted} 个节点`, 'success')
     }
-    await load()
+    await load(res.skipped)
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -1050,13 +1048,13 @@ onMounted(() => {
       :open="showCreate"
       :server-id="createServerId"
       @close="showCreate = false; createServerId = undefined"
-      @saved="load"
+      @saved="load()"
     />
     <NodeFormDialog
       :open="editTarget !== null"
       :node="editTarget"
       @close="editTarget = null"
-      @saved="load"
+      @saved="load()"
     />
     <NodeShareDialog
       :open="shareTarget !== null"
@@ -1067,7 +1065,7 @@ onMounted(() => {
       :open="authTarget !== null"
       :node="authTarget"
       @close="authTarget = null"
-      @saved="load"
+      @saved="load()"
     />
     <ConfirmDialog
       :open="deleteTarget !== null"

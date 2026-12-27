@@ -165,11 +165,29 @@ func TestHY2ManagedRangesAndSubscription(t *testing.T) {
 	// with a free port allocates a fresh non-overlapping range.
 	put("/api/nodes/"+formatID(copied), map[string]any{"port": 30005, "status": "disabled"}, 200)
 	put("/api/nodes/"+formatID(copied), map[string]any{"status": "active"}, 409)
-	put("/api/nodes/"+formatID(copied), map[string]any{"port": 9443, "status": "active"}, 200)
-	_, detailBody = e.do(t, "GET", "/api/nodes/"+formatID(copied), nil, cookie)
-	if got := jsonMap(t, detailBody)["settings"].(map[string]any)["hop_interval"]; got != "29000-29999" {
-		t.Fatalf("enabled copy allocated %v, want 29000-29999", got)
+	batchEnable := func(ids ...int64) []any {
+		t.Helper()
+		resp, raw := e.do(t, "POST", "/api/nodes/batch-status", map[string]any{
+			"ids": ids, "status": "active",
+		}, cookie)
+		result := jsonMap(t, raw)
+		if resp.StatusCode != 200 || result["updated"] != float64(1) {
+			t.Fatalf("batch enable: %d %s", resp.StatusCode, raw)
+		}
+		return result["skipped"].([]any)
 	}
+	if skipped := batchEnable(second, copied); len(skipped) != 1 || skipped[0].(map[string]any)["id"] != float64(copied) {
+		t.Fatalf("only the copy overlapping the first node should be skipped: %v", skipped)
+	}
+	put("/api/nodes/"+formatID(copied), map[string]any{"port": 9443}, 200)
+	if skipped := batchEnable(copied); len(skipped) != 0 {
+		t.Fatalf("copy with a free port was skipped: %v", skipped)
+	}
+	_, detailBody = e.do(t, "GET", "/api/nodes/"+formatID(copied), nil, cookie)
+	if got := jsonMap(t, detailBody)["settings"].(map[string]any)["hop_interval"]; got != "28000-28999" {
+		t.Fatalf("enabled copy allocated %v, want 28000-28999", got)
+	}
+	put("/api/nodes/"+formatID(second), map[string]any{"status": "disabled"}, 200)
 	resp, _ := e.do(t, "DELETE", "/api/nodes/"+formatID(copied), nil, cookie)
 	if resp.StatusCode != 200 {
 		t.Fatalf("delete copy: %d", resp.StatusCode)

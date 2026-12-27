@@ -82,6 +82,13 @@ func finalize(ctx context.Context, transaction *sql.Tx, appKey []byte, manifest 
 	if err := validateBusiness(ctx, transaction); err != nil {
 		return err
 	}
+	// Vault IDs are local to the source panel. Restored nodes keep their own
+	// encrypted PEM copies until an administrator binds a local certificate.
+	if _, err := transaction.ExecContext(ctx, `UPDATE nodes
+		SET protocol_settings = json_remove(protocol_settings, '$.cert_id')
+		WHERE json_type(protocol_settings, '$.cert_id') IS NOT NULL`); err != nil {
+		return err
+	}
 	highWater, err := readSequences(ctx, transaction)
 	if err != nil {
 		return err

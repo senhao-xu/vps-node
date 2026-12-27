@@ -3,7 +3,6 @@ package agentupdate
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"strconv"
 	"time"
 )
@@ -64,15 +63,13 @@ func RunWatchdog() bool {
 	}
 	defer parent.Release()
 	deadline := time.Now().Add(120 * time.Second)
-	slotA := filepath.Join(dir, "agent-a")
-	slotB := filepath.Join(dir, "agent-b")
 	for os.Getppid() == parentID {
 		if !trialPending(dir, os.Args[2]) {
 			return true
 		}
 		if time.Now().After(deadline) {
 			path, _ := os.Readlink("/proc/" + strconv.Itoa(parentID) + "/exe")
-			if path == slotA || path == slotB {
+			if isStagedBinary(path, dir) {
 				_ = parent.Kill()
 			}
 			return true

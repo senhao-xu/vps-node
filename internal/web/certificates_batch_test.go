@@ -92,6 +92,10 @@ func TestTLSCertificateVaultCreateBindRenewSyncAndDelete(t *testing.T) {
 		t.Fatalf("unexpected cert list: %+v", listRes.Items)
 	}
 
+	entryServer := e.seedServer(t, "entry")
+	entry := seedSSNode(t, e, cookie, entryServer, "entry", 8443)
+	seedRuleSet(t, e, cookie, "via-tls", []int64{entry}, managedExitBody(nodeID), nil)
+	entryRevision := e.revision(t, entryServer)
 	revBefore, err := e.repo.GetServerRevision(ctx, serverID)
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +119,9 @@ func TestTLSCertificateVaultCreateBindRenewSyncAndDelete(t *testing.T) {
 	if err != nil || revAfter <= revBefore {
 		t.Fatalf("server revision must bump after cert sync: before=%d after=%d err=%v", revBefore, revAfter, err)
 	}
+	if got := e.revision(t, entryServer); got != entryRevision+1 {
+		t.Fatalf("entry revision after exit renewal = %d, want %d", got, entryRevision+1)
+	}
 
 	// Verify node's stored encrypted secret now carries certV2.
 	node, err := e.repo.GetNode(ctx, nodeID)
@@ -131,6 +138,21 @@ func TestTLSCertificateVaultCreateBindRenewSyncAndDelete(t *testing.T) {
 	}
 	if strings.TrimSpace(secretMap["certificate"]) != strings.TrimSpace(certV2) {
 		t.Fatal("node secret was not updated to renewed certificate v2")
+	}
+
+	// A failed detach must roll back the vault deletion as well.
+	if _, err := e.db.Exec(`CREATE TRIGGER fail_detach BEFORE UPDATE OF protocol_settings ON nodes
+		BEGIN SELECT RAISE(ABORT,'detach failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.DeleteTLSCertificate(ctx, certID); err == nil {
+		t.Fatal("expected detach error")
+	}
+	if _, err := e.repo.GetTLSCertificate(ctx, certID); err != nil {
+		t.Fatalf("certificate lost after failed detach: %v", err)
+	}
+	if _, err := e.db.Exec("DROP TRIGGER fail_detach"); err != nil {
+		t.Fatal(err)
 	}
 
 	// Deleting the vault cert preserves the node's encrypted cert copy.

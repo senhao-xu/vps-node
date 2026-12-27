@@ -460,16 +460,22 @@ func (h *Handler) applyCertificateToNodes(ctx context.Context, cert repo.TLSCert
 			continue
 		}
 		updates = append(updates, repo.NodeSecretUpdate{
-			NodeID:           n.ID,
-			ServerID:         n.ServerID,
+			Original:         n,
 			ProtocolSettings: settingsJSON,
 			SecretEnc:        secretEnc,
 		})
 	}
-	if err := h.repo.UpdateNodesSecretsAndBump(ctx, updates); err != nil {
+	stale, err := h.repo.UpdateNodesSecretsAndBump(ctx, cert, updates)
+	if errors.Is(err, repo.ErrConflict) {
+		return 0, nil, errConflict("certificate changed or was deleted during sync")
+	}
+	if err != nil {
 		return 0, nil, err
 	}
-	return len(updates), failed, nil
+	for _, n := range stale {
+		failed = append(failed, certificateApplyError{NodeID: n.ID, NodeName: n.Name, Error: "node changed or was deleted during sync"})
+	}
+	return len(updates) - len(stale), failed, nil
 }
 
 func protocolSupportsTLSCert(protocol, settingsJSON string) bool {
@@ -502,25 +508,6 @@ func (h *Handler) handleCertificateDelete(w http.ResponseWriter, r *http.Request
 	if err := h.repo.DeleteTLSCertificate(r.Context(), id); err != nil {
 		writeErr(w, err)
 		return
-	}
-	// Detach cert_id metadata from bound nodes while preserving each node's
-	// existing encrypted PEM copy so live services are never disrupted.
-	if nodes, err := h.repo.ListAllNodes(r.Context()); err == nil {
-		for _, n := range nodes {
-			if nodeCertID(n.ProtocolSettings) != id {
-				continue
-			}
-			var plain map[string]any
-			if json.Unmarshal([]byte(n.ProtocolSettings), &plain) != nil {
-				continue
-			}
-			delete(plain, "cert_id")
-			if encoded, err := json.Marshal(plain); err == nil {
-				_, _ = h.repo.DB.ExecContext(r.Context(),
-					`UPDATE nodes SET protocol_settings = ?, updated_at = ? WHERE id = ?`,
-					string(encoded), time.Now().Unix(), n.ID)
-			}
-		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{})
 }

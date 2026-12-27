@@ -168,6 +168,36 @@ func TestSnapshotRoundTripAndReExport(test *testing.T) {
 	}
 }
 
+func TestRestoreDetachesLocalCertificates(t *testing.T) {
+	source, destination := testDatabase(t), testDatabase(t)
+	sourceKey := bytes.Repeat([]byte{11}, 32)
+	targetKey := bytes.Repeat([]byte{22}, 32)
+	secret := []byte(`{"certificate":"source-cert","private_key":"source-key"}`)
+	encrypted, err := secrets.Encrypt(sourceKey, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execute(t, source, `INSERT INTO servers(id,name,created_at,updated_at) VALUES(1,'source',1,1)`)
+	execute(t, source, `INSERT INTO nodes(server_id,name,protocol,port,protocol_settings,secret_enc,created_at,updated_at)
+		VALUES(1,'tls','anytls',443,'{"cert_id":1,"tls":{"server_name":"example.com"}}',?,1,1)`, encrypted)
+	execute(t, destination, `INSERT INTO tls_certificates(id,name,cert_enc,key_enc,created_at,updated_at)
+		VALUES(1,'unrelated',x'01',x'02',1,1)`)
+	archive := mustExport(t, source, sourceKey)
+	if _, err := Restore(t.Context(), destination, targetKey, bytes.NewReader(archive), testPassword); err != nil {
+		t.Fatal(err)
+	}
+	assertQuery(t, destination, `SELECT name FROM tls_certificates WHERE id=1`, "unrelated")
+	assertQuery(t, destination, `SELECT json_type(protocol_settings,'$.cert_id') FROM nodes`, nil)
+	assertQuery(t, destination, `SELECT json_extract(protocol_settings,'$.tls.server_name') FROM nodes`, "example.com")
+	var restored []byte
+	if err := destination.QueryRow("SELECT secret_enc FROM nodes").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := secrets.Decrypt(targetKey, restored); err != nil || !bytes.Equal(plain, secret) {
+		t.Fatalf("node TLS material did not survive restore: %v", err)
+	}
+}
+
 func TestSnapshotFailureRollback(test *testing.T) {
 	ctx := test.Context()
 	key := bytes.Repeat([]byte{11}, 32)

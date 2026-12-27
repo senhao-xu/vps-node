@@ -33,6 +33,23 @@ func TestExecMountAllowedFrom(t *testing.T) {
 	}
 }
 
+func TestUpdateDirectorySymlinkUsesPhysicalSlots(t *testing.T) {
+	dir, state := stagedUpdate(t)
+	alias := filepath.Join(t.TempDir(), "updates")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_UPDATE_DIR", alias)
+	slot, err := filepath.EvalSymlinks(state.Candidate.path(alias))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved := resolveUpdateDir()
+	if !isStagedBinary(slot, resolved) || state.Candidate.path(resolved) != slot {
+		t.Fatalf("slot %q not recognized under %q", slot, resolved)
+	}
+}
+
 func TestNonDockerVersionAndEnvBundleDir(t *testing.T) {
 	if !isDowngrade("1.2.3", "1.2.2") || !isDowngrade("v1.2.3", "1.2.2") || isDowngrade("1.2.2", "v1.2.3") {
 		t.Fatal("semver comparison must support optional v prefix")

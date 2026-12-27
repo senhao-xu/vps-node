@@ -167,6 +167,47 @@ test('inherited nodes are locked while allowDisabled permits pre-provisioning', 
   assert.deepEqual(ui.emitted, [['update:modelValue', [2]]])
 })
 
+test('switching away from TLS drops the vault selection on create and edit', async t => {
+  const requests = []
+  const ui = component(t, 'NodeFormDialog', { open: true, serverId: 1, node: null }, {
+    SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],
+    ...loadModule('components/node-form/validation'),
+    createNode: async payload => requests.push(payload),
+    updateNode: async (_, payload) => requests.push(payload),
+  }, [
+    'isEdit', 'detailLoaded', 'name', 'address', 'port', 'changeProtocol', 'submit',
+    'vlessMode', 'vlessPrivateKey', 'vlessServerName', 'vmessTLS', 'onCertificateSelected', 'selectedCertificateId',
+  ])
+  ui.name.value = 'node'
+  ui.address.value = 'host.example'
+  ui.port.value = 443
+  ui.changeProtocol('vless')
+  ui.vlessMode.value = 1
+  const cert = { id: 7, domains: ['host.example'] }
+  ui.onCertificateSelected(cert)
+  await ui.submit()
+  assert.equal(requests[0].certificate_id, 7)
+
+  ui.vlessMode.value = 2
+  ui.vlessPrivateKey.value = 'a'.repeat(43)
+  ui.vlessServerName.value = 'host.example'
+  await ui.submit()
+  assert.equal(requests[1].settings.tls, 2)
+  assert.equal(requests[1].certificate_id, undefined)
+  assert.equal(ui.selectedCertificateId.value, null)
+
+  ui.props.node = { id: 2, protocol: 'vmess' }
+  ui.isEdit.value = ui.detailLoaded.value = true
+  ui.changeProtocol('vmess')
+  ui.onCertificateSelected(cert)
+  await Promise.resolve()
+  ui.vmessTLS.value = false
+  await ui.submit()
+  assert.equal(requests[2].settings.tls.server_name, '')
+  assert.equal(requests[2].certificate_id, undefined)
+  assert.equal(ui.selectedCertificateId.value, null)
+})
+
 test('stream edits preserve stored keys and only submit the selected security and transport fields', t => {
   const ui = component(t, 'NodeFormDialog', { open: true, node: { id: 1, protocol: 'vless' } }, {
     SHADOWSOCKS_METHODS: ['2022-blake3-aes-128-gcm'],
@@ -3901,6 +3942,25 @@ test('public usage API client posts token in JSON body without auth redirect', a
       },
     },
   ])
+})
+
+test('NodesPage retains the skipped node and reason after refreshing a batch result', async t => {
+  const ui = component(t, '../pages/NodesPage', {}, {
+    onMounted: () => {},
+    useRoute: () => ({ query: {} }),
+    useRouter: () => ({}),
+    useToastStore: () => ({ show: () => {} }),
+    listNodes: async () => ({ items: [], total: 0 }),
+    batchSetNodesStatus: async () => ({
+      updated: 1, skipped: [{ id: 2, name: 'node-2', reason: 'HY2 端口范围冲突' }], missing_ids: [],
+    }),
+  }, ['selectedIds', 'batchSetStatus', 'error', 'load'])
+  ui.selectedIds.value = [1, 2]
+  await ui.batchSetStatus('active')
+  assert.deepEqual(ui.selectedIds.value, [])
+  assert.match(ui.error.value, /node-2.*HY2 端口范围冲突/)
+  await ui.load()
+  assert.equal(ui.error.value, '')
 })
 
 test('UsersPage sends quick filters, group filter and sort parameters directly to backend', async t => {

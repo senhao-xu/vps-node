@@ -530,7 +530,6 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
   return payload
 })
 
-const hasSelectedCert = computed(() => selectedCertificateId.value !== null && selectedCertificateId.value > 0)
 const supportsTLSCert = computed(
   () =>
     protocol.value === 'hysteria2' ||
@@ -538,6 +537,13 @@ const supportsTLSCert = computed(
     protocol.value === 'http' ||
     (isStream.value && usesStreamTLS.value),
 )
+const hasSelectedCert = computed(
+  () => supportsTLSCert.value && selectedCertificateId.value !== null && selectedCertificateId.value > 0,
+)
+
+watch(supportsTLSCert, (supported) => {
+  if (!supported) selectedCertificateId.value = null
+})
 
 function onCertificateSelected(payload: { id: number | null; domains: string[] }) {
   selectedCertificateId.value = payload.id

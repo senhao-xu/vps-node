@@ -480,23 +480,9 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 		if err != nil {
 			return err
 		}
-		// Node spec changes are visible to every enabled ruleset targeting
-		// this node as a managed exit (dial address, port, credentials), so
-		// those rulesets' bound servers must resync too.
-		referencingRulesets, err := queryInt64s(ctx, tx,
-			`SELECT DISTINCT e.ruleset_id FROM routing_ruleset_exits e
-			 JOIN routing_rulesets rs ON rs.id = e.ruleset_id AND rs.enabled = 1
-			 WHERE e.node_id = ?`, nodeID)
+		entries, err := entryServersForExitExec(ctx, tx, nodeID)
 		if err != nil {
 			return err
-		}
-		affected := []int64{serverID}
-		if len(referencingRulesets) > 0 {
-			boundServers, err := r.listRuleSetBoundServersExec(ctx, tx, referencingRulesets)
-			if err != nil {
-				return err
-			}
-			affected = append(affected, boundServers...)
 		}
 
 		if status != nil {
@@ -520,7 +506,7 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 				return ErrNotFound
 			}
 		}
-		return bumpServersExec(ctx, tx, affected...)
+		return bumpServersExec(ctx, tx, append(entries, serverID)...)
 	})
 	if err != nil {
 		return err
@@ -529,34 +515,14 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 	return nil
 }
 
-// listRuleSetBoundServersExec returns the servers owning nodes bound to the
-// given rulesets (transaction-scoped helper).
-func (r *Repo) listRuleSetBoundServersExec(ctx context.Context, q execer, rulesetIDs []int64) ([]int64, error) {
-	if len(rulesetIDs) == 0 {
-		return nil, nil
-	}
-	servers := []int64{}
-	for _, id := range rulesetIDs {
-		rows, err := q.QueryContext(ctx,
-			`SELECT DISTINCT n.server_id FROM routing_ruleset_nodes rn JOIN nodes n ON n.id = rn.node_id WHERE rn.ruleset_id = ?`, id)
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		for rows.Next() {
-			var serverID int64
-			if err := rows.Scan(&serverID); err != nil {
-				rows.Close()
-				return nil, mapErr(err)
-			}
-			servers = append(servers, serverID)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, mapErr(err)
-		}
-		rows.Close()
-	}
-	return servers, nil
+// Entry configurations embed their managed exits' addresses and TLS trust chains.
+func entryServersForExitExec(ctx context.Context, q execer, nodeID int64) ([]int64, error) {
+	return queryInt64s(ctx, q, `SELECT DISTINCT n.server_id
+		FROM routing_ruleset_exits e
+		JOIN routing_rulesets rs ON rs.id = e.ruleset_id AND rs.enabled = 1
+		JOIN routing_ruleset_nodes rn ON rn.ruleset_id = rs.id
+		JOIN nodes n ON n.id = rn.node_id
+		WHERE e.exit_type = 'managed' AND e.node_id = ?`, nodeID)
 }
 
 func (r *Repo) DeleteNodeAndBump(ctx context.Context, nodeID, serverID int64) error {

@@ -62,9 +62,19 @@ func (r *Repo) BatchSetNodeStatusAndBump(ctx context.Context, ids []int64, statu
 				} else if !errors.Is(err, sql.ErrNoRows) {
 					return mapErr(err)
 				}
+				settings, err := prepareHopRange(ctx, tx, n.ServerID, n.ID, n.Protocol, n.Port, n.ProtocolSettings, status)
+				if errors.Is(err, ErrHopConflict) {
+					skipped = append(skipped, NodeBatchSkip{ID: n.ID, Name: n.Name, Reason: err.Error()})
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				n.ProtocolSettings = settings
 			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE nodes SET status = ?, updated_at = ? WHERE id = ?`, status, now, n.ID); err != nil {
+				`UPDATE nodes SET status = ?, protocol_settings = ?, updated_at = ? WHERE id = ?`,
+				status, n.ProtocolSettings, now, n.ID); err != nil {
 				if errors.Is(mapErr(err), ErrConflict) {
 					skipped = append(skipped, NodeBatchSkip{ID: n.ID, Name: n.Name, Reason: "端口冲突"})
 					continue
@@ -90,19 +100,12 @@ func (r *Repo) BatchSetNodeStatusAndBump(ctx context.Context, ids []int64, statu
 					}
 				}
 			}
-			refRulesets, err := queryInt64s(ctx, tx,
-				`SELECT DISTINCT ruleset_id FROM routing_ruleset_exits WHERE exit_type = 'managed' AND node_id = ?`, n.ID)
+			entries, err := entryServersForExitExec(ctx, tx, n.ID)
 			if err != nil {
 				return err
 			}
-			if len(refRulesets) > 0 {
-				bound, err := r.listRuleSetBoundServersExec(ctx, tx, refRulesets)
-				if err != nil {
-					return err
-				}
-				for _, sid := range bound {
-					bumpServers[sid] = true
-				}
+			for _, sid := range entries {
+				bumpServers[sid] = true
 			}
 		}
 		if len(bumpServers) > 0 {
