@@ -682,17 +682,13 @@ onUnmounted(() => {
           </template>
         </DataTable>
 
-        <div
-          v-if="total > 0 || page > 1"
-          class="records-footer"
-        >
-          <TablePaginator
-            :page="page"
-            :page-size="pageSize"
-            :total="total"
-            @change="onPageChange"
-          />
-        </div>
+        <TablePaginator
+          flush
+          :page="page"
+          :page-size="pageSize"
+          :total="total"
+          @change="onPageChange"
+        />
       </div>
     </section>
   </section>
@@ -880,11 +876,6 @@ onUnmounted(() => {
 .srv-sub {
   font-size: 11px;
   color: var(--color-text-secondary);
-}
-
-.records-footer {
-  padding: 0 18px 14px;
-  border-top: 1px solid var(--color-border);
 }
 
 @media (max-width: 900px) {

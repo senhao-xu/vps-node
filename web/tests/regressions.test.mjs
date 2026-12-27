@@ -4130,3 +4130,72 @@ test('health polling preserves edits and manual-only mode clears automatic remov
   assert.equal(calls[2].body.interval_minutes, 0)
   assert.equal(calls[2].body.auto_hide, false)
 })
+
+test('LiveConnections filters by user and node dropdowns and keeps selected labels when empty', t => {
+  const base = { host: 'example.com', port: 443, network: 'tcp', upload: 10, download: 20, started: 10, active: 20, closing: false }
+  const data = ref({
+    items: [
+      { ...base, id: '1', server_id: 1, server: 'srv-a', node_id: 10, node: 'HK', user_id: 1, username: 'alice', ip: '192.0.2.1' },
+      { ...base, id: '2', server_id: 1, server: 'srv-a', node_id: 11, node: 'JP', user_id: 1, username: 'alice', ip: '192.0.2.1' },
+      { ...base, id: '3', server_id: 2, server: 'srv-b', node_id: 10, node: 'HK', user_id: 2, username: 'bob', ip: '192.0.2.2' },
+    ],
+  })
+  const ui = component(t, 'LiveConnections', {}, {
+    useSnapshot: () => ({ data, load: async () => {} }),
+    usePolling() {},
+    useToastStore: () => ({ show() {} }),
+  }, ['userFilter', 'nodeFilter', 'query', 'userOptions', 'nodeOptions', 'rows', 'hasFilters', 'resetFilters'])
+
+  assert.deepEqual(ui.userOptions.value, [
+    { value: '', label: '全部用户' },
+    { value: '1', label: 'alice (2)' },
+    { value: '2', label: 'bob (1)' },
+  ])
+  assert.deepEqual(ui.nodeOptions.value, [
+    { value: '', label: '全部节点' },
+    { value: '10', label: 'HK · srv-a (2)' },
+    { value: '11', label: 'JP · srv-a (1)' },
+  ])
+
+  ui.userFilter.value = '1'
+  assert.equal(ui.rows.value.length, 2)
+  ui.nodeFilter.value = '11'
+  assert.equal(ui.rows.value.length, 1)
+  assert.equal(ui.rows.value[0].id, '2')
+  assert.equal(ui.hasFilters.value, true)
+
+  // If the selected user/node disconnects on a later poll, keep its option readable with (0).
+  data.value = { items: [data.value.items[2]] }
+  assert.equal(ui.rows.value.length, 0)
+  assert.ok(ui.userOptions.value.some(opt => opt.value === '1' && opt.label === 'alice (0)'))
+  assert.ok(ui.nodeOptions.value.some(opt => opt.value === '11' && opt.label === 'JP · srv-a (0)'))
+
+  ui.resetFilters()
+  assert.equal(ui.hasFilters.value, false)
+  assert.equal(ui.rows.value.length, 1)
+})
+
+test('TablePaginator computes item ranges and stable page number windows', t => {
+  const ui = component(t, 'TablePaginator', { page: 1, pageSize: 20, total: 47 }, {}, [
+    'rangeStart', 'rangeEnd', 'visiblePages', 'changePage', 'changePageSize',
+  ])
+  assert.equal(ui.rangeStart.value, 1)
+  assert.equal(ui.rangeEnd.value, 20)
+  assert.deepEqual(ui.visiblePages.value, [1, 2, 3])
+
+  ui.props.page = 3
+  assert.equal(ui.rangeStart.value, 41)
+  assert.equal(ui.rangeEnd.value, 47)
+
+  ui.props.total = 240
+  ui.props.page = 1
+  assert.deepEqual(ui.visiblePages.value, [1, 2, 3, 4, 5, 'ellipsis-right', 12])
+  ui.props.page = 6
+  assert.deepEqual(ui.visiblePages.value, [1, 'ellipsis-left', 5, 6, 7, 'ellipsis-right', 12])
+  ui.props.page = 11
+  assert.deepEqual(ui.visiblePages.value, [1, 'ellipsis-left', 8, 9, 10, 11, 12])
+
+  ui.changePage(2)
+  ui.changePageSize(50)
+  assert.deepEqual(ui.emitted, [['change', 2, 20], ['change', 1, 50]])
+})

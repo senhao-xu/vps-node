@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { RefreshCw } from 'lucide-vue-next'
+import { RefreshCw, X } from 'lucide-vue-next'
 import { request, errorMessage } from '@/api/http'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import TablePaginator from '@/components/TablePaginator.vue'
+import AppSelect from '@/components/ui/AppSelect.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { usePolling } from '@/composables/usePolling'
@@ -37,6 +38,8 @@ type Mode = 'connections' | 'users'
 const props = defineProps<{ nodeId?: number; serverId?: number; userId?: number }>()
 const toast = useToastStore()
 const query = ref('')
+const userFilter = ref('')
+const nodeFilter = ref('')
 const mode = ref<Mode>('connections')
 const page = ref(1)
 const size = ref(20)
@@ -49,11 +52,74 @@ const { data, loading, error, load } = useSnapshot(() =>
 )
 usePolling(load, 4000)
 
+// Keep last-known labels so an active selection stays readable if all its connections drop on poll.
+const knownUsers = new Map<string, string>()
+const knownNodes = new Map<string, string>()
+
+const userOptions = computed(() => {
+  const counts = new Map<string, { label: string; count: number }>()
+  for (const item of data.value?.items ?? []) {
+    const id = String(item.user_id)
+    const label = item.username || `#${item.user_id}`
+    knownUsers.set(id, label)
+    const entry = counts.get(id)
+    if (entry) entry.count += 1
+    else counts.set(id, { label, count: 1 })
+  }
+  if (userFilter.value && !counts.has(userFilter.value)) {
+    counts.set(userFilter.value, {
+      label: knownUsers.get(userFilter.value) ?? `#${userFilter.value}`,
+      count: 0,
+    })
+  }
+  const sorted = Array.from(counts.entries()).sort((a, b) => a[1].label.localeCompare(b[1].label))
+  return [
+    { value: '', label: '全部用户' },
+    ...sorted.map(([value, entry]) => ({ value, label: `${entry.label} (${entry.count})` })),
+  ]
+})
+
+const nodeOptions = computed(() => {
+  const counts = new Map<string, { label: string; count: number }>()
+  for (const item of data.value?.items ?? []) {
+    const id = String(item.node_id)
+    const label = props.serverId
+      ? item.node || `#${item.node_id}`
+      : item.server ? `${item.node} · ${item.server}` : (item.node || `#${item.node_id}`)
+    knownNodes.set(id, label)
+    const entry = counts.get(id)
+    if (entry) entry.count += 1
+    else counts.set(id, { label, count: 1 })
+  }
+  if (nodeFilter.value && !counts.has(nodeFilter.value)) {
+    counts.set(nodeFilter.value, {
+      label: knownNodes.get(nodeFilter.value) ?? `#${nodeFilter.value}`,
+      count: 0,
+    })
+  }
+  const sorted = Array.from(counts.entries()).sort((a, b) => a[1].label.localeCompare(b[1].label))
+  return [
+    { value: '', label: '全部节点' },
+    ...sorted.map(([value, entry]) => ({ value, label: `${entry.label} (${entry.count})` })),
+  ]
+})
+
+const hasFilters = computed(() => Boolean(userFilter.value || nodeFilter.value || query.value.trim()))
+
+function resetFilters() {
+  userFilter.value = ''
+  nodeFilter.value = ''
+  query.value = ''
+}
+
 const filtered = computed(() => {
   const needle = query.value.trim().toLowerCase()
-  return (data.value?.items ?? []).filter(c =>
-    !needle || [c.username, c.ip, c.host, c.network, c.node, c.server].some(v => v.toLowerCase().includes(needle)),
-  )
+  return (data.value?.items ?? []).filter(c => {
+    if (userFilter.value && String(c.user_id) !== userFilter.value) return false
+    if (nodeFilter.value && String(c.node_id) !== nodeFilter.value) return false
+    if (!needle) return true
+    return [c.username, c.ip, c.host, c.network, c.node, c.server].some(v => v.toLowerCase().includes(needle))
+  })
 })
 const groups = computed(() => {
   const byUser = new Map<number, Connection[]>()
@@ -101,7 +167,7 @@ const rows = computed(() => {
   })
 })
 
-watch([query, mode], () => { page.value = 1 })
+watch([query, mode, userFilter, nodeFilter], () => { page.value = 1 })
 
 function changePage(next: number, pageSize: number) {
   page.value = next
@@ -128,19 +194,18 @@ async function disconnect() {
 <template>
   <section class="card card-flush">
     <header class="card-flush-head live-actions">
-      <h2 class="card-title">
-        实时连接
-      </h2>
-      <SegmentedControl
-        v-model="mode"
-        :items="modes"
-        aria-label="显示维度"
-      />
-      <SearchInput
-        v-model="query"
-        placeholder="用户、IP、节点或目标…"
-      />
+      <div class="live-head-left">
+        <h2 class="card-title">
+          实时连接
+        </h2>
+        <SegmentedControl
+          v-model="mode"
+          :items="modes"
+          aria-label="显示维度"
+        />
+      </div>
       <button
+        type="button"
         class="btn ghost small"
         :disabled="loading"
         @click="load"
@@ -148,6 +213,41 @@ async function disconnect() {
         <RefreshCw :size="13" /> 刷新
       </button>
     </header>
+    <div class="live-toolbar">
+      <div
+        v-if="!props.userId"
+        class="live-filter-sel"
+      >
+        <AppSelect
+          v-model="userFilter"
+          :options="userOptions"
+          label="筛选用户"
+        />
+      </div>
+      <div
+        v-if="!props.nodeId"
+        class="live-filter-sel node-sel"
+      >
+        <AppSelect
+          v-model="nodeFilter"
+          :options="nodeOptions"
+          label="筛选节点"
+        />
+      </div>
+      <SearchInput
+        v-model="query"
+        class="live-search"
+        placeholder="搜索 IP、访问目标或协议…"
+      />
+      <button
+        v-if="hasFilters"
+        type="button"
+        class="btn ghost small"
+        @click="resetFilters"
+      >
+        <X :size="13" /> 重置
+      </button>
+    </div>
     <ErrorBanner
       :message="error"
       @dismiss="error = ''"
@@ -225,6 +325,7 @@ async function disconnect() {
     </DataTable>
     <TablePaginator
       v-if="total > 10"
+      flush
       :page="currentPage"
       :page-size="size"
       :total="total"
@@ -244,9 +345,89 @@ async function disconnect() {
 </template>
 
 <style scoped>
-.live-actions { flex-wrap: wrap; }
-.live-actions h2 { margin-right: auto; }
-.live-cell { display: block; overflow-wrap: anywhere; white-space: normal; max-width: 210px; }
-.live-cell small { display: block; margin-top: 3px; }
-.live-notes { padding: 6px 18px 12px; font-size: 12px; }
+.live-actions {
+  flex-wrap: wrap;
+}
+
+.live-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.live-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 18px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.live-filter-sel {
+  width: 168px;
+  flex: none;
+}
+
+.live-filter-sel.node-sel {
+  width: 210px;
+}
+
+.live-filter-sel :deep(.app-select) {
+  min-height: 32px;
+  padding: 5px 10px;
+  border-color: var(--color-border-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  box-shadow: var(--shadow-sm);
+}
+
+.live-filter-sel :deep(.app-select:hover:not(:disabled)) {
+  border-color: var(--color-text-faint);
+}
+
+.live-search {
+  width: min(260px, 100%);
+}
+
+.live-search :deep(input) {
+  font-size: var(--font-size-sm);
+}
+
+.live-cell {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-width: 210px;
+}
+
+.live-cell small {
+  display: block;
+  margin-top: 3px;
+}
+
+.live-notes {
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  font-size: 12px;
+}
+
+@media (max-width: 700px) {
+  .live-toolbar {
+    padding: 10px 14px;
+  }
+
+  .live-filter-sel,
+  .live-filter-sel.node-sel,
+  .live-search {
+    width: 100%;
+  }
+
+  .live-notes {
+    padding: 8px 14px;
+  }
+}
 </style>

@@ -468,17 +468,13 @@ onUnmounted(() => {
         </template>
       </DataTable>
 
-      <div
-        v-if="total > 0 || page > 1"
-        class="records-footer"
-      >
-        <TablePaginator
-          :page="page"
-          :page-size="pageSize"
-          :total="total"
-          @change="onPageChange"
-        />
-      </div>
+      <TablePaginator
+        flush
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        @change="onPageChange"
+      />
     </div>
   </section>
 </template>
@@ -591,11 +587,6 @@ onUnmounted(() => {
   color: var(--color-text-secondary);
 }
 
-.records-footer {
-  padding: 0 18px 14px;
-  border-top: 1px solid var(--color-border);
-}
-
 .spin {
   animation: spin 0.9s linear infinite;
 }
@@ -621,10 +612,6 @@ onUnmounted(() => {
 
   .records-meta {
     margin-left: 0;
-  }
-
-  .records-footer {
-    padding: 0 14px 12px;
   }
 }
 </style>
