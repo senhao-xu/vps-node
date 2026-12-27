@@ -416,6 +416,14 @@ export type OfflineNotificationInput =
   | { channel: 'webhook'; webhook_url: string }
   | { channel: 'telegram'; bot_token: string; chat_id: string }
 
+export type AlertRules = {
+  server_offline: boolean
+  server_traffic_threshold: number
+  server_expiry_days: number
+  cert_expiry_days: number
+  user_quota_exhausted: boolean
+}
+
 export type Settings = {
   public_status: boolean
   retention_aggregate_days: number
@@ -424,6 +432,7 @@ export type Settings = {
   collection_visits: boolean
   server_offline_after_seconds: number
   offline_notification_channel: OfflineNotificationChannel
+  alert_rules?: AlertRules
   subscribe_urls: string
   subscribe_path: string
   subscribe_name: string
@@ -433,6 +442,25 @@ export type Settings = {
 
 export type SettingsUpdateInput = Partial<Omit<Settings, 'offline_notification_channel'>> & {
   offline_notification?: OfflineNotificationInput
+}
+
+export type TLSCertificate = {
+  id: number
+  name: string
+  domains: string[]
+  issuer: string
+  not_before: string
+  not_after: string
+  node_count: number
+  node_ids: number[]
+  created_at: string
+  updated_at: string
+}
+
+export type TLSCertificateApplyError = {
+  node_id: number
+  node_name: string
+  error: string
 }
 
 export type Subscription = { configured: boolean; url: string | null }
@@ -477,6 +505,7 @@ export type Hysteria2ObfsInput = {
  * encrypted at rest and never echoed.
  */
 export type NodeSettings = {
+  cert_id?: number
   // shadowsocks
   cipher?: string
   obfs?: string | Hysteria2ObfsInput
@@ -637,6 +666,7 @@ export type CreateNodeInput = {
   rate?: number
   tags?: string[]
   settings?: NodeSettingsInput
+  certificate_id?: number
 }
 
 export type UpdateNodeInput = {
@@ -649,7 +679,31 @@ export type UpdateNodeInput = {
   rate?: number
   tags?: string[]
   settings?: NodeSettingsInput
+  certificate_id?: number
   status?: NodeStatus
+}
+
+export type NodeBatchSkip = {
+  id: number
+  name: string
+  reason: string
+}
+
+export type BatchNodeStatusResult = {
+  updated: number
+  skipped: NodeBatchSkip[]
+  missing_ids: number[]
+}
+
+export type BatchNodeRateResult = {
+  updated: number
+  missing_ids: number[]
+}
+
+export type BatchNodeDeleteResult = {
+  deleted: number
+  skipped: NodeBatchSkip[]
+  missing_ids: number[]
 }
 
 export type CustomNodeSourceType = 'links' | 'subscription'

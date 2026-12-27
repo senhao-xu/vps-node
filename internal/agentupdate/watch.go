@@ -3,15 +3,23 @@ package agentupdate
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 )
 
 const watchdogPID = "_PANEL_AGENT_WATCHDOG_PID"
 
-func startWatchdog(taskID string) (*os.Process, error) {
-	process, err := os.StartProcess(imagePath, []string{imagePath, "--watch-agent-trial", taskID}, &os.ProcAttr{
-		Env: []string{}, Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
+func startWatchdog(baseBin, dir, taskID string) (*os.Process, error) {
+	if baseBin == "" {
+		baseBin = imagePath
+	}
+	if dir == "" {
+		dir = updateDir
+	}
+	process, err := os.StartProcess(baseBin, []string{baseBin, "--watch-agent-trial", taskID}, &os.ProcAttr{
+		Env:   []string{"AGENT_UPDATE_DIR=" + dir},
+		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
 	})
 	if err != nil {
 		return nil, err
@@ -42,6 +50,10 @@ func RunWatchdog() bool {
 	if len(os.Args) != 3 || os.Args[1] != "--watch-agent-trial" || !ValidTaskID(os.Args[2]) {
 		return false
 	}
+	dir := resolveUpdateDir()
+	if dir == "" {
+		dir = updateDir
+	}
 	parentID := os.Getppid()
 	if parentID <= 1 {
 		return true
@@ -52,13 +64,15 @@ func RunWatchdog() bool {
 	}
 	defer parent.Release()
 	deadline := time.Now().Add(120 * time.Second)
+	slotA := filepath.Join(dir, "agent-a")
+	slotB := filepath.Join(dir, "agent-b")
 	for os.Getppid() == parentID {
-		if !trialPending(updateDir, os.Args[2]) {
+		if !trialPending(dir, os.Args[2]) {
 			return true
 		}
 		if time.Now().After(deadline) {
 			path, _ := os.Readlink("/proc/" + strconv.Itoa(parentID) + "/exe")
-			if path == updateDir+"/agent-a" || path == updateDir+"/agent-b" {
+			if path == slotA || path == slotB {
 				_ = parent.Kill()
 			}
 			return true

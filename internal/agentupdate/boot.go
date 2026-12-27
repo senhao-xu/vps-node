@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -13,9 +14,22 @@ import (
 )
 
 const (
-	imagePath = "/usr/local/bin/panel-agent"
-	updateDir = "/data"
+	imagePath  = "/usr/local/bin/panel-agent"
+	updateDir  = "/data"
+	baseBinEnv = "_PANEL_AGENT_BASE_BIN"
 )
+
+func resolveUpdateDir() string {
+	raw := strings.TrimSpace(os.Getenv("AGENT_UPDATE_DIR"))
+	if raw == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(raw)
+	if !filepath.IsAbs(cleaned) || cleaned == "/" {
+		return ""
+	}
+	return cleaned
+}
 
 func mounted() bool {
 	file, err := os.Open("/proc/self/mountinfo")
@@ -46,27 +60,107 @@ func mountedFrom(reader io.Reader) bool {
 	return valid
 }
 
+// execMountAllowedFrom checks whether the deepest mount covering dir in
+// /proc/self/mountinfo is mounted rw and without noexec. Used for non-Docker
+// (systemd / binary) update directories such as /var/lib/panel-agent.
+func execMountAllowedFrom(reader io.Reader, dir string) bool {
+	target := filepath.Clean(dir)
+	if !filepath.IsAbs(target) || target == "/" {
+		return false
+	}
+	scanner := bufio.NewScanner(reader)
+	bestLen := -1
+	valid := false
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) <= 5 {
+			continue
+		}
+		mp := filepath.Clean(fields[4])
+		if mp != "/" && target != mp && !strings.HasPrefix(target, mp+"/") {
+			continue
+		}
+		sep := slices.Index(fields, "-")
+		if sep < 6 || sep+2 >= len(fields) {
+			continue
+		}
+		if len(mp) >= bestLen {
+			bestLen = len(mp)
+			options := "," + fields[5] + ","
+			superOptions := "," + fields[len(fields)-1] + ","
+			valid = strings.Contains(options, ",rw,") && !strings.Contains(options, ",noexec,") && strings.Contains(superOptions, ",rw,")
+		}
+	}
+	return bestLen >= 0 && valid
+}
+
+func updateDirReady(dir string) bool {
+	if dir == updateDir {
+		return mounted()
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	mountFile, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return false
+	}
+	defer mountFile.Close()
+	if !execMountAllowedFrom(mountFile, resolved) {
+		return false
+	}
+	probe, err := os.CreateTemp(dir, ".agent-update-probe-*")
+	if err != nil {
+		return false
+	}
+	probeName := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(probeName)
+	return true
+}
+
+func isStagedBinary(path, dir string) bool {
+	return path == filepath.Join(dir, "agent-a") || path == filepath.Join(dir, "agent-b")
+}
+
 func Boot(version string, restart func()) (*Manager, error) {
-	if os.Getenv("AGENT_UPDATE_DIR") != updateDir || runtime.GOOS != "linux" || os.Getpid() == 1 || !Enabled() || !mounted() {
+	dir := resolveUpdateDir()
+	if dir == "" || runtime.GOOS != "linux" || os.Getpid() == 1 || !Enabled() || !updateDirReady(dir) {
 		return nil, nil
 	}
 	path, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	state, err := readState(updateDir)
-	if path == imagePath {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	baseBin := imagePath
+	if !isStagedBinary(path, dir) {
+		baseBin = path
+	} else if envBase := strings.TrimSpace(os.Getenv(baseBinEnv)); envBase != "" && filepath.IsAbs(envBase) {
+		baseBin = envBase
+	}
+	state, err := readState(dir)
+	if !isStagedBinary(path, dir) {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent update disabled: corrupt state:", err)
 			return nil, nil
 		}
-		state.launch(updateDir, version, launchAgent)
+		state.launch(dir, version, func(targetPath, trialID string) error {
+			return launchAgent(baseBin, dir, targetPath, trialID)
+		})
 	} else {
 		running := state.Current
 		if state.Trial {
 			running = state.Candidate
 		}
-		if err != nil || running == nil || running.path(updateDir) != path || running.Manifest.Version != version {
+		if err != nil || running == nil || running.path(dir) != path || running.Manifest.Version != version {
 			return nil, errors.New("unexpected agent update version")
 		}
 		if state.Trial {
@@ -75,7 +169,7 @@ func Boot(version string, restart func()) (*Manager, error) {
 			}
 		}
 	}
-	return &Manager{dir: updateDir, version: version, state: state, restart: restart}, nil
+	return &Manager{dir: dir, baseBin: baseBin, version: version, state: state, restart: restart}, nil
 }
 
 func (state *diskState) launch(dir, imageVersion string, execute func(string, string) error) {
@@ -100,8 +194,8 @@ func (state *diskState) launch(dir, imageVersion string, execute func(string, st
 		}
 	}
 	for state.Current != nil {
-		// If the container image itself has been upgraded past the last OTA
-		// binary stored in /data, boot the newer image directly and retire
+		// If the base binary itself has been upgraded past the last OTA
+		// binary stored in dir, boot the newer binary directly and retire
 		// stale slots instead of silently reverting to an older release.
 		if isDowngrade(imageVersion, state.Current.Manifest.Version) {
 			state.Current, state.Previous = nil, nil
@@ -119,17 +213,39 @@ func (state *diskState) launch(dir, imageVersion string, execute func(string, st
 	}
 }
 
-func launchAgent(path, trialID string) error {
+func launchAgent(baseBin, dir, path, trialID string) error {
+	env := withEnv(os.Environ(), baseBinEnv, baseBin)
 	if trialID == "" {
-		return syscall.Exec(path, os.Args, os.Environ())
+		return syscall.Exec(path, os.Args, env)
 	}
-	watchdog, err := startWatchdog(trialID)
+	watchdog, err := startWatchdog(baseBin, dir, trialID)
 	if err != nil {
 		return err
 	}
-	err = syscall.Exec(path, os.Args, os.Environ())
+	env = withEnv(env, watchdogPID, os.Getenv(watchdogPID))
+	err = syscall.Exec(path, os.Args, env)
 	_ = os.Unsetenv(watchdogPID)
 	_ = watchdog.Kill()
 	_, _ = watchdog.Wait()
 	return err
+}
+
+func withEnv(environ []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(environ)+1)
+	replaced := false
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, prefix) {
+			if !replaced {
+				out = append(out, prefix+value)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !replaced {
+		out = append(out, prefix+value)
+	}
+	return out
 }

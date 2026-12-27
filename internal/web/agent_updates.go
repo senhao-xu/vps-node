@@ -133,7 +133,7 @@ func (updates *agentUpdates) availability(serverID int64, status, version string
 	case status != repo.ServerStatusActive:
 		result.Reason = "服务器离线"
 	case arch == "":
-		result.Reason = "尚未收到支持自更新的 Docker Agent 心跳"
+		result.Reason = "尚未收到支持自更新的 Agent 心跳"
 	case !available:
 		result.Reason = "面板缺少对应架构的签名更新包"
 	case updates.codeCurrent(updates.digests[serverID], version):

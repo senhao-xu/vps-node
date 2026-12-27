@@ -46,7 +46,7 @@ var omittedColumns = map[string][]string{
 
 var settings = []string{
 	"retention.aggregate_days", "retention.visit_days", "retention.visit_aggregate_days",
-	"server.offline_after_seconds", "collection.visits", "subscribe_urls", "subscribe_path",
+	"server.offline_after_seconds", "collection.visits", "alert.rules", "subscribe_urls", "subscribe_path",
 	"subscribe_name", "clash_meta_template", "sing_box_template", "warp_api_params",
 }
 

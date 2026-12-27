@@ -9,6 +9,9 @@ User=panel-agent
 Group=panel-agent
 ExecStart=/usr/local/bin/panel-agent -config /etc/panel-agent/agent.yaml
 ConfigurationDirectory=panel-agent
+StateDirectory=panel-agent
+StateDirectoryMode=0700
+Environment=AGENT_UPDATE_DIR=/var/lib/panel-agent
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=-/run/xtables.lock

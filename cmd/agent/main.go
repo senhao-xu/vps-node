@@ -76,11 +76,6 @@ func run() error {
 	}
 
 	kernel := kernelsingbox.NewRuntime()
-	defer func() {
-		if err := kernel.Stop(); err != nil {
-			logger.Warn("stopping embedded sing-box failed", "error", err)
-		}
-	}()
 
 	detections := agentruntime.NewDetectorRegistry()
 	detections.Register(agentruntime.NewIPDetector())
@@ -112,7 +107,14 @@ func run() error {
 		PublicIP:   agentruntime.NewPublicIPProvider(cfg.PublicIP, cfg.PublicIPv6, cfg.PublicIPURL, cfg.PublicIPv6URL),
 		Detections: detections,
 	})
-	return loop.Run(ctx)
+	runErr := loop.Run(ctx)
+	if stopErr := kernel.Stop(); stopErr != nil {
+		logger.Warn("stopping embedded sing-box failed", "error", stopErr)
+	}
+	if runErr != nil {
+		return runErr
+	}
+	return updates.ReexecIfPending()
 }
 
 func flagPassed(name string) bool {

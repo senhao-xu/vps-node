@@ -53,13 +53,18 @@ jobs:
       - name: Build release archives
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          AGENT_UPDATE_SEED: ${{ secrets.AGENT_UPDATE_SEED }}
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
             echo "not a release tag: $RELEASE_TAG" >&2
             exit 1
           }
           version=${RELEASE_TAG#v}
-          make release VERSION="$version"
+          public_key=""
+          if [ -n "$AGENT_UPDATE_SEED" ]; then
+            public_key=$(go run ./cmd/sign-agent-update public)
+          fi
+          make release VERSION="$version" AGENT_UPDATE_PUBLIC_KEY="$public_key"
           # `latest` aliases are what the installers download by default.
           for arch in amd64 arm64 386; do
             cp "dist/panel-agent-$version-linux-$arch.tar.gz" "dist/panel-agent-latest-linux-$arch.tar.gz"

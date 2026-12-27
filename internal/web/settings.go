@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -36,6 +37,7 @@ type settingsUpdateRequest struct {
 	CollectionVisits            *bool               `json:"collection_visits"`
 	ServerOfflineAfterSeconds   optInt64            `json:"server_offline_after_seconds"`
 	OfflineNotification         *offlineDestination `json:"offline_notification"`
+	AlertRules                  *alertRules         `json:"alert_rules"`
 	SubscribeURLs               *string             `json:"subscribe_urls"`
 	SubscribePath               *string             `json:"subscribe_path"`
 	SubscribeName               *string             `json:"subscribe_name"`
@@ -113,6 +115,18 @@ func (h *Handler) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		}
 		updates[settingOfflineDestination] = value
 		updates[settingOfflineDelivered] = ""
+	}
+	if req.AlertRules != nil {
+		if err := req.AlertRules.validate(); err != nil {
+			writeErr(w, err)
+			return
+		}
+		rawRules, err := json.Marshal(*req.AlertRules)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		updates[settingAlertRules] = string(rawRules)
 	}
 	if req.PublicStatus != nil {
 		updates[settingPublicStatus] = strconv.FormatBool(*req.PublicStatus)

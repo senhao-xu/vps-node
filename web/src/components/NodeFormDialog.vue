@@ -22,6 +22,7 @@ import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import AnytlsSection from '@/components/node-form/AnytlsSection.vue'
+import CertificatePicker from '@/components/node-form/CertificatePicker.vue'
 import Hysteria2Section from '@/components/node-form/Hysteria2Section.vue'
 import HttpSection from '@/components/node-form/HttpSection.vue'
 import NodeBasicFields from '@/components/node-form/NodeBasicFields.vue'
@@ -114,6 +115,8 @@ const snellMode = ref<SnellMode>('default')
 const tlsServerName = ref('')
 const tlsCertificate = ref('')
 const tlsPrivateKey = ref('')
+const selectedCertificateId = ref<number | null>(null)
+const boundCertId = ref<number | null>(null)
 const httpAllowInsecure = ref(false)
 
 const submitting = ref(false)
@@ -243,6 +246,8 @@ function resetProtocolFields(serverPort: string | number | null) {
   tlsServerName.value = ''
   tlsCertificate.value = ''
   tlsPrivateKey.value = ''
+  selectedCertificateId.value = null
+  boundCertId.value = null
   httpAllowInsecure.value = false
   // SOCKS5 无协议设置状态，无需额外重置。
 }
@@ -289,6 +294,7 @@ function protocolFieldValues(): unknown[] {
 }
 
 function applyNodeSettings(settings: NodeSettings) {
+  boundCertId.value = typeof settings.cert_id === 'number' && settings.cert_id > 0 ? settings.cert_id : null
   if (isStream.value) {
     network.value = settings.network || 'tcp'
     const options = settings.network_settings
@@ -524,6 +530,27 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
   return payload
 })
 
+const hasSelectedCert = computed(() => selectedCertificateId.value !== null && selectedCertificateId.value > 0)
+const supportsTLSCert = computed(
+  () =>
+    protocol.value === 'hysteria2' ||
+    protocol.value === 'anytls' ||
+    protocol.value === 'http' ||
+    (isStream.value && usesStreamTLS.value),
+)
+
+function onCertificateSelected(payload: { id: number | null; domains: string[] }) {
+  selectedCertificateId.value = payload.id
+  if (payload.id) {
+    tlsCertificate.value = ''
+    tlsPrivateKey.value = ''
+    if (tlsServerName.value.trim() === '') {
+      const exactDomain = payload.domains.find((d) => d && !d.startsWith('*.'))
+      if (exactDomain) tlsServerName.value = exactDomain
+    }
+  }
+}
+
 const validationMessage = computed(() =>
   validateNodeForm({
     isEdit: isEdit.value,
@@ -562,8 +589,8 @@ const validationMessage = computed(() =>
     hy2HopMode: submittedHopMode.value,
     hy2HopInterval: hy2HopInterval.value,
     tlsServerName: tlsServerName.value,
-    tlsCertificate: tlsCertificate.value,
-    tlsPrivateKey: tlsPrivateKey.value,
+    tlsCertificate: hasSelectedCert.value ? 'CERT_VAULT' : tlsCertificate.value,
+    tlsPrivateKey: hasSelectedCert.value ? 'CERT_VAULT' : tlsPrivateKey.value,
     snellPSK: snellPSK.value,
   }),
 )
@@ -599,6 +626,7 @@ async function submit() {
         rate: rate.value ?? undefined,
         tags: tagsPayload.value,
         settings: settingsPayload.value,
+        ...(hasSelectedCert.value ? { certificate_id: selectedCertificateId.value! } : {}),
         status: status.value,
       })
     } else {
@@ -613,6 +641,7 @@ async function submit() {
         rate: rate.value ?? undefined,
         tags: tagsPayload.value,
         settings: settingsPayload.value,
+        ...(hasSelectedCert.value ? { certificate_id: selectedCertificateId.value! } : {}),
       })
     }
     emit('saved')
@@ -694,6 +723,13 @@ async function submit() {
             <LoadingSpinner size="sm" />
             <span>正在加载节点配置…</span>
           </div>
+
+          <CertificatePicker
+            v-if="supportsTLSCert"
+            :model-value="selectedCertificateId"
+            :bound-cert-id="boundCertId"
+            @select="onCertificateSelected"
+          />
 
           <ShadowsocksSection
             v-if="protocol === 'shadowsocks'"

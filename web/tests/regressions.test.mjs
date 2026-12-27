@@ -3166,7 +3166,7 @@ test('BackupSection clears only the matching restore notice after successful del
   const page = component(context, '../pages/SettingsPage', {}, {
     reactive, onMounted() {}, useToastStore: () => ({}), useOverviewStore: () => ({}),
     DefaultClashMetaTemplate: '', DefaultSingBoxTemplate: '',
-    Database: {}, DatabaseBackup: {}, FileCode2: {}, Globe: {}, KeyRound: {}, Radio: {}, Send: {}, Shield: {},
+    Database: {}, DatabaseBackup: {}, FileCode2: {}, Globe: {}, KeyRound: {}, Radio: {}, Send: {}, Shield: {}, ShieldCheck: {},
   }, ['safetyBackup', 'onSafetyDeleted'])
   const name = 'before-restore-ABC.vnbak'
   const path = `/data/backups/${name}`
@@ -3532,7 +3532,7 @@ test('template and guard regression invariants stay intact', () => {
   assert.match(settings, /<BackupSection\s+v-else-if="activeSection === 'backup'"/)
   assert.match(settings, /@safety-deleted="onSafetyDeleted"/)
   assert.match(settings, /<AdminPasswordSection\s+v-else-if="activeSection === 'account'"/)
-  assert.match(settings, /v-if="activeSection !== 'warp' && activeSection !== 'backup' && activeSection !== 'account'"/)
+  assert.match(settings, /v-if="activeSection !== 'certs' && activeSection !== 'warp' && activeSection !== 'backup' && activeSection !== 'account'"/)
   const backup = readFileSync(new URL('../src/components/BackupSection.vue', import.meta.url), 'utf8')
   assert.match(backup, /<ConfirmDialog\s+:open="confirming"[\s\S]*@confirm="restore"[\s\S]*@cancel="!busy && \(confirming = false\)"/)
 
@@ -3794,7 +3794,7 @@ test('SettingsPage preserves saved offline notification on unrelated edits and g
     },
     testOfflineNotification: async () => { tested++; return { ok: true } },
     DefaultClashMetaTemplate: '', DefaultSingBoxTemplate: '',
-    Database: {}, DatabaseBackup: {}, FileCode2: {}, Globe: {}, KeyRound: {}, Radio: {}, Send: {}, Shield: {},
+    Database: {}, DatabaseBackup: {}, FileCode2: {}, Globe: {}, KeyRound: {}, Radio: {}, Send: {}, Shield: {}, ShieldCheck: {},
   }, [
     'load', 'save', 'form', 'notifyChannel', 'notifyBotToken', 'notifyChatId',
     'notificationDirty', 'canTestNotification', 'sendTestNotification', 'error',
@@ -3905,6 +3905,9 @@ test('public usage API client posts token in JSON body without auth redirect', a
 
 test('UsersPage sends quick filters, group filter and sort parameters directly to backend', async t => {
   const calls = []
+  const extendCalls = []
+  const resetCalls = []
+  const groupCalls = []
   const ui = component(t, '../pages/UsersPage', {}, {
     onMounted: fn => fn(),
     useRouter: () => ({ push: async () => {} }),
@@ -3918,7 +3921,22 @@ test('UsersPage sends quick filters, group filter and sort parameters directly t
     deleteUser: async () => {},
     batchSetStatus: async () => ({ updated: 0, missing_ids: [] }),
     batchDeleteUsers: async () => ({ deleted: 0, missing_ids: [] }),
-  }, ['selectFilter', 'onGroupFilterChange', 'onSort', 'resetFilters', 'query', 'applySearch'])
+    batchExtendUsers: async (ids, days) => {
+      extendCalls.push({ ids, days })
+      return { updated: ids.length, missing_ids: [] }
+    },
+    batchResetUsersTraffic: async ids => {
+      resetCalls.push(ids)
+      return { updated: ids.length, missing_ids: [] }
+    },
+    batchAssignUsersGroup: async (ids, groupId) => {
+      groupCalls.push({ ids, groupId })
+      return { updated: ids.length, missing_ids: [] }
+    },
+  }, [
+    'selectFilter', 'onGroupFilterChange', 'onSort', 'resetFilters', 'query', 'applySearch',
+    'selectedIds', 'batchExtendDays', 'confirmBatchExtend', 'confirmBatchResetTraffic', 'batchGroupId', 'confirmBatchGroup',
+  ])
   await tick()
 
   ui.selectFilter('online')
@@ -3953,4 +3971,56 @@ test('UsersPage sends quick filters, group filter and sort parameters directly t
   assert.equal(calls.at(-1).groupId, undefined)
   assert.equal(calls.at(-1).sortBy, undefined)
   assert.equal(calls.at(-1).nearQuota, undefined)
+
+  ui.selectedIds.value = [1, 2]
+  ui.batchExtendDays.value = 30
+  await ui.confirmBatchExtend()
+  assert.deepEqual(extendCalls, [{ ids: [1, 2], days: 30 }])
+
+  ui.selectedIds.value = [3]
+  await ui.confirmBatchResetTraffic()
+  assert.deepEqual(resetCalls, [[3]])
+
+  ui.selectedIds.value = [4]
+  ui.batchGroupId.value = '5'
+  await ui.confirmBatchGroup()
+  assert.deepEqual(groupCalls, [{ ids: [4], groupId: 5 }])
+})
+
+test('CertificatesSection validates PEM pairing and passes sync_nodes on renewal', async t => {
+  const updates = []
+  const ui = component(t, 'CertificatesSection', {}, {
+    onMounted: fn => fn(),
+    useToastStore: () => ({ show: () => {} }),
+    listCertificates: async () => ({
+      items: [{
+        id: 9, name: 'main', domains: ['a.example.com'], issuer: 'CA',
+        not_before: '2026-01-01T00:00:00Z', not_after: '2027-01-01T00:00:00Z',
+        node_count: 2, node_ids: [1, 2], created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+      }],
+    }),
+    createCertificate: async () => ({}),
+    updateCertificate: async (id, input) => {
+      updates.push({ id, input })
+      return { certificate: {}, synced_nodes: 2, failed_nodes: [] }
+    },
+    applyCertificate: async () => ({ applied: 2, failed: [] }),
+    deleteCertificate: async () => {},
+    formatDate: s => s,
+  }, ['items', 'openEdit', 'formCert', 'formKey', 'formSyncNodes', 'formError', 'submitForm'])
+  await tick()
+
+  ui.openEdit(ui.items.value[0])
+  ui.formCert.value = '-----BEGIN CERTIFICATE-----\nNEW'
+  ui.formKey.value = ''
+  await ui.submitForm()
+  assert.match(ui.formError.value, /必须同时提供/)
+  assert.equal(updates.length, 0)
+
+  ui.formKey.value = '-----BEGIN PRIVATE KEY-----\nNEW'
+  ui.formSyncNodes.value = true
+  await ui.submitForm()
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0].id, 9)
+  assert.equal(updates[0].input.sync_nodes, true)
 })

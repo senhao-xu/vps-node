@@ -95,6 +95,30 @@ export function batchDeleteUsers(ids: number[]): Promise<BatchUserDeleteResult> 
   })
 }
 
+export function batchExtendUsers(ids: number[], days: number): Promise<BatchUserStatusResult> {
+  return request<BatchUserStatusResult>('/api/users/batch-extend', {
+    method: 'POST',
+    body: { ids, days },
+  })
+}
+
+export function batchResetUsersTraffic(ids: number[]): Promise<BatchUserStatusResult> {
+  return request<BatchUserStatusResult>('/api/users/batch-reset-traffic', {
+    method: 'POST',
+    body: { ids },
+  })
+}
+
+export function batchAssignUsersGroup(
+  ids: number[],
+  groupId: number | null,
+): Promise<BatchUserStatusResult> {
+  return request<BatchUserStatusResult>('/api/users/batch-group', {
+    method: 'POST',
+    body: { ids, group_id: groupId },
+  })
+}
+
 export function resetUserTraffic(userId: number): Promise<UserDetail> {
   return request<UserDetail>(`/api/users/${userId}/reset-traffic`, { method: 'POST' })
 }

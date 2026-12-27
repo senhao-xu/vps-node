@@ -80,3 +80,84 @@ func (h *Handler) handleUsersBatchDelete(w http.ResponseWriter, r *http.Request)
 	}
 	httpx.WriteJSON(w, http.StatusOK, usersBatchDeleteDTO{Deleted: deleted, MissingIDs: missing})
 }
+
+func (h *Handler) handleUsersBatchExtend(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs  []int64 `json:"ids"`
+		Days int     `json:"days"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if req.Days < 1 || req.Days > 3650 {
+		writeErr(w, errValidation("days must be between 1 and 3650"))
+		return
+	}
+	ids, err := normalizeBatchUserIDs(req.IDs)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	updated, missing, err := h.repo.BatchExtendUserExpiryAndBump(r.Context(), ids, req.Days)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, usersBatchStatusDTO{Updated: updated, MissingIDs: missing})
+}
+
+func (h *Handler) handleUsersBatchResetTraffic(w http.ResponseWriter, r *http.Request) {
+	var req usersBatchIDsRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ids, err := normalizeBatchUserIDs(req.IDs)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	updated, missing, err := h.repo.BatchResetUserTrafficAndBump(r.Context(), ids)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, usersBatchStatusDTO{Updated: updated, MissingIDs: missing})
+}
+
+func (h *Handler) handleUsersBatchGroup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs     []int64 `json:"ids"`
+		GroupID *int64  `json:"group_id"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ids, err := normalizeBatchUserIDs(req.IDs)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if req.GroupID != nil {
+		if *req.GroupID < 1 {
+			writeErr(w, errValidation("group_id must be a positive integer"))
+			return
+		}
+		if _, err := h.repo.GetGroup(r.Context(), *req.GroupID); err != nil {
+			if err == repo.ErrNotFound {
+				writeErr(w, errValidation("unknown group_id"))
+				return
+			}
+			writeErr(w, err)
+			return
+		}
+	}
+	updated, missing, err := h.repo.BatchSetUserGroupAndBump(r.Context(), ids, req.GroupID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, usersBatchStatusDTO{Updated: updated, MissingIDs: missing})
+}

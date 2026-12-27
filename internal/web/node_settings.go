@@ -40,10 +40,12 @@ var nodeSettingsSchemas = map[string]map[string]settingField{
 		"tls.server_name": {validate: requiredStringField("settings.tls.server_name", 253)},
 		"certificate":     {secret: true, validate: pemField("settings.certificate")},
 		"private_key":     {secret: true, validate: pemField("settings.private_key")},
+		"cert_id":         {validate: nonNegativeIntField("settings.cert_id")},
 		"network":         {validate: naiveNetworkField},
 	},
 	repo.ProtocolVLESS: {
 		"certificate":                  {secret: true, validate: pemField("settings.certificate")},
+		"cert_id":                      {validate: nonNegativeIntField("settings.cert_id")},
 		"tls":                          {validate: vlessTLSField},
 		"tls_settings":                 {validate: objectField("settings.tls_settings")},
 		"reality_settings.server_name": {validate: requiredStringField("settings.reality_settings.server_name", 253)},
@@ -80,6 +82,7 @@ var nodeSettingsSchemas = map[string]map[string]settingField{
 		"password":    {secret: true, validate: secretStringField("settings.password")},
 		"certificate": {secret: true, validate: pemField("settings.certificate")},
 		"private_key": {secret: true, validate: pemField("settings.private_key")},
+		"cert_id":     {validate: nonNegativeIntField("settings.cert_id")},
 	},
 	repo.ProtocolAnyTLS: {
 		"padding_scheme":  {validate: stringOrListField("settings.padding_scheme")},
@@ -90,6 +93,7 @@ var nodeSettingsSchemas = map[string]map[string]settingField{
 		"password":    {secret: true, validate: secretStringField("settings.password")},
 		"certificate": {secret: true, validate: pemField("settings.certificate")},
 		"private_key": {secret: true, validate: pemField("settings.private_key")},
+		"cert_id":     {validate: nonNegativeIntField("settings.cert_id")},
 	},
 	repo.ProtocolSocks: {},
 	repo.ProtocolHTTP: {
@@ -97,6 +101,7 @@ var nodeSettingsSchemas = map[string]map[string]settingField{
 		"tls.allow_insecure": {validate: boolField("settings.tls.allow_insecure")},
 		"certificate":        {secret: true, validate: pemField("settings.certificate")},
 		"private_key":        {secret: true, validate: pemField("settings.private_key")},
+		"cert_id":            {validate: nonNegativeIntField("settings.cert_id")},
 	},
 	repo.ProtocolSnell: {
 		"psk":  {secret: true, validate: snellPSKField},
@@ -114,6 +119,7 @@ func streamFields(requiredTLS bool) map[string]settingField {
 		"tls.allow_insecure": {validate: boolField("settings.tls.allow_insecure")},
 		"certificate":        {secret: true, validate: pemField("settings.certificate")},
 		"private_key":        {secret: true, validate: pemField("settings.private_key")},
+		"cert_id":            {validate: nonNegativeIntField("settings.cert_id")},
 		"network":            {validate: networkField},
 		"network_settings":   {validate: objectField("settings.network_settings")},
 	}
@@ -174,6 +180,7 @@ func (h *Handler) buildNodeSettingsWithValidation(protocol string, raw json.RawM
 			delete(plain, "reality_settings")
 			delete(plain, "tls_settings")
 			delete(plain, "flow")
+			delete(plain, "cert_id")
 			clear(secretFields)
 		}
 	}
@@ -185,6 +192,14 @@ func (h *Handler) buildNodeSettingsWithValidation(protocol string, raw json.RawM
 	for path, value := range leaves {
 		applySetting(plain, secretFields, path, value, schema[path].secret)
 	}
+	if certSet && keySet {
+		if _, hasCertID := leaves["cert_id"]; !hasCertID {
+			delete(plain, "cert_id")
+		}
+	}
+	if v, ok := plain["cert_id"].(int64); ok && v == 0 {
+		delete(plain, "cert_id")
+	}
 	reality := protocol == repo.ProtocolVLESS && singbox.VLESSMode(plain) == singbox.VLESSReality
 	if reality {
 		// Reality carries its own handshake settings; a certificate-TLS block
@@ -193,6 +208,7 @@ func (h *Handler) buildNodeSettingsWithValidation(protocol string, raw json.RawM
 			return "", nil, errValidation("Reality VLESS cannot use tls_settings; switch tls to 1 first")
 		}
 		delete(plain, "tls_settings")
+		delete(plain, "cert_id")
 	}
 	if certSet != keySet && !reality {
 		return "", nil, errValidation(protocol + " certificate and private_key must be supplied together")
@@ -201,6 +217,7 @@ func (h *Handler) buildNodeSettingsWithValidation(protocol string, raw json.RawM
 		if protocol == repo.ProtocolVMess || protocol == repo.ProtocolHTTP {
 			delete(plain, "tls")
 		}
+		delete(plain, "cert_id")
 		delete(secretFields, "certificate")
 		delete(secretFields, "private_key")
 	}

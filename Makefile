@@ -73,7 +73,7 @@ release-agent:
 	rm -f dist/panel-agent-[0-9]*.tar.gz
 	set -e; for arch in $(AGENT_RELEASE_ARCHES); do \
 		mkdir -p dist/panel-agent-linux-$$arch; \
-		GOARCH=$$arch GO="$(GO)" sh deploy/agent-go.sh $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS)" \
+		GOARCH=$$arch GO="$(GO)" sh deploy/agent-go.sh $(GO) build -tags $(AGENT_TAGS) -trimpath -ldflags "$(AGENT_LDFLAGS) $(if $(AGENT_UPDATE_PUBLIC_KEY),$(UPDATE_LDFLAGS))" \
 			-o dist/panel-agent-linux-$$arch/panel-agent ./cmd/agent; \
 		cp deploy/panel-agent.service deploy/install-agent.sh dist/panel-agent-linux-$$arch/; \
 		tar -czf dist/panel-agent-$(VERSION)-linux-$$arch.tar.gz -C dist/panel-agent-linux-$$arch \
@@ -87,7 +87,7 @@ release-panel: embed-assets
 	rm -f dist/panel-[0-9]*.tar.gz
 	set -e; for arch in $(PANEL_RELEASE_ARCHES); do \
 		mkdir -p dist/panel-linux-$$arch; \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -tags embed_ui -trimpath -ldflags "$(PANEL_LDFLAGS)" \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -tags embed_ui -trimpath -ldflags "$(PANEL_LDFLAGS) $(if $(AGENT_UPDATE_PUBLIC_KEY),$(UPDATE_LDFLAGS))" \
 			-o dist/panel-linux-$$arch/panel ./cmd/panel; \
 		cp deploy/panel.service deploy/panel.example.yaml deploy/install-panel.sh dist/panel-linux-$$arch/; \
 		tar -czf dist/panel-$(VERSION)-linux-$$arch.tar.gz -C dist/panel-linux-$$arch \

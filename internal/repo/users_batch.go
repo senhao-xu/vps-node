@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"database/sql"
+	"time"
 )
 
 // listServerIDsByUsersExec is the set-based variant of listServerIDsByUserExec
@@ -127,4 +128,232 @@ func (r *Repo) BatchDeleteUsersAndBump(ctx context.Context, ids []int64) (int64,
 		return 0, nil, err
 	}
 	return deleted, missing, nil
+}
+
+// BatchExtendUserExpiryAndBump extends expires_at by days for all existing
+// users in ids. Users with an active future expiry extend from their current
+// expires_at; users with no expiry or an already-past expiry extend from now.
+// Expired users are restored to active.
+func (r *Repo) BatchExtendUserExpiryAndBump(ctx context.Context, ids []int64, days int) (int64, []int64, error) {
+	unique := dedupeInt64(ids)
+	if len(unique) == 0 {
+		return 0, []int64{}, nil
+	}
+	var updated int64
+	var missing []int64
+	now := r.CurrentTime()
+	delta := time.Duration(days) * 24 * time.Hour
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		existing, err := existingUserIDsExec(ctx, tx, unique)
+		if err != nil {
+			return err
+		}
+		missing = missingInt64s(unique, existing)
+		if len(existing) == 0 {
+			return nil
+		}
+		bumpUsers := make([]int64, 0, len(existing))
+		for _, id := range existing {
+			u, err := getUserExec(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			base := now
+			if u.ExpiresAt != nil && u.ExpiresAt.After(now) {
+				base = *u.ExpiresAt
+			}
+			nextExpiry := base.Add(delta)
+			nextStatus := u.Status
+			if u.Status == UserStatusExpired {
+				nextStatus = UserStatusActive
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE users SET expires_at = ?, status = ?, updated_at = ? WHERE id = ?`,
+				nextExpiry.Unix(), nextStatus, now.Unix(), id); err != nil {
+				return mapErr(err)
+			}
+			updated++
+			bumpUsers = append(bumpUsers, id)
+		}
+		serverIDs, err := listServerIDsByUsersExec(ctx, tx, bumpUsers)
+		if err != nil {
+			return err
+		}
+		return bumpServersExec(ctx, tx, serverIDs...)
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return updated, missing, nil
+}
+
+func (r *Repo) BatchResetUserTrafficAndBump(ctx context.Context, ids []int64) (int64, []int64, error) {
+	unique := dedupeInt64(ids)
+	if len(unique) == 0 {
+		return 0, []int64{}, nil
+	}
+	var updated int64
+	var missing []int64
+	now := r.CurrentTime()
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		existing, err := existingUserIDsExec(ctx, tx, unique)
+		if err != nil {
+			return err
+		}
+		missing = missingInt64s(unique, existing)
+		if len(existing) == 0 {
+			return nil
+		}
+		bumpUsers := []int64{}
+		for _, id := range existing {
+			u, err := getUserExec(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			nextReset := u.NextResetAt
+			if nextReset != nil && nextReset.Unix() <= now.Unix() {
+				nextReset = ComputeNextTrafficReset(u.TrafficResetMode, resetAnchor(u.StartedAt, u.CreatedAt), now)
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE users SET u = 0, d = 0, last_reset_at = ?, reset_count = reset_count + 1, next_reset_at = ?, updated_at = ? WHERE id = ?`,
+				now.Unix(), timeArg(nextReset), now.Unix(), id); err != nil {
+				return mapErr(err)
+			}
+			updated++
+			if resetBumpsAgents(u) {
+				bumpUsers = append(bumpUsers, id)
+			}
+		}
+		if len(bumpUsers) == 0 {
+			return nil
+		}
+		serverIDs, err := listServerIDsByUsersExec(ctx, tx, bumpUsers)
+		if err != nil {
+			return err
+		}
+		return bumpServersExec(ctx, tx, serverIDs...)
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return updated, missing, nil
+}
+
+// BatchSetUserGroupAndBump assigns every existing user in ids to the given
+// permission group (or clears group membership when groupID is nil), applying
+// or rolling back group traffic templates for users following group templates.
+func (r *Repo) BatchSetUserGroupAndBump(ctx context.Context, ids []int64, groupID *int64) (int64, []int64, error) {
+	unique := dedupeInt64(ids)
+	if len(unique) == 0 {
+		return 0, []int64{}, nil
+	}
+	var updated int64
+	var missing []int64
+	mutated := false
+	now := r.CurrentTime()
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		var targetTemplate groupTemplate
+		if groupID != nil {
+			var err error
+			targetTemplate, err = groupTemplateExec(ctx, tx, *groupID)
+			if err != nil {
+				return err
+			}
+		}
+		existing, err := existingUserIDsExec(ctx, tx, unique)
+		if err != nil {
+			return err
+		}
+		missing = missingInt64s(unique, existing)
+		if len(existing) == 0 {
+			return nil
+		}
+		targetSlice := []int64{}
+		if groupID != nil {
+			targetSlice = []int64{*groupID}
+		}
+		bumpServerSet := map[int64]bool{}
+		changedGroupsSet := map[int64]bool{}
+		templateBumpUsers := []int64{}
+		for _, userID := range existing {
+			user, err := getUserExec(ctx, tx, userID)
+			if err != nil {
+				return err
+			}
+			current, err := queryInt64s(ctx, tx, `SELECT group_id FROM user_groups WHERE user_id = ?`, userID)
+			if err != nil {
+				return err
+			}
+			changed := symmetricDiff(current, targetSlice)
+			if len(changed) == 0 {
+				continue
+			}
+			mutated = true
+			updated++
+			for _, gid := range changed {
+				changedGroupsSet[gid] = true
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM user_groups WHERE user_id = ?`, userID); err != nil {
+				return mapErr(err)
+			}
+			if groupID != nil {
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO user_groups (user_id, group_id, created_at) VALUES (?, ?, ?)`,
+					userID, *groupID, now.Unix()); err != nil {
+					return mapErr(err)
+				}
+			}
+			if user.TrafficSource == TrafficSourceGroup {
+				var templateChanged bool
+				if groupID != nil {
+					templateChanged, err = applyGroupTemplateToUserExec(ctx, tx, userID, targetTemplate, user, now)
+				} else {
+					templateChanged, err = rollbackUserTemplateExec(ctx, tx, userID, user, now)
+				}
+				if err != nil {
+					return err
+				}
+				if templateChanged {
+					templateBumpUsers = append(templateBumpUsers, userID)
+				}
+			}
+		}
+		if len(templateBumpUsers) > 0 {
+			userServers, err := listServerIDsByUsersExec(ctx, tx, templateBumpUsers)
+			if err != nil {
+				return err
+			}
+			for _, sid := range userServers {
+				bumpServerSet[sid] = true
+			}
+		}
+		if len(changedGroupsSet) > 0 {
+			changedGroups := make([]int64, 0, len(changedGroupsSet))
+			for gid := range changedGroupsSet {
+				changedGroups = append(changedGroups, gid)
+			}
+			groupServers, err := listServerIDsByGroupsExec(ctx, tx, changedGroups)
+			if err != nil {
+				return err
+			}
+			for _, sid := range groupServers {
+				bumpServerSet[sid] = true
+			}
+		}
+		if len(bumpServerSet) > 0 {
+			serverIDs := make([]int64, 0, len(bumpServerSet))
+			for sid := range bumpServerSet {
+				serverIDs = append(serverIDs, sid)
+			}
+			return bumpServersExec(ctx, tx, serverIDs...)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	if mutated {
+		BumpContentEpoch()
+	}
+	return updated, missing, nil
 }

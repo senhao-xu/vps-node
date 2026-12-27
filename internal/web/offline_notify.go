@@ -26,7 +26,48 @@ import (
 const (
 	settingOfflineDestination = "local.offline_destination"
 	settingOfflineDelivered   = "local.offline_delivered"
+	settingAlertRules         = "alert.rules"
 )
+
+type alertRules struct {
+	ServerOffline          bool `json:"server_offline"`
+	ServerTrafficThreshold int  `json:"server_traffic_threshold"`
+	ServerExpiryDays       int  `json:"server_expiry_days"`
+	CertExpiryDays         int  `json:"cert_expiry_days"`
+	UserQuotaExhausted     bool `json:"user_quota_exhausted"`
+}
+
+func defaultAlertRules() alertRules {
+	return alertRules{
+		ServerOffline:          true,
+		ServerTrafficThreshold: 80,
+		ServerExpiryDays:       7,
+		CertExpiryDays:         14,
+		UserQuotaExhausted:     false,
+	}
+}
+
+func parseAlertRules(raw string) alertRules {
+	rules := defaultAlertRules()
+	if strings.TrimSpace(raw) == "" {
+		return rules
+	}
+	_ = json.Unmarshal([]byte(raw), &rules)
+	return rules
+}
+
+func (r alertRules) validate() error {
+	if r.ServerTrafficThreshold != 0 && (r.ServerTrafficThreshold < 50 || r.ServerTrafficThreshold > 100) {
+		return errValidation("服务器月流量告警阈值须为 0（关闭）或 50–100 之间的整数")
+	}
+	if r.ServerExpiryDays < 0 || r.ServerExpiryDays > 90 {
+		return errValidation("服务器续费提醒天数须为 0–90 之间的整数")
+	}
+	if r.CertExpiryDays < 0 || r.CertExpiryDays > 90 {
+		return errValidation("证书到期提醒天数须为 0–90 之间的整数")
+	}
+	return nil
+}
 
 type offlineDestination struct {
 	Channel    string `json:"channel"`
@@ -100,6 +141,8 @@ type offlineEvent struct {
 	ServerID   int64      `json:"server_id,omitempty"`
 	ServerName string     `json:"server_name,omitempty"`
 	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
+	ResourceID int64      `json:"resource_id,omitempty"`
+	Resource   string     `json:"resource,omitempty"`
 	Text       string     `json:"text"`
 }
 

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Database, DatabaseBackup, FileCode2, Globe, KeyRound, Radio, Send, Shield, type LucideIcon } from 'lucide-vue-next'
+import { Database, DatabaseBackup, FileCode2, Globe, KeyRound, Radio, Send, Shield, ShieldCheck, type LucideIcon } from 'lucide-vue-next'
 import { getSettings, testOfflineNotification, updateSettings } from '@/api/settings'
 import { errorMessage } from '@/api/http'
-import type { OfflineNotificationChannel, OfflineNotificationInput, Settings, SettingsUpdateInput } from '@/api/types'
+import type { AlertRules, OfflineNotificationChannel, OfflineNotificationInput, Settings, SettingsUpdateInput } from '@/api/types'
 import AdminPasswordSection from '@/components/AdminPasswordSection.vue'
+import CertificatesSection from '@/components/CertificatesSection.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
@@ -17,7 +18,7 @@ import { useOverviewStore } from '@/stores/overview'
 import { useToastStore } from '@/stores/toast'
 import { DefaultClashMetaTemplate, DefaultSingBoxTemplate } from '@/utils/defaults'
 
-type SectionKey = 'retention' | 'subscribe' | 'template' | 'freshness' | 'warp' | 'backup' | 'account'
+type SectionKey = 'retention' | 'subscribe' | 'template' | 'freshness' | 'certs' | 'warp' | 'backup' | 'account'
 
 const toast = useToastStore()
 const overview = useOverviewStore()
@@ -28,13 +29,22 @@ const sections: Array<{ key: SectionKey; label: string; icon: LucideIcon }> = [
   { key: 'retention', label: '数据保留', icon: Database },
   { key: 'subscribe', label: '订阅分发', icon: Globe },
   { key: 'template', label: '订阅模板', icon: FileCode2 },
-  { key: 'freshness', label: '状态页与离线通知', icon: Radio },
+  { key: 'freshness', label: '状态页与告警通知', icon: Radio },
+  { key: 'certs', label: 'TLS 证书', icon: ShieldCheck },
   { key: 'warp', label: 'WARP 账户', icon: Shield },
   { key: 'backup', label: '数据备份', icon: DatabaseBackup },
   { key: 'account', label: '账号安全', icon: KeyRound },
 ]
 
 const activeSection = ref<SectionKey>('retention')
+
+const defaultAlertRules = (): AlertRules => ({
+  server_offline: true,
+  server_traffic_threshold: 80,
+  server_expiry_days: 7,
+  cert_expiry_days: 14,
+  user_quota_exhausted: false,
+})
 
 const form = reactive<Settings>({
   retention_aggregate_days: 90,
@@ -44,12 +54,15 @@ const form = reactive<Settings>({
   public_status: false,
   server_offline_after_seconds: 60,
   offline_notification_channel: 'off',
+  alert_rules: defaultAlertRules(),
   subscribe_urls: '',
   subscribe_path: 's',
   subscribe_name: '',
   clash_meta_template: DefaultClashMetaTemplate,
   sing_box_template: DefaultSingBoxTemplate,
 })
+
+const alertRules = reactive<AlertRules>(defaultAlertRules())
 
 type TemplateTab = 'clash-meta' | 'sing-box'
 const templateTabs: Array<{ value: TemplateTab; label: string }> = [
@@ -134,7 +147,8 @@ async function load() {
   try {
     const data = await getSettings()
     Object.assign(form, data)
-    snapshot.value = { ...data }
+    Object.assign(alertRules, defaultAlertRules(), data.alert_rules ?? {})
+    snapshot.value = { ...data, alert_rules: { ...alertRules } }
     resetNotificationDraft(data.offline_notification_channel)
     loaded.value = true
   } catch (err) {
@@ -147,6 +161,7 @@ async function load() {
 function restoreSnapshot() {
   if (!snapshot.value) return
   Object.assign(form, snapshot.value)
+  Object.assign(alertRules, defaultAlertRules(), snapshot.value.alert_rules ?? {})
   resetNotificationDraft(snapshot.value.offline_notification_channel)
   error.value = ''
   toast.show('已还原未保存的更改')
@@ -218,6 +233,22 @@ async function save() {
       return
     }
   }
+  if (
+    !Number.isInteger(alertRules.server_traffic_threshold) ||
+    (alertRules.server_traffic_threshold !== 0 &&
+      (alertRules.server_traffic_threshold < 50 || alertRules.server_traffic_threshold > 100))
+  ) {
+    error.value = '服务器月流量告警阈值必须是 0（关闭）或 50-100 之间的整数'
+    return
+  }
+  if (!Number.isInteger(alertRules.server_expiry_days) || alertRules.server_expiry_days < 0 || alertRules.server_expiry_days > 90) {
+    error.value = '服务器续费提醒天数必须是 0-90 之间的整数'
+    return
+  }
+  if (!Number.isInteger(alertRules.cert_expiry_days) || alertRules.cert_expiry_days < 0 || alertRules.cert_expiry_days > 90) {
+    error.value = 'TLS 证书到期提醒天数必须是 0-90 之间的整数'
+    return
+  }
   const notifyPayload = buildNotificationPayload()
   if (notifyPayload.error) {
     error.value = notifyPayload.error
@@ -232,6 +263,7 @@ async function save() {
       collection_visits: form.collection_visits,
       public_status: form.public_status,
       server_offline_after_seconds: form.server_offline_after_seconds,
+      alert_rules: { ...alertRules },
       subscribe_urls: form.subscribe_urls,
       subscribe_path: form.subscribe_path,
       subscribe_name: form.subscribe_name,
@@ -243,7 +275,8 @@ async function save() {
     }
     const data = await updateSettings(payload)
     Object.assign(form, data)
-    snapshot.value = { ...data }
+    Object.assign(alertRules, defaultAlertRules(), data.alert_rules ?? {})
+    snapshot.value = { ...data, alert_rules: { ...alertRules } }
     resetNotificationDraft(data.offline_notification_channel)
     toast.show('设置已保存', 'success')
   } catch (err) {
@@ -577,12 +610,12 @@ onMounted(() => {
             <div>
               <div class="notify-title-row">
                 <h2 class="sec-title">
-                  离线通知渠道
+                  告警通知渠道与规则
                 </h2>
                 <StatusBadge v-bind="savedNotifyBadge" />
               </div>
               <p class="sec-desc">
-                对已开启「离线通知」的服务器，在离线与恢复在线时推送告警
+                配置 Telegram 或 Webhook 通道，并按需开启离线、月流量、到期与配额告警
               </p>
             </div>
             <button
@@ -675,8 +708,100 @@ onMounted(() => {
               当前通知配置有未保存更改，保存后可发送测试通知。
             </span>
           </p>
+
+          <div class="sec-divider" />
+
+          <div>
+            <h3 class="sec-title">
+              告警触发规则
+            </h3>
+            <p class="sec-desc">
+              同一周期/同一到期日仅推送一次，避免重复刷屏；将数值设为 0 可关闭对应提醒
+            </p>
+          </div>
+
+          <div class="toggle-row">
+            <div class="toggle-row-text">
+              <span class="toggle-row-label">服务器离线与恢复告警</span>
+              <span class="toggle-row-desc">对已勾选「离线通知」的服务器在离线及恢复在线时推送</span>
+            </div>
+            <ToggleSwitch
+              v-model="alertRules.server_offline"
+              label="服务器离线与恢复告警"
+            />
+          </div>
+
+          <div class="toggle-row">
+            <div class="toggle-row-text">
+              <span class="toggle-row-label">用户流量耗尽提醒</span>
+              <span class="toggle-row-desc">当有限额用户的流量达到 100% 时推送提醒（重置流量或提高额度后重新触发）</span>
+            </div>
+            <ToggleSwitch
+              v-model="alertRules.user_quota_exhausted"
+              label="用户流量耗尽提醒"
+            />
+          </div>
+
+          <div class="row-3">
+            <div class="field">
+              <label for="alert-traffic-pct">服务器月流量告警阈值</label>
+              <div class="input-group">
+                <input
+                  id="alert-traffic-pct"
+                  v-model.number="alertRules.server_traffic_threshold"
+                  class="num"
+                  type="number"
+                  min="0"
+                  max="100"
+                >
+                <span class="input-suffix">%</span>
+              </div>
+              <p class="form-help">
+                0 关闭，或 50–100（同时在达到 100% 时告警）
+              </p>
+            </div>
+
+            <div class="field">
+              <label for="alert-server-expiry">服务器续费到期提前提醒</label>
+              <div class="input-group">
+                <input
+                  id="alert-server-expiry"
+                  v-model.number="alertRules.server_expiry_days"
+                  class="num"
+                  type="number"
+                  min="0"
+                  max="90"
+                >
+                <span class="input-suffix">天</span>
+              </div>
+              <p class="form-help">
+                0 关闭，范围 1–90 天
+              </p>
+            </div>
+
+            <div class="field">
+              <label for="alert-cert-expiry">TLS 证书到期提前提醒</label>
+              <div class="input-group">
+                <input
+                  id="alert-cert-expiry"
+                  v-model.number="alertRules.cert_expiry_days"
+                  class="num"
+                  type="number"
+                  min="0"
+                  max="90"
+                >
+                <span class="input-suffix">天</span>
+              </div>
+              <p class="form-help">
+                0 关闭，范围 1–90 天
+              </p>
+            </div>
+          </div>
         </div>
 
+        <CertificatesSection
+          v-else-if="activeSection === 'certs'"
+        />
         <WarpAccountsSection
           v-else-if="activeSection === 'warp'"
         />
@@ -692,7 +817,7 @@ onMounted(() => {
         />
 
         <div
-          v-if="activeSection !== 'warp' && activeSection !== 'backup' && activeSection !== 'account'"
+          v-if="activeSection !== 'certs' && activeSection !== 'warp' && activeSection !== 'backup' && activeSection !== 'account'"
           class="settings-foot"
         >
           <button

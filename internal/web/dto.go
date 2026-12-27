@@ -447,18 +447,19 @@ type topHostDTO struct {
 }
 
 type settingsDTO struct {
-	PublicStatus                bool   `json:"public_status"`
-	RetentionAggregateDays      int    `json:"retention_aggregate_days"`
-	RetentionVisitDays          int    `json:"retention_visit_days"`
-	RetentionVisitAggregateDays int    `json:"retention_visit_aggregate_days"`
-	CollectionVisits            bool   `json:"collection_visits"`
-	ServerOfflineAfterSeconds   int    `json:"server_offline_after_seconds"`
-	OfflineNotificationChannel  string `json:"offline_notification_channel"`
-	SubscribeURLs               string `json:"subscribe_urls"`
-	SubscribePath               string `json:"subscribe_path"`
-	SubscribeName               string `json:"subscribe_name"`
-	ClashMetaTemplate           string `json:"clash_meta_template"`
-	SingBoxTemplate             string `json:"sing_box_template"`
+	PublicStatus                bool       `json:"public_status"`
+	RetentionAggregateDays      int        `json:"retention_aggregate_days"`
+	RetentionVisitDays          int        `json:"retention_visit_days"`
+	RetentionVisitAggregateDays int        `json:"retention_visit_aggregate_days"`
+	CollectionVisits            bool       `json:"collection_visits"`
+	ServerOfflineAfterSeconds   int        `json:"server_offline_after_seconds"`
+	OfflineNotificationChannel  string     `json:"offline_notification_channel"`
+	AlertRules                  alertRules `json:"alert_rules"`
+	SubscribeURLs               string     `json:"subscribe_urls"`
+	SubscribePath               string     `json:"subscribe_path"`
+	SubscribeName               string     `json:"subscribe_name"`
+	ClashMetaTemplate           string     `json:"clash_meta_template"`
+	SingBoxTemplate             string     `json:"sing_box_template"`
 }
 
 type detectionRunDTO struct {

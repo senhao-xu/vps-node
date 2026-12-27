@@ -3,20 +3,40 @@ package agentupdate
 import (
 	"context"
 	"io"
+	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
+	"syscall"
 )
 
 type Manager struct {
 	dir             string
+	baseBin         string
 	version         string
 	restart         func()
+	reexecPending   atomic.Bool
 	mu              sync.Mutex
 	state           diskState
 	heartbeat       bool
 	revision        int64
 	applied         bool
 	appliedRevision int64
+}
+
+// ReexecIfPending re-executes the base binary in place after graceful shutdown
+// when a staged update requested a restart in non-Docker (systemd / binary)
+// mode. In Docker (/data) mode it returns nil so the container exits cleanly
+// and Docker restarts it.
+func (manager *Manager) ReexecIfPending() error {
+	if manager == nil || !manager.reexecPending.Load() || manager.dir == updateDir {
+		return nil
+	}
+	base := manager.baseBin
+	if base == "" {
+		base = imagePath
+	}
+	return syscall.Exec(base, os.Args, os.Environ())
 }
 
 func (manager *Manager) Report() (string, *Status) {
@@ -83,6 +103,7 @@ func (manager *Manager) Start(ctx context.Context, taskID, target string, manife
 	go func() {
 		success := manager.stage(ctx, taskID, target, manifest, download, state.Current)
 		if success {
+			manager.reexecPending.Store(true)
 			manager.restart()
 			return
 		}

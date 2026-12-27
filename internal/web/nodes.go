@@ -115,16 +115,17 @@ func (h *Handler) handleNodeList(w http.ResponseWriter, r *http.Request) {
 }
 
 type createNodeRequest struct {
-	ServerID    int64           `json:"server_id"`
-	Address     string          `json:"address"`
-	IPv6Enabled bool            `json:"ipv6_enabled"`
-	IPv6Address string          `json:"ipv6_address"`
-	Name        string          `json:"name"`
-	Protocol    string          `json:"protocol"`
-	Port        int             `json:"port"`
-	Rate        *float64        `json:"rate"`
-	Tags        *[]string       `json:"tags"`
-	Settings    json.RawMessage `json:"settings"`
+	ServerID      int64           `json:"server_id"`
+	Address       string          `json:"address"`
+	IPv6Enabled   bool            `json:"ipv6_enabled"`
+	IPv6Address   string          `json:"ipv6_address"`
+	Name          string          `json:"name"`
+	Protocol      string          `json:"protocol"`
+	Port          int             `json:"port"`
+	Rate          *float64        `json:"rate"`
+	Tags          *[]string       `json:"tags"`
+	Settings      json.RawMessage `json:"settings"`
+	CertificateID *int64          `json:"certificate_id"`
 }
 
 func (h *Handler) handleNodeCreate(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +182,12 @@ func (h *Handler) handleNodeCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	settingsJSON, secretEnc, err := h.buildNodeSettings(req.Protocol, req.Settings, "", nil)
+	rawSettings, err := h.injectCertificateSettings(r.Context(), req.CertificateID, req.Settings)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	settingsJSON, secretEnc, err := h.buildNodeSettings(req.Protocol, rawSettings, "", nil)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -327,16 +333,17 @@ func (h *Handler) handleNodeGet(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateNodeRequest struct {
-	Address     *string         `json:"address"`
-	IPv6Enabled *bool           `json:"ipv6_enabled"`
-	IPv6Address *string         `json:"ipv6_address"`
-	Name        *string         `json:"name"`
-	Protocol    *string         `json:"protocol"`
-	Port        *int            `json:"port"`
-	Rate        *float64        `json:"rate"`
-	Tags        *[]string       `json:"tags"`
-	Settings    json.RawMessage `json:"settings"`
-	Status      *string         `json:"status"`
+	Address       *string         `json:"address"`
+	IPv6Enabled   *bool           `json:"ipv6_enabled"`
+	IPv6Address   *string         `json:"ipv6_address"`
+	Name          *string         `json:"name"`
+	Protocol      *string         `json:"protocol"`
+	Port          *int            `json:"port"`
+	Rate          *float64        `json:"rate"`
+	Tags          *[]string       `json:"tags"`
+	Settings      json.RawMessage `json:"settings"`
+	CertificateID *int64          `json:"certificate_id"`
+	Status        *string         `json:"status"`
 }
 
 func (h *Handler) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
@@ -425,9 +432,14 @@ func (h *Handler) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		// never be merged into the replacement protocol's configuration.
 		currentSettings, currentSecret = "", nil
 	}
+	rawSettings, err := h.injectCertificateSettings(r.Context(), req.CertificateID, req.Settings)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var settingsJSON string
 	var secretEnc []byte
-	if len(req.Settings) == 0 && protocol == current.Protocol {
+	if len(rawSettings) == 0 && protocol == current.Protocol {
 		// Metadata-only updates keep the persisted protocol settings and
 		// secrets. Protocol fields are still validated, but TLS material may
 		// have expired since the node was created.
@@ -437,7 +449,7 @@ func (h *Handler) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		settingsJSON, secretEnc, err = h.buildNodeSettings(protocol, req.Settings, currentSettings, currentSecret)
+		settingsJSON, secretEnc, err = h.buildNodeSettings(protocol, rawSettings, currentSettings, currentSecret)
 		if err != nil {
 			writeErr(w, err)
 			return

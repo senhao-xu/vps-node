@@ -2,13 +2,25 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, X } from 'lucide-vue-next'
-import { batchDeleteUsers, batchSetStatus as batchSetStatusApi, deleteUser, listUsers, updateUser, type UserListParams, type UserSortBy } from '@/api/users'
+import {
+  batchAssignUsersGroup,
+  batchDeleteUsers,
+  batchExtendUsers,
+  batchResetUsersTraffic,
+  batchSetStatus as batchSetStatusApi,
+  deleteUser,
+  listUsers,
+  updateUser,
+  type UserListParams,
+  type UserSortBy,
+} from '@/api/users'
 import { listGroups } from '@/api/groups'
 import { errorMessage } from '@/api/http'
 import type { Group, User, UserStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
+import ModalDialog from '@/components/ModalDialog.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TablePaginator from '@/components/TablePaginator.vue'
@@ -46,6 +58,11 @@ const selectedIds = ref<number[]>([])
 const batchBusy = ref(false)
 const showBatchDelete = ref(false)
 const batchDeleting = ref(false)
+const showBatchExtend = ref(false)
+const batchExtendDays = ref<number>(30)
+const showBatchResetTraffic = ref(false)
+const showBatchGroup = ref(false)
+const batchGroupId = ref<string>('')
 
 const sortKey = ref<UserSortBy | ''>('')
 const sortDir = ref<'asc' | 'desc'>('asc')
@@ -76,6 +93,11 @@ const columns: Column[] = [
 const groupNameById = computed(() => new Map(groups.value.map((g) => [g.id, g.name])))
 const groupFilterOptions = computed<Array<{ value: string; label: string }>>(() => [
   { value: '', label: '全部权限组' },
+  ...groups.value.map((g) => ({ value: String(g.id), label: g.name })),
+])
+
+const batchGroupOptions = computed<Array<{ value: string; label: string }>>(() => [
+  { value: '', label: '清除权限组（移出当前组）' },
   ...groups.value.map((g) => ({ value: String(g.id), label: g.name })),
 ])
 
@@ -289,6 +311,65 @@ async function confirmBatchDelete() {
     error.value = errorMessage(err)
   } finally {
     batchDeleting.value = false
+  }
+}
+
+async function confirmBatchExtend() {
+  if (selectedIds.value.length === 0 || batchBusy.value) return
+  const days = Math.trunc(batchExtendDays.value)
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    error.value = '续期天数须为 1–3650 之间的整数'
+    return
+  }
+  batchBusy.value = true
+  error.value = ''
+  try {
+    const result = await batchExtendUsers(selectedIds.value, days)
+    showBatchExtend.value = false
+    toast.show(`已为 ${result.updated} 位用户延长 ${days} 天有效期`, 'success')
+    await load()
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+async function confirmBatchResetTraffic() {
+  if (selectedIds.value.length === 0 || batchBusy.value) return
+  batchBusy.value = true
+  error.value = ''
+  try {
+    const result = await batchResetUsersTraffic(selectedIds.value)
+    showBatchResetTraffic.value = false
+    toast.show(`已重置 ${result.updated} 位用户的流量计数`, 'success')
+    await load()
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+async function confirmBatchGroup() {
+  if (selectedIds.value.length === 0 || batchBusy.value) return
+  batchBusy.value = true
+  error.value = ''
+  try {
+    const groupId = batchGroupId.value ? Number(batchGroupId.value) : null
+    const result = await batchAssignUsersGroup(selectedIds.value, groupId)
+    showBatchGroup.value = false
+    toast.show(
+      groupId
+        ? `已将 ${result.updated} 位用户分配到所选权限组`
+        : `已清除 ${result.updated} 位用户的权限组`,
+      'success',
+    )
+    await load()
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    batchBusy.value = false
   }
 }
 
@@ -551,6 +632,31 @@ onMounted(() => {
         </button>
         <button
           type="button"
+          class="batch-btn"
+          :disabled="batchBusy"
+          @click="batchExtendDays = 30; showBatchExtend = true"
+        >
+          批量续期
+        </button>
+        <button
+          type="button"
+          class="batch-btn"
+          :disabled="batchBusy"
+          @click="showBatchResetTraffic = true"
+        >
+          重置流量
+        </button>
+        <button
+          v-if="groups.length > 0"
+          type="button"
+          class="batch-btn"
+          :disabled="batchBusy"
+          @click="batchGroupId = ''; showBatchGroup = true"
+        >
+          分配权限组
+        </button>
+        <button
+          type="button"
           class="batch-btn danger"
           :disabled="batchBusy"
           @click="showBatchDelete = true"
@@ -595,6 +701,104 @@ onMounted(() => {
       @cancel="showBatchDelete = false"
       @confirm="confirmBatchDelete"
     />
+
+    <ConfirmDialog
+      :open="showBatchResetTraffic"
+      title="批量重置流量"
+      :message="`确定清零已选的 ${selectedIds.length} 位用户的已用流量吗？\n重置后超额暂停的用户将自动恢复可用。`"
+      confirm-text="重置流量"
+      :loading="batchBusy"
+      @cancel="showBatchResetTraffic = false"
+      @confirm="confirmBatchResetTraffic"
+    />
+
+    <ModalDialog
+      :open="showBatchExtend"
+      title="批量续期"
+      :subtitle="`为已选的 ${selectedIds.length} 位用户延长有效期；未过期者在原到期日顺延，已过期或长期有效者从当前时间起算`"
+      :width="420"
+      @close="showBatchExtend = false"
+    >
+      <div class="batch-modal-body">
+        <div class="preset-row">
+          <button
+            v-for="d in [7, 30, 90, 365]"
+            :key="d"
+            type="button"
+            class="btn secondary small"
+            @click="batchExtendDays = d"
+          >
+            +{{ d }} 天
+          </button>
+        </div>
+        <div class="field">
+          <label for="batch-extend-days">延长天数（1–3650）</label>
+          <input
+            id="batch-extend-days"
+            v-model.number="batchExtendDays"
+            class="num"
+            type="number"
+            min="1"
+            max="3650"
+          >
+        </div>
+      </div>
+      <template #footer>
+        <button
+          type="button"
+          class="btn secondary"
+          :disabled="batchBusy"
+          @click="showBatchExtend = false"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          class="btn"
+          :disabled="batchBusy"
+          @click="confirmBatchExtend"
+        >
+          {{ batchBusy ? '提交中…' : '确认续期' }}
+        </button>
+      </template>
+    </ModalDialog>
+
+    <ModalDialog
+      :open="showBatchGroup"
+      title="批量分配权限组"
+      :subtitle="`调整已选的 ${selectedIds.length} 位用户的权限组归属`"
+      :width="420"
+      @close="showBatchGroup = false"
+    >
+      <div class="batch-modal-body">
+        <div class="field">
+          <label>目标权限组</label>
+          <AppSelect
+            v-model="batchGroupId"
+            :options="batchGroupOptions"
+            label="选择目标权限组"
+          />
+        </div>
+      </div>
+      <template #footer>
+        <button
+          type="button"
+          class="btn secondary"
+          :disabled="batchBusy"
+          @click="showBatchGroup = false"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          class="btn"
+          :disabled="batchBusy"
+          @click="confirmBatchGroup"
+        >
+          {{ batchBusy ? '提交中…' : '确认分配' }}
+        </button>
+      </template>
+    </ModalDialog>
   </section>
 </template>
 
@@ -743,5 +947,17 @@ onMounted(() => {
 .batch-close:hover {
   opacity: 1;
   background: color-mix(in srgb, var(--color-on-primary) 12%, transparent);
+}
+
+.batch-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 </style>

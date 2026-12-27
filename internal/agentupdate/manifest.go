@@ -23,7 +23,7 @@ const maxBinarySize = 128 << 20
 
 var (
 	publicKey        string
-	buildVersion     = regexp.MustCompile(`^(v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?|[a-f0-9]{7,40})$`)
+	buildVersion     = regexp.MustCompile(`^(v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?|[a-f0-9]{7,40})$`)
 	errInvalidBundle = errors.New("invalid agent update bundle")
 )
 
@@ -62,7 +62,11 @@ func Verify(manifest Manifest, version, arch string) error {
 }
 
 func LoadBundle(version, arch string) (Manifest, string, error) {
-	return loadBundle("/agent-updates", version, arch)
+	dir := strings.TrimSpace(os.Getenv("PANEL_AGENT_UPDATES_DIR"))
+	if dir == "" {
+		dir = "/agent-updates"
+	}
+	return loadBundle(dir, version, arch)
 }
 
 func loadBundle(dir, version, arch string) (Manifest, string, error) {
@@ -126,10 +130,11 @@ type parsedSemver struct {
 }
 
 func parseSemver(raw string) (parsedSemver, bool) {
-	if !strings.HasPrefix(raw, "v") {
+	trimmed := strings.TrimPrefix(raw, "v")
+	if trimmed == "" || trimmed[0] < '0' || trimmed[0] > '9' {
 		return parsedSemver{}, false
 	}
-	core, pre, _ := strings.Cut(raw[1:], "-")
+	core, pre, _ := strings.Cut(trimmed, "-")
 	parts := strings.Split(core, ".")
 	if len(parts) != 3 {
 		return parsedSemver{}, false

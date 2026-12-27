@@ -1,5 +1,8 @@
 import { request } from './http'
 import type {
+  BatchNodeDeleteResult,
+  BatchNodeRateResult,
+  BatchNodeStatusResult,
   CreateNodeInput,
   NodeBrief,
   NodeDetail,
@@ -68,4 +71,25 @@ export function getNodeUsers(nodeId: number): Promise<NodeUsers> {
 
 export function putNodeUsers(nodeId: number, userIds: number[]): Promise<NodeUsers> {
   return request<NodeUsers>(`/api/nodes/${nodeId}/users`, { method: 'PUT', body: { user_ids: userIds } })
+}
+
+export function batchSetNodesStatus(ids: number[], status: NodeStatus): Promise<BatchNodeStatusResult> {
+  return request<BatchNodeStatusResult>('/api/nodes/batch-status', {
+    method: 'POST',
+    body: { ids, status },
+  })
+}
+
+export function batchSetNodesRate(ids: number[], rate: number): Promise<BatchNodeRateResult> {
+  return request<BatchNodeRateResult>('/api/nodes/batch-rate', {
+    method: 'POST',
+    body: { ids, rate },
+  })
+}
+
+export function batchDeleteNodes(ids: number[]): Promise<BatchNodeDeleteResult> {
+  return request<BatchNodeDeleteResult>('/api/nodes/batch-delete', {
+    method: 'POST',
+    body: { ids },
+  })
 }

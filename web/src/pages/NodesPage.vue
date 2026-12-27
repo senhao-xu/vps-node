@@ -14,7 +14,15 @@ import {
   Users,
   X,
 } from 'lucide-vue-next'
-import { copyNode, deleteNode, listNodes, updateNode } from '@/api/nodes'
+import {
+  batchDeleteNodes,
+  batchSetNodesRate,
+  batchSetNodesStatus,
+  copyNode,
+  deleteNode,
+  listNodes,
+  updateNode,
+} from '@/api/nodes'
 import { fetchAllPages } from '@/api/pagination'
 import { listServers } from '@/api/servers'
 import { errorMessage } from '@/api/http'
@@ -22,6 +30,7 @@ import type { NodeBrief, NodeStatus, Paged, Protocol, Server } from '@/api/types
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DataTable, { type Column } from '@/components/DataTable.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
+import ModalDialog from '@/components/ModalDialog.vue'
 import NodeFormDialog from '@/components/NodeFormDialog.vue'
 import NodeShareDialog from '@/components/NodeShareDialog.vue'
 import NodeUserAuthDialog from '@/components/NodeUserAuthDialog.vue'
@@ -87,6 +96,12 @@ const deleteTarget = ref<NodeBrief | null>(null)
 const shareTarget = ref<NodeBrief | null>(null)
 const authTarget = ref<NodeBrief | null>(null)
 const deleting = ref(false)
+
+const selectedIds = ref<number[]>([])
+const batchBusy = ref(false)
+const showBatchDelete = ref(false)
+const showBatchRate = ref(false)
+const batchRateValue = ref<number>(1)
 
 const protocols: Protocol[] = ['shadowsocks', 'vless', 'trojan', 'vmess', 'naive', 'hysteria2', 'anytls', 'snell', 'socks', 'http']
 
@@ -223,6 +238,7 @@ async function load() {
   const seq = ++loadSeq
   loading.value = true
   error.value = ''
+  selectedIds.value = []
   try {
     const serverId = Number(serverFilter.value)
     const result: Paged<NodeBrief> = await listNodes({
@@ -330,6 +346,69 @@ async function copyRow(node: NodeBrief) {
     editTarget.value = copy
   } catch (err) {
     error.value = errorMessage(err)
+  }
+}
+
+async function batchSetStatus(status: NodeStatus) {
+  if (selectedIds.value.length === 0 || batchBusy.value) return
+  batchBusy.value = true
+  error.value = ''
+  try {
+    const res = await batchSetNodesStatus(selectedIds.value, status)
+    const label = status === 'active' ? '启用' : '停用'
+    if (res.skipped.length > 0) {
+      toast.show(`已${label} ${res.updated} 个节点，跳过 ${res.skipped.length} 个`, 'default')
+      error.value = res.skipped.map((s) => `${s.name}: ${s.reason}`).join('；')
+    } else {
+      toast.show(`已${label} ${res.updated} 个节点`, 'success')
+    }
+    await load()
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+async function confirmBatchRate() {
+  if (selectedIds.value.length === 0 || batchBusy.value) return
+  const r = Number(batchRateValue.value)
+  if (!Number.isFinite(r) || r <= 0) {
+    error.value = '倍率必须是大于 0 的数字'
+    return
+  }
+  batchBusy.value = true
+  error.value = ''
+  try {
+    const res = await batchSetNodesRate(selectedIds.value, r)
+    showBatchRate.value = false
+    toast.show(`已将 ${res.updated} 个节点的倍率调整为 ${r}×`, 'success')
+    await load()
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+async function confirmBatchDelete() {
+  if (selectedIds.value.length === 0 || batchBusy.value) return
+  batchBusy.value = true
+  error.value = ''
+  try {
+    const res = await batchDeleteNodes(selectedIds.value)
+    showBatchDelete.value = false
+    if (res.skipped.length > 0) {
+      toast.show(`已删除 ${res.deleted} 个节点，跳过 ${res.skipped.length} 个`, 'default')
+      error.value = res.skipped.map((s) => `${s.name}: ${s.reason}`).join('；')
+    } else {
+      toast.show(`已删除 ${res.deleted} 个节点`, 'success')
+    }
+    await load()
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    batchBusy.value = false
   }
 }
 
@@ -613,7 +692,10 @@ onMounted(() => {
             :rows="group.nodes"
             :row-key="(row) => row.id"
             :bordered="false"
+            selectable
+            :selected="selectedIds"
             :aria-label="`${group.serverName} 节点列表`"
+            @update:selected="selectedIds = $event.map(Number)"
           >
             <template #cell-name="{ row }">
               <div class="node-name-col">
@@ -722,10 +804,13 @@ onMounted(() => {
       :rows="sortedItems"
       :row-key="(row) => row.id"
       :loading="loading"
+      selectable
+      :selected="selectedIds"
       :sort-key="sortKey"
       :sort-dir="sortDir"
       :total-count="total"
       aria-label="节点列表"
+      @update:selected="selectedIds = $event.map(Number)"
       @sort="onSort"
     >
       <template #cell-name="{ row }">
@@ -845,6 +930,120 @@ onMounted(() => {
       :page-size="pageSize"
       :total="total"
       @change="onPageChange"
+    />
+
+    <Teleport to="body">
+      <div
+        v-if="selectedIds.length > 0"
+        class="floating-batch"
+        role="region"
+        aria-label="节点批量操作"
+      >
+        <strong>已选 {{ selectedIds.length }} 个节点</strong>
+        <span class="batch-sep">|</span>
+        <button
+          type="button"
+          class="batch-btn"
+          :disabled="batchBusy"
+          @click="batchSetStatus('active')"
+        >
+          批量启用
+        </button>
+        <button
+          type="button"
+          class="batch-btn"
+          :disabled="batchBusy"
+          @click="batchSetStatus('disabled')"
+        >
+          批量停用
+        </button>
+        <button
+          type="button"
+          class="batch-btn"
+          :disabled="batchBusy"
+          @click="batchRateValue = 1; showBatchRate = true"
+        >
+          调整倍率
+        </button>
+        <button
+          type="button"
+          class="batch-btn danger"
+          :disabled="batchBusy"
+          @click="showBatchDelete = true"
+        >
+          批量删除
+        </button>
+        <button
+          type="button"
+          class="batch-close"
+          aria-label="清除选择"
+          @click="selectedIds = []"
+        >
+          <X :size="15" />
+        </button>
+      </div>
+    </Teleport>
+
+    <ModalDialog
+      :open="showBatchRate"
+      title="批量调整节点倍率"
+      :subtitle="`为已选的 ${selectedIds.length} 个节点统一设置流量倍率`"
+      :width="400"
+      @close="showBatchRate = false"
+    >
+      <div class="batch-modal-body">
+        <div class="preset-row">
+          <button
+            v-for="r in [0.5, 1, 1.5, 2]"
+            :key="r"
+            type="button"
+            class="btn secondary small"
+            @click="batchRateValue = r"
+          >
+            {{ r }}×
+          </button>
+        </div>
+        <div class="field">
+          <label for="batch-node-rate">流量倍率（> 0）</label>
+          <input
+            id="batch-node-rate"
+            v-model.number="batchRateValue"
+            class="num"
+            type="number"
+            min="0.01"
+            step="any"
+          >
+        </div>
+      </div>
+      <template #footer>
+        <button
+          type="button"
+          class="btn secondary"
+          :disabled="batchBusy"
+          @click="showBatchRate = false"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          class="btn"
+          :disabled="batchBusy"
+          @click="confirmBatchRate"
+        >
+          {{ batchBusy ? '保存中…' : '确认调整' }}
+        </button>
+      </template>
+    </ModalDialog>
+
+    <ConfirmDialog
+      :open="showBatchDelete"
+      title="批量删除节点"
+      :message="`确定删除已选的 ${selectedIds.length} 个节点吗？\n正在被分流规则引用为落地出口的节点将自动跳过。`"
+      danger
+      confirm-text="删除"
+      :loading="batchBusy"
+      @cancel="showBatchDelete = false"
+      @confirm="confirmBatchDelete"
     />
 
     <NodeFormDialog
@@ -1040,5 +1239,87 @@ onMounted(() => {
     margin-left: 0;
     justify-content: space-between;
   }
+}
+
+.floating-batch {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 16px;
+  border-radius: 12px;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: 13px;
+  box-shadow: var(--shadow-dialog);
+}
+
+.batch-sep {
+  opacity: 0.35;
+  margin: 0 2px;
+}
+
+.batch-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--color-on-primary) 24%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-on-primary);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.batch-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-on-primary) 12%, transparent);
+}
+
+.batch-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.batch-btn.danger {
+  border-color: color-mix(in srgb, var(--color-danger) 55%, transparent);
+  color: var(--color-danger);
+}
+
+.batch-btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 18%, transparent);
+}
+
+.batch-close {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-on-primary);
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.batch-close:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--color-on-primary) 12%, transparent);
+}
+
+.batch-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 </style>

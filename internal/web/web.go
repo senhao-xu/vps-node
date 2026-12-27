@@ -282,6 +282,9 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/users", h.requireAdmin(h.handleUserCreate))
 	mux.HandleFunc("POST /api/users/batch-status", h.requireAdmin(h.handleUsersBatchStatus))
 	mux.HandleFunc("POST /api/users/batch-delete", h.requireAdmin(h.handleUsersBatchDelete))
+	mux.HandleFunc("POST /api/users/batch-extend", h.requireAdmin(h.handleUsersBatchExtend))
+	mux.HandleFunc("POST /api/users/batch-reset-traffic", h.requireAdmin(h.handleUsersBatchResetTraffic))
+	mux.HandleFunc("POST /api/users/batch-group", h.requireAdmin(h.handleUsersBatchGroup))
 	mux.HandleFunc("GET /api/users/{id}", h.requireAdmin(h.handleUserGet))
 	mux.HandleFunc("PUT /api/users/{id}", h.requireAdmin(h.handleUserUpdate))
 	mux.HandleFunc("DELETE /api/users/{id}", h.requireAdmin(h.handleUserDelete))
@@ -324,6 +327,9 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/nodes/{id}/speed", h.requireAdmin(h.handleSpeed))
 	mux.HandleFunc("GET /api/nodes", h.requireAdmin(h.handleNodeList))
 	mux.HandleFunc("POST /api/nodes", h.requireAdmin(h.handleNodeCreate))
+	mux.HandleFunc("POST /api/nodes/batch-status", h.requireAdmin(h.handleNodesBatchStatus))
+	mux.HandleFunc("POST /api/nodes/batch-rate", h.requireAdmin(h.handleNodesBatchRate))
+	mux.HandleFunc("POST /api/nodes/batch-delete", h.requireAdmin(h.handleNodesBatchDelete))
 	mux.HandleFunc("POST /api/nodes/reality-keypair", h.requireAdmin(h.handleRealityKeypairGenerate))
 
 	mux.HandleFunc("GET /api/routing-rulesets", h.requireAdmin(h.handleRuleSetList))
@@ -332,6 +338,12 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/routing-rulesets/{id}", h.requireAdmin(h.handleRuleSetGet))
 	mux.HandleFunc("PUT /api/routing-rulesets/{id}", h.requireAdmin(h.handleRuleSetUpdate))
 	mux.HandleFunc("DELETE /api/routing-rulesets/{id}", h.requireAdmin(h.handleRuleSetDelete))
+
+	mux.HandleFunc("GET /api/certificates", h.requireAdmin(h.handleCertificateList))
+	mux.HandleFunc("POST /api/certificates", h.requireAdmin(h.handleCertificateCreate))
+	mux.HandleFunc("PUT /api/certificates/{id}", h.requireAdmin(h.handleCertificateUpdate))
+	mux.HandleFunc("POST /api/certificates/{id}/apply", h.requireAdmin(h.handleCertificateApply))
+	mux.HandleFunc("DELETE /api/certificates/{id}", h.requireAdmin(h.handleCertificateDelete))
 
 	mux.HandleFunc("GET /api/warp-accounts", h.requireAdmin(h.handleWarpAccountList))
 	mux.HandleFunc("POST /api/warp-accounts", h.requireAdmin(h.handleWarpAccountCreate))
@@ -480,6 +492,7 @@ func settingsFromMap(raw map[string]string) settingsDTO {
 		CollectionVisits:            settingBool(raw, settingCollectionVisits, true),
 		ServerOfflineAfterSeconds:   settingInt(raw, settingServerOfflineAfter, 60, 1),
 		OfflineNotificationChannel:  offlineChannel(raw[settingOfflineDestination]),
+		AlertRules:                  parseAlertRules(raw[settingAlertRules]),
 		SubscribeURLs:               raw[settingSubscribeURLs],
 		SubscribePath:               settingString(raw, settingSubscribePath, "s"),
 		SubscribeName:               raw[settingSubscribeName],

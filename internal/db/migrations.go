@@ -43,13 +43,31 @@ func (database *DB) Migrate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load panel baseline: %w", err)
 	}
-	// Only the exact, unmodified v35 database is eligible for this extension.
+	// Only an unmodified v35 database (with any subset of optional local
+	// extension tables missing) is eligible for this in-place upgrade.
 	upgrade := !maps.Equal(actual, expected)
 	if upgrade {
-		legacy := maps.Clone(expected)
-		delete(legacy, "table:server_samples")
-		delete(legacy, "table:node_tests")
-		if !maps.Equal(actual, legacy) {
+		optionalTables := map[string]bool{
+			"table:server_samples":   true,
+			"table:node_tests":       true,
+			"table:tls_certificates": true,
+		}
+		eligible := true
+		for k, v := range actual {
+			if exp, ok := expected[k]; !ok || exp != v {
+				eligible = false
+				break
+			}
+		}
+		if eligible {
+			for k := range expected {
+				if _, ok := actual[k]; !ok && !optionalTables[k] {
+					eligible = false
+					break
+				}
+			}
+		}
+		if !eligible {
 			return fmt.Errorf("unsupported or incomplete panel database: expected schema %04d", SchemaVersion)
 		}
 	}
