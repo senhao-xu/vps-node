@@ -3841,3 +3841,69 @@ test('SettingsPage preserves saved offline notification on unrelated edits and g
   assert.equal(ui.notifyBotToken.value, '')
   assert.equal(ui.notifyChatId.value, '')
 })
+
+test('extractSubscriptionToken and buildUsagePageUrl handle raw tokens, subscription URLs, and usage hashes', () => {
+  const { extractSubscriptionToken, buildUsagePageUrl, buildClientImportLinks } = loadModule('utils/subscriptionToken')
+  assert.equal(extractSubscriptionToken('  AbCdEf123_-  '), 'AbCdEf123_-')
+  assert.equal(extractSubscriptionToken('https://panel.example.com/s/AbCdEf123_-'), 'AbCdEf123_-')
+  assert.equal(extractSubscriptionToken('https://panel.example.com/sub/AbCdEf123_-?flag=clash-meta'), 'AbCdEf123_-')
+  assert.equal(extractSubscriptionToken('https://panel.example.com/usage#AbCdEf123_-'), 'AbCdEf123_-')
+  assert.equal(extractSubscriptionToken('/usage#AbCdEf123_-'), 'AbCdEf123_-')
+  assert.equal(extractSubscriptionToken('/usage?token=AbCdEf123_-'), 'AbCdEf123_-')
+  assert.equal(extractSubscriptionToken('https://panel.example.com/usage'), '')
+  assert.equal(extractSubscriptionToken('   '), '')
+
+  assert.equal(
+    buildUsagePageUrl('https://sub.example.com/s/AbCdEf123_-', 'https://panel.example.com/'),
+    'https://panel.example.com/usage#AbCdEf123_-',
+  )
+  assert.equal(buildUsagePageUrl('', 'https://panel.example.com'), '')
+
+  const links = buildClientImportLinks('https://sub.example.com/s/tok', 'My Profile')
+  assert.equal(links.clash, 'clash://install-config?url=https%3A%2F%2Fsub.example.com%2Fs%2Ftok')
+  assert.equal(links.singBoxSubscriptionUrl, 'https://sub.example.com/s/tok?flag=sing-box')
+  assert.match(links.singBox, /^sing-box:\/\/import-remote-profile\?url=.*#My%20Profile$/)
+  assert.match(links.shadowrocket, /^shadowrocket:\/\/add\/sub:\/\//)
+})
+
+test('public usage API client posts token in JSON body without auth redirect', async context => {
+  const originalFetch = globalThis.fetch
+  const originalWindow = globalThis.window
+  context.after(() => {
+    globalThis.fetch = originalFetch
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  })
+  globalThis.window = { location: { origin: 'https://panel.example' } }
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, method: init.method, body: JSON.parse(init.body) })
+    return globalThis.Response.json({ username: 'alice', series: [] })
+  }
+
+  const { getPublicUsage, getPublicUsageTraffic } = loadModule('api/public')
+  await getPublicUsage('secret-token')
+  await getPublicUsageTraffic('secret-token', {
+    from: '2026-06-15T00:00:00Z',
+    to: '2026-06-15T06:00:00Z',
+    bucket: 'minute',
+  })
+
+  assert.deepEqual(calls, [
+    {
+      url: 'https://panel.example/api/public/usage',
+      method: 'POST',
+      body: { token: 'secret-token' },
+    },
+    {
+      url: 'https://panel.example/api/public/usage/traffic',
+      method: 'POST',
+      body: {
+        token: 'secret-token',
+        from: '2026-06-15T00:00:00Z',
+        to: '2026-06-15T06:00:00Z',
+        bucket: 'minute',
+      },
+    },
+  ])
+})

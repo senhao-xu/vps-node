@@ -20,6 +20,12 @@ export const router = createRouter({
       meta: { public: true, title: '服务状态' },
     },
     {
+      path: '/usage',
+      name: 'usage',
+      component: () => import('@/pages/UsagePage.vue'),
+      meta: { public: true, title: '流量查询' },
+    },
+    {
       path: '/connections',
       name: 'connections',
       component: () => import('@/pages/ConnectionsPage.vue'),

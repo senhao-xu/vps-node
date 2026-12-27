@@ -101,6 +101,7 @@ type Handler struct {
 	ipLimiter       *adminauth.Limiter
 	setupLimiter    *adminauth.Limiter
 	passwordLimiter *adminauth.Limiter
+	usageLimiter    *adminauth.Limiter
 	appKey          []byte
 	identityKey     []byte
 	backups         backupOperations
@@ -144,7 +145,7 @@ func New(o Options) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	var ipLimiter, setupLimiter, passwordLimiter *adminauth.Limiter
+	var ipLimiter, setupLimiter, passwordLimiter, usageLimiter *adminauth.Limiter
 	if o.Limiter != nil {
 		setupLimiter = adminauth.NewLimiter(o.Limiter.Max, o.Limiter.Window, o.Limiter.Lockout)
 		passwordLimiter = adminauth.NewLimiter(o.Limiter.Max, o.Limiter.Window, o.Limiter.Lockout)
@@ -153,6 +154,7 @@ func New(o Options) (http.Handler, error) {
 			ipMax = 20
 		}
 		ipLimiter = adminauth.NewLimiter(ipMax, o.Limiter.Window, o.Limiter.Lockout)
+		usageLimiter = adminauth.NewLimiter(ipMax, o.Limiter.Window, o.Limiter.Lockout)
 	}
 	trustedProxies, err := parseTrustedProxies(o.TrustedProxies)
 	if err != nil {
@@ -174,6 +176,7 @@ func New(o Options) (http.Handler, error) {
 		ipLimiter:          ipLimiter,
 		setupLimiter:       setupLimiter,
 		passwordLimiter:    passwordLimiter,
+		usageLimiter:       usageLimiter,
 		appKey:             o.AppKey,
 		identityKey:        identityKey,
 		backups:            newBackupOperations(o.BackupDir),
@@ -198,6 +201,8 @@ func New(o Options) (http.Handler, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/public/status", h.handlePublicStatus)
+	mux.HandleFunc("POST /api/public/usage", h.handlePublicUsage)
+	mux.HandleFunc("POST /api/public/usage/traffic", h.handlePublicUsageTraffic)
 	mux.HandleFunc("GET /api/setup/status", h.handleSetupStatus)
 	mux.Handle("POST /api/setup/initialize", adminauth.SameOrigin(http.HandlerFunc(h.handleInitialize)))
 	mux.HandleFunc("GET /install-agent.sh", handleAgentInstaller)

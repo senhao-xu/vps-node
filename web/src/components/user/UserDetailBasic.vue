@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { toDataURL } from 'qrcode'
-import { Box, Check, Copy, Pencil, QrCode, RefreshCw, Rocket, Send } from 'lucide-vue-next'
+import { Box, Check, Copy, ExternalLink, Gauge, Pencil, QrCode, RefreshCw, Rocket, Send } from 'lucide-vue-next'
 import { createUserSubscription, getUserSubscription, resetUserToken, rotateUserSubscription, updateUser } from '@/api/users'
 import { errorMessage } from '@/api/http'
 import type { UserDetail, UserStatus, Subscription } from '@/api/types'
@@ -16,6 +16,7 @@ import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { useCopyFeedback } from '@/utils/clipboard'
 import { formatDateTime } from '@/utils/format'
 import { displayUserStatus } from '@/utils/labels'
+import { buildUsagePageUrl } from '@/utils/subscriptionToken'
 
 const props = defineProps<{
   user: UserDetail
@@ -44,6 +45,7 @@ const qrDataUrl = ref('')
 const qrError = ref('')
 const { copied: subCopied, copy: copySub } = useCopyFeedback()
 const { copied: linkCopied, copy: copyLink } = useCopyFeedback()
+const { copied: usageCopied, copy: copyUsage } = useCopyFeedback()
 
 const usernamePattern = /^[A-Za-z0-9_.-]{1,64}$/
 
@@ -132,6 +134,9 @@ async function rotateSubscription() {
 }
 
 const subscriptionUrl = computed(() => subscription.value.url ?? '')
+const usagePageUrl = computed(() =>
+  subscriptionUrl.value ? buildUsagePageUrl(subscriptionUrl.value, window.location.origin) : '',
+)
 
 watch(
   subscriptionUrl,
@@ -332,6 +337,32 @@ async function resetToken() {
               <QrCode :size="13" />
               扫码
             </button>
+            <button
+              v-if="usagePageUrl"
+              type="button"
+              class="btn secondary small"
+              @click="copyUsage(usagePageUrl)"
+            >
+              <Check
+                v-if="usageCopied"
+                :size="13"
+              />
+              <Gauge
+                v-else
+                :size="13"
+              />
+              {{ usageCopied ? '已复制查询页' : '流量查询页' }}
+            </button>
+            <a
+              v-if="usagePageUrl"
+              :href="usagePageUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn secondary small"
+              title="在新标签页打开用户流量查询页"
+            >
+              <ExternalLink :size="13" />
+            </a>
             <button
               type="button"
               class="btn secondary small"

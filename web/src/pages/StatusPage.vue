@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Activity, RefreshCw } from 'lucide-vue-next'
+import { RouterLink } from 'vue-router'
+import { Activity, Gauge, RefreshCw } from 'lucide-vue-next'
 import { request } from '@/api/http'
 import { usePolling } from '@/composables/usePolling'
 import { useSnapshot } from '@/composables/useSnapshot'
@@ -27,6 +28,12 @@ usePolling(load, 30000)
     <header>
       <Activity :size="24" />
       <h1>服务状态</h1>
+      <RouterLink
+        to="/usage"
+        class="btn ghost small"
+      >
+        <Gauge :size="13" /> 流量查询
+      </RouterLink>
       <button
         class="btn secondary small"
         :disabled="loading"
