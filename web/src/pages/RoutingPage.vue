@@ -439,7 +439,7 @@ onMounted(() => {
       :title="editing ? `编辑策略 · ${editing.name}` : '新建分流策略'"
       :subtitle="'选择入站节点，配置有序规则与默认出口'"
       :width="680"
-      @close="showForm = false"
+      @close="!submitting && (showForm = false)"
     >
       <ErrorBanner
         :message="formError"

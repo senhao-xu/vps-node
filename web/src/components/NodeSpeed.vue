@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { Gauge } from 'lucide-vue-next'
 import { request, errorMessage } from '@/api/http'
 import { usePolling } from '@/composables/usePolling'
@@ -53,6 +53,9 @@ function changeInterval(select: { value: string }) {
 }
 
 usePolling(() => update('GET'), 4000)
+onUnmounted(() => {
+  sequence += 1
+})
 </script>
 
 <template>

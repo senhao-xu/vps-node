@@ -31,8 +31,13 @@ func (r *Repo) DeleteTrafficBatchesBatch(ctx context.Context, cutoff time.Time, 
 }
 
 func (r *Repo) DeleteDeviceBatchesBatch(ctx context.Context, cutoff time.Time, limit int64) (int64, error) {
+	// Keep each agent's highest accepted sequence so a lost ACK after a long
+	// idle/disconnect window still deduplicates cleanly on replay.
 	return r.execDeleteBatch(ctx,
-		`DELETE FROM device_batches WHERE rowid IN (SELECT rowid FROM device_batches WHERE received_at < ? LIMIT ?)`,
+		`DELETE FROM device_batches WHERE rowid IN (
+			SELECT b.rowid FROM device_batches b WHERE b.received_at < ?
+			AND EXISTS (SELECT 1 FROM device_batches newer WHERE newer.agent_id = b.agent_id AND newer.seq > b.seq)
+			LIMIT ?)`,
 		cutoff.Unix(), limit)
 }
 
@@ -53,8 +58,27 @@ func (r *Repo) DeleteVisitDailyDomainsBatch(ctx context.Context, cutoff time.Tim
 }
 
 func (r *Repo) DeleteVisitBatchesBatch(ctx context.Context, cutoff time.Time, limit int64) (int64, error) {
+	// Keep each agent's highest accepted sequence so a lost ACK after a long
+	// idle/disconnect window still deduplicates cleanly on replay.
 	return r.execDeleteBatch(ctx,
-		`DELETE FROM visit_batches WHERE rowid IN (SELECT rowid FROM visit_batches WHERE received_at < ? LIMIT ?)`,
+		`DELETE FROM visit_batches WHERE rowid IN (
+			SELECT b.rowid FROM visit_batches b WHERE b.received_at < ?
+			AND EXISTS (SELECT 1 FROM visit_batches newer WHERE newer.agent_id = b.agent_id AND newer.seq > b.seq)
+			LIMIT ?)`,
+		cutoff.Unix(), limit)
+}
+
+func (r *Repo) DeleteServerSamplesBatch(ctx context.Context, cutoff time.Time, limit int64) (int64, error) {
+	return r.execDeleteBatch(ctx,
+		`DELETE FROM server_samples WHERE (server_id, at) IN (
+			SELECT server_id, at FROM server_samples WHERE at < ? LIMIT ?)`,
+		cutoff.Unix(), limit)
+}
+
+func (r *Repo) DeleteHealthSamplesBatch(ctx context.Context, cutoff time.Time, limit int64) (int64, error) {
+	return r.execDeleteBatch(ctx,
+		`DELETE FROM health_samples WHERE (node_id, at) IN (
+			SELECT node_id, at FROM health_samples WHERE at < ? LIMIT ?)`,
 		cutoff.Unix(), limit)
 }
 

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"strings"
 	"time"
 
 	"vps-node/internal/backup"
@@ -86,6 +87,7 @@ func checkOfflineNotifications(ctx context.Context, store *repo.Repo, key []byte
 		used       int64
 	}
 	var trafficSnaps []serverTrafficSnapshot
+	failedUsageServers := map[int64]bool{}
 	if rules.ServerTrafficThreshold > 0 {
 		for _, srv := range servers {
 			if srv.Status == repo.ServerStatusDisabled || srv.TrafficLimitBytes <= 0 {
@@ -94,6 +96,7 @@ func checkOfflineNotifications(ctx context.Context, store *repo.Repo, key []byte
 			_, _, used, usageErr := store.ServerMonthlyUsage(ctx, srv, now)
 			if usageErr != nil {
 				logger.Warn("load server monthly usage for alert failed", "server_id", srv.ID, "error", usageErr)
+				failedUsageServers[srv.ID] = true
 				continue
 			}
 			trafficSnaps = append(trafficSnaps, serverTrafficSnapshot{
@@ -202,6 +205,17 @@ func checkOfflineNotifications(ctx context.Context, store *repo.Repo, key []byte
 
 	// Server monthly traffic quota threshold & exhaustion alerts.
 	if rules.ServerTrafficThreshold > 0 {
+		// Preserve persisted dedup keys for any server whose monthly usage
+		// query failed transiently so the next tick does not re-spam alerts.
+		for id := range failedUsageServers {
+			warnPrefix := fmt.Sprintf("server_traffic_warning:%d:", id)
+			exhaustPrefix := fmt.Sprintf("server_traffic_exhausted:%d:", id)
+			for key := range previous.Sent {
+				if strings.HasPrefix(key, warnPrefix) || strings.HasPrefix(key, exhaustPrefix) {
+					next.Sent[key] = true
+				}
+			}
+		}
 		for _, snap := range trafficSnaps {
 			pct := float64(snap.used) * 100 / float64(snap.server.TrafficLimitBytes)
 			if pct < float64(rules.ServerTrafficThreshold) {

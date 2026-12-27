@@ -86,14 +86,7 @@ func rejectPrivateIPControl(_, address string, _ syscall.RawConn) error {
 		return fmt.Errorf("invalid dial ip %q: %w", host, err)
 	}
 	addr = addr.Unmap()
-	if addr.IsLoopback() ||
-		addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsInterfaceLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsUnspecified() ||
-		cgnatPrefix.Contains(addr) {
+	if isNonPublicAddr(addr) {
 		return fmt.Errorf("refusing to dial non-public address %s", addr)
 	}
 	return nil

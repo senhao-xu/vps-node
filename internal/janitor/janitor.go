@@ -2,6 +2,7 @@ package janitor
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strconv"
 	"time"
@@ -66,16 +67,46 @@ func (j *Janitor) Run(ctx context.Context) {
 	}
 }
 
-func (j *Janitor) Sweep(ctx context.Context) error {
-	j.repo.Maintenance.RLock()
+var errMaintenanceBusy = errors.New("maintenance busy")
+
+func (j *Janitor) withMaintenanceRead(fn func() error) error {
+	if !j.repo.Maintenance.TryRLock() {
+		return errMaintenanceBusy
+	}
 	defer j.repo.Maintenance.RUnlock()
-	aggDays, err := j.retentionDays(ctx)
-	if err != nil {
+	return fn()
+}
+
+func (j *Janitor) Sweep(ctx context.Context) error {
+	var aggDays, offlineAfterSeconds, visitDays, visitAggregateDays int
+	if err := j.withMaintenanceRead(func() error {
+		var err error
+		if aggDays, err = j.retentionDays(ctx); err != nil {
+			return err
+		}
+		if offlineAfterSeconds, err = j.daysSetting(ctx, settingServerOfflineAfter, 60); err != nil {
+			return err
+		}
+		if visitDays, err = j.daysSetting(ctx, settingRetentionVisit, 30); err != nil {
+			return err
+		}
+		visitAggregateDays, err = j.daysSetting(ctx, settingRetentionVisitAggregate, 90)
+		return err
+	}); err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
-	now := time.Now()
+
+	now := j.repo.CurrentTime()
 	aggCutoff := now.AddDate(0, 0, -aggDays)
-	if _, err := j.repo.DB.ExecContext(ctx, `DELETE FROM server_samples WHERE at < ?`, now.Add(-7*24*time.Hour).Unix()); err != nil {
+	if _, err := j.drain(ctx, func(limit int64) (int64, error) {
+		return j.repo.DeleteServerSamplesBatch(ctx, now.Add(-7*24*time.Hour), limit)
+	}); err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 
@@ -83,21 +114,30 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 		return j.repo.DeleteTrafficRecordsBatch(ctx, aggCutoff, limit)
 	})
 	if err != nil {
-		return err
-	}
-	offlineAfterSeconds, err := j.daysSetting(ctx, settingServerOfflineAfter, 60)
-	if err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	offlineAfter := time.Duration(offlineAfterSeconds) * time.Second
-	offlineDevicesDeleted, err := j.repo.ClearOfflineServerDevices(ctx, now.Add(-offlineAfter), now.Add(-staleDeviceHorizon))
-	if err != nil {
+	var offlineDevicesDeleted int64
+	if err := j.withMaintenanceRead(func() error {
+		var err error
+		offlineDevicesDeleted, err = j.repo.ClearOfflineServerDevices(ctx, now.Add(-offlineAfter), now.Add(-staleDeviceHorizon))
+		return err
+	}); err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	devicesDeleted, err := j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteStaleDevicesBatch(ctx, now.Add(-staleDeviceHorizon), limit)
 	})
 	if err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	devicesDeleted += offlineDevicesDeleted
@@ -105,35 +145,44 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 		return j.repo.DeleteExpiredAdminSessionsBatch(ctx, now, limit)
 	})
 	if err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	trafficBatchesDeleted, err := j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteTrafficBatchesBatch(ctx, aggCutoff, limit)
 	})
 	if err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	deviceBatchesDeleted, err := j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteDeviceBatchesBatch(ctx, aggCutoff, limit)
 	})
 	if err != nil {
-		return err
-	}
-	visitDays, err := j.daysSetting(ctx, settingRetentionVisit, 30)
-	if err != nil {
-		return err
-	}
-	visitAggregateDays, err := j.daysSetting(ctx, settingRetentionVisitAggregate, 90)
-	if err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	visitCutoff := now.AddDate(0, 0, -visitDays)
 	if _, err := j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteSubscriptionAccessBatch(ctx, visitCutoff, limit)
 	}); err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
-	if _, err := j.repo.DB.ExecContext(ctx, `DELETE FROM health_samples WHERE at < ?`, now.Add(-30*24*time.Hour).Unix()); err != nil {
+	if _, err := j.drain(ctx, func(limit int64) (int64, error) {
+		return j.repo.DeleteHealthSamplesBatch(ctx, now.Add(-30*24*time.Hour), limit)
+	}); err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	visitAggCutoff := now.AddDate(0, 0, -visitAggregateDays)
@@ -141,39 +190,66 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 		return j.repo.DeleteVisitRecordsBatch(ctx, visitCutoff, limit)
 	})
 	if err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	visitDailyDeleted, err := j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteVisitDailyDomainsBatch(ctx, visitAggCutoff, limit)
 	})
 	if err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	visitBatchesDeleted, err := j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteVisitBatchesBatch(ctx, visitAggCutoff, limit)
 	})
 	if err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
-	failedRuns, err := j.repo.FailStaleDetectionRuns(ctx, now.Add(-detectionRunTimeout))
-	if err != nil {
+	var failedRuns int64
+	if err := j.withMaintenanceRead(func() error {
+		var err error
+		failedRuns, err = j.repo.FailStaleDetectionRuns(ctx, now.Add(-detectionRunTimeout))
+		return err
+	}); err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	detectionRunsDeleted, err := j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteOldDetectionRuns(ctx, now.AddDate(0, 0, -detectionRunRetentionDays), limit)
 	})
 	if err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	trafficCapped, err := j.enforceTrafficRecordsCap(ctx)
 	if err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
 	visitCapped, err := j.enforceVisitRecordsCap(ctx)
 	if err != nil {
+		if err == errMaintenanceBusy {
+			return nil
+		}
 		return err
 	}
-	if err := j.repo.Optimize(ctx); err != nil {
+	if err := j.withMaintenanceRead(func() error {
+		return j.repo.Optimize(ctx)
+	}); err != nil && err != errMaintenanceBusy {
 		j.logger.Warn("sqlite optimize failed", "error", err)
 	}
 
@@ -198,15 +274,16 @@ func (j *Janitor) enforceTrafficRecordsCap(ctx context.Context) (int64, error) {
 	if j.maxTrafficRecords <= 0 {
 		return 0, nil
 	}
-	count, err := j.repo.CountTrafficRecords(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if count <= j.maxTrafficRecords {
-		return 0, nil
-	}
-	cutoffID, ok, err := j.repo.TrafficRecordsCapCutoffID(ctx, j.maxTrafficRecords)
-	if err != nil || !ok {
+	var cutoffID int64
+	var ok bool
+	if err := j.withMaintenanceRead(func() error {
+		count, err := j.repo.CountTrafficRecords(ctx)
+		if err != nil || count <= j.maxTrafficRecords {
+			return err
+		}
+		cutoffID, ok, err = j.repo.TrafficRecordsCapCutoffID(ctx, j.maxTrafficRecords)
+		return err
+	}); err != nil || !ok {
 		return 0, err
 	}
 	return j.drain(ctx, func(limit int64) (int64, error) {
@@ -218,15 +295,16 @@ func (j *Janitor) enforceVisitRecordsCap(ctx context.Context) (int64, error) {
 	if j.maxVisitRecords <= 0 {
 		return 0, nil
 	}
-	count, err := j.repo.CountVisitRecords(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if count <= j.maxVisitRecords {
-		return 0, nil
-	}
-	cutoffID, ok, err := j.repo.VisitRecordsCapCutoffID(ctx, j.maxVisitRecords)
-	if err != nil || !ok {
+	var cutoffID int64
+	var ok bool
+	if err := j.withMaintenanceRead(func() error {
+		count, err := j.repo.CountVisitRecords(ctx)
+		if err != nil || count <= j.maxVisitRecords {
+			return err
+		}
+		cutoffID, ok, err = j.repo.VisitRecordsCapCutoffID(ctx, j.maxVisitRecords)
+		return err
+	}); err != nil || !ok {
 		return 0, err
 	}
 	return j.drain(ctx, func(limit int64) (int64, error) {
@@ -244,8 +322,12 @@ func max64(a, b int64) int64 {
 func (j *Janitor) drain(ctx context.Context, deleteBatch func(limit int64) (int64, error)) (int64, error) {
 	var total int64
 	for {
-		n, err := deleteBatch(j.batchSize)
-		if err != nil {
+		var n int64
+		if err := j.withMaintenanceRead(func() error {
+			var err error
+			n, err = deleteBatch(j.batchSize)
+			return err
+		}); err != nil {
 			return total, err
 		}
 		total += n

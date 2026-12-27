@@ -51,30 +51,44 @@ func (l *Limiter) pruneLocked(now time.Time) {
 		}
 	}
 	for len(l.entries) >= maxEntries {
-		var oldestIdleKey, oldestAnyKey string
-		var oldestIdleTime, oldestAnyTime time.Time
-		hasIdle := false
-		hasAny := false
+		var victimKey string
+		var victim *limiterEntry
+		// Prefer evicting idle unlocked entries (fewest failures, then oldest
+		// window) so flooding fresh keys cannot evict actively locked-out
+		// attackers prematurely.
 		for k, e := range l.entries {
-			if !hasAny || e.windowStart.Before(oldestAnyTime) {
-				oldestAnyKey = k
-				oldestAnyTime = e.windowStart
-				hasAny = true
-			}
-			if e.inFlight == 0 && (!hasIdle || e.windowStart.Before(oldestIdleTime)) {
-				oldestIdleKey = k
-				oldestIdleTime = e.windowStart
-				hasIdle = true
+			if victim == nil || betterEvictionCandidate(e, victim, now) {
+				victimKey = k
+				victim = e
 			}
 		}
-		if hasIdle {
-			delete(l.entries, oldestIdleKey)
-		} else if hasAny {
-			delete(l.entries, oldestAnyKey)
+		if victim != nil {
+			delete(l.entries, victimKey)
 		} else {
 			break
 		}
 	}
+}
+
+func evictionTier(e *limiterEntry, now time.Time) int {
+	if e.inFlight == 0 && !now.Before(e.lockedUntil) {
+		return 0 // idle and not locked out
+	}
+	if e.inFlight == 0 {
+		return 1 // idle but actively locked out
+	}
+	return 2 // in-flight
+}
+
+func betterEvictionCandidate(cand, cur *limiterEntry, now time.Time) bool {
+	ct, ut := evictionTier(cand, now), evictionTier(cur, now)
+	if ct != ut {
+		return ct < ut
+	}
+	if ct == 0 && cand.failures != cur.failures {
+		return cand.failures < cur.failures
+	}
+	return cand.windowStart.Before(cur.windowStart)
 }
 
 func (l *Limiter) Blocked(key string, now time.Time) bool {

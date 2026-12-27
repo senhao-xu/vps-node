@@ -146,17 +146,15 @@ func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 		if len(r.lastConfig) == 0 {
 			return applyErr
 		}
-		if previousTracker == nil {
-			previousTracker = NewConnTracker(r.lastUsers)
-			previousTracker.SetVisitsEnabled(!r.visitsDisabled.Load())
+		restoreTracker := previousTracker
+		if restoreTracker == nil {
+			restoreTracker = NewConnTracker(r.lastUsers)
+			restoreTracker.SetVisitsEnabled(!r.visitsDisabled.Load())
 			if len(r.peerDeviceIPs) > 0 {
-				previousTracker.SetPeerDeviceIPs(r.peerDeviceIPs)
+				restoreTracker.SetPeerDeviceIPs(r.peerDeviceIPs)
 			}
-		} else {
-			r.unretireTracker(previousTracker)
 		}
-		r.tracker = previousTracker
-		restored, restoreErr := buildInstance(r.lastConfig, previousTracker)
+		restored, restoreErr := buildInstance(r.lastConfig, restoreTracker)
 		if restoreErr == nil {
 			restoreErr = restored.Start()
 			if restoreErr != nil {
@@ -164,8 +162,13 @@ func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 			}
 		}
 		if restoreErr != nil {
+			r.runningConfig = nil
 			return errors.Join(applyErr, fmt.Errorf("restore previous sing-box config: %w", restoreErr))
 		}
+		if previousTracker != nil {
+			r.unretireTracker(previousTracker)
+		}
+		r.tracker = restoreTracker
 		r.inst = restored
 		r.runningConfig = r.lastConfig
 		return applyErr
@@ -435,11 +438,11 @@ func (r *Runtime) Snapshot() Snapshot {
 func (r *Runtime) DrainVisits() []Visit {
 	r.mu.Lock()
 	tracker := r.tracker
-	pending := r.pendingTrackers
-	r.pendingTrackers = nil
+	pending := append([]*ConnTracker(nil), r.pendingTrackers...)
 	r.mu.Unlock()
 
 	var visits []Visit
+	var idle []*ConnTracker
 	for _, pt := range pending {
 		// hasLive must be observed before the final drain of a retired
 		// tracker: release() buffers the visit before removing the entry
@@ -449,28 +452,42 @@ func (r *Runtime) DrainVisits() []Visit {
 		// between.
 		live := pt.hasLive()
 		visits = append(visits, pt.drainVisits()...)
-		if live {
-			// Connections from a previous generation are still closing;
-			// keep the tracker for their remaining close records and traffic.
-			r.mu.Lock()
-			r.pendingTrackers = append(r.pendingTrackers, pt)
-			r.mu.Unlock()
-		} else if rem := pt.drainTraffic(); len(rem) > 0 {
-			// Preserve any undrained bytes from this idle retired tracker
-			// before dropping it so DrainTraffic never loses reload/teardown
-			// accounting.
-			r.mu.Lock()
-			if r.retiredTraffic == nil {
-				r.retiredTraffic = make(map[Pair]Traffic, len(rem))
-			}
-			addTrafficMap(r.retiredTraffic, rem)
-			r.mu.Unlock()
+		if !live {
+			idle = append(idle, pt)
 		}
+	}
+	if len(idle) > 0 {
+		r.mu.Lock()
+		for _, pt := range idle {
+			if !r.removePendingTrackerLocked(pt) {
+				continue
+			}
+			// Preserve any undrained bytes from this idle retired tracker
+			// atomically as it leaves pendingTrackers so DrainTraffic never
+			// loses reload/teardown accounting.
+			if rem := pt.drainTraffic(); len(rem) > 0 {
+				if r.retiredTraffic == nil {
+					r.retiredTraffic = make(map[Pair]Traffic, len(rem))
+				}
+				addTrafficMap(r.retiredTraffic, rem)
+			}
+		}
+		r.mu.Unlock()
 	}
 	if tracker != nil {
 		visits = append(visits, tracker.drainVisits()...)
 	}
 	return visits
+}
+
+func (r *Runtime) removePendingTrackerLocked(target *ConnTracker) bool {
+	for i, pt := range r.pendingTrackers {
+		if pt == target {
+			r.pendingTrackers = append(r.pendingTrackers[:i], r.pendingTrackers[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // DrainTraffic returns incremental per-pair byte deltas accumulated since the

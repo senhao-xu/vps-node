@@ -138,6 +138,8 @@ func (updates *agentUpdates) availability(serverID int64, status, version string
 		result.Reason = "面板缺少对应架构的签名更新包"
 	case updates.codeCurrent(updates.digests[serverID], version):
 		result.Reason = "Agent 代码已与面板一致"
+	case updates.version != "" && version == updates.version:
+		result.Reason = "Agent 版本号与更新包相同，请发布新版本后更新"
 	default:
 		result.Eligible = true
 	}

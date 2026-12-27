@@ -32,7 +32,7 @@ const lines = computed(() => props.message.split('\n'))
     :open="props.open"
     :title="props.title"
     :width="420"
-    @close="emit('cancel')"
+    @close="!props.loading && emit('cancel')"
   >
     <div class="message">
       <p

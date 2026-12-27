@@ -167,11 +167,13 @@ func newFetchClient(insecureSkipVerify bool) *http.Client {
 }
 
 func newFetchClientWithDialer(insecureSkipVerify bool, lookup ipLookupFunc, rawDial rawDialFunc) *http.Client {
-	// Clone the default transport for HTTP/2 and idle-connection tuning, but
-	// disable environment proxies so DialContext always validates the target
-	// destination IPs rather than a proxy hop.
+	// Clone the default transport for HTTP/2 tuning, disable environment
+	// proxies so DialContext always validates the destination IPs, and disable
+	// cross-request keep-alive pooling so redirects never reuse an idle socket
+	// established under a different fetchPolicy (e.g. a private hop-0 fetch).
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	transport.DisableKeepAlives = true
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -248,10 +250,12 @@ func newFetchClientWithDialer(insecureSkipVerify bool, lookup ipLookupFunc, rawD
 				}
 				policy.setRedirected()
 				_, initialPublic, _ := policy.state()
-				if targetIPs, err := resolveHostIPs(req.Context(), req.URL.Hostname(), lookup); err == nil {
-					if err := validateTargetIPs(targetIPs, initialPublic); err != nil {
-						return err
-					}
+				targetIPs, err := resolveHostIPs(req.Context(), req.URL.Hostname(), lookup)
+				if err != nil {
+					return err
+				}
+				if err := validateTargetIPs(targetIPs, initialPublic); err != nil {
+					return err
 				}
 			}
 			return nil

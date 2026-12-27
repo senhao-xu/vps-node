@@ -224,9 +224,13 @@ func (l *Loop) Run(ctx context.Context) error {
 	l.logger.Info("agent identity ready", "server_id", l.state.ServerID)
 
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var worker sync.WaitGroup
+	defer func() {
+		cancel()
+		worker.Wait()
+	}()
 	defer l.stopHops()
-	l.startDetectionWorker(ctx)
+	l.startDetectionWorker(ctx, &worker)
 
 	syncNow := make(chan struct{}, 1)
 	nudge := func() {
@@ -253,7 +257,6 @@ func (l *Loop) Run(ctx context.Context) error {
 
 	// A single worker owns kernel reloads, drains and batch replay. Join it
 	// before stopping the kernel or flushing the last batches.
-	var worker sync.WaitGroup
 	worker.Go(func() { l.runSyncAndTelemetry(ctx, syncNow) })
 	worker.Go(func() { l.runLive(ctx) })
 	err := l.runHeartbeats(ctx, hbNow, nudge)
@@ -815,7 +818,9 @@ func (l *Loop) appendPendingVisits(visits []kernelsingbox.Visit) {
 	defer l.mu.Unlock()
 	l.pendingVisits = append(l.pendingVisits, visits...)
 	if excess := len(l.pendingVisits) - maxPendingVisits; excess > 0 {
-		l.pendingVisits = l.pendingVisits[excess:]
+		copy(l.pendingVisits, l.pendingVisits[excess:])
+		clear(l.pendingVisits[maxPendingVisits:])
+		l.pendingVisits = l.pendingVisits[:maxPendingVisits]
 		l.logger.Warn("visit backlog overflow; dropping oldest pending visits", "dropped", excess)
 	}
 }

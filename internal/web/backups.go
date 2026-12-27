@@ -180,7 +180,6 @@ func (handler *Handler) backupRoute(next func(http.ResponseWriter, *http.Request
 			}
 			defer handler.backups.busy.Unlock()
 		}
-		adminauth.SetSessionCookie(writer, cookie.Value, handler.cookieSecure(request), handler.sessions.TTL)
 		ctx := context.WithValue(request.Context(), ctxKeyAdminID, adminID)
 		ctx = context.WithValue(ctx, ctxKeySessionHash, adminauth.HashToken(cookie.Value))
 		deadline := time.Now().Add(15 * time.Minute)
@@ -465,6 +464,7 @@ func (handler *Handler) replaceBusinessData(ctx context.Context, snapshot *backu
 	handler.agentUpdates.reset()
 	handler.hopping.clear()
 	handler.live.reset()
+	handler.customFetch.reset()
 	handler.subCache = newSubscriptionCache(handler.subCache.now)
 	repo.BumpContentEpoch()
 	return path, nil

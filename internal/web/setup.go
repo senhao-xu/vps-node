@@ -36,7 +36,7 @@ func (handler *Handler) handleInitialize(writer http.ResponseWriter, request *ht
 		return
 	}
 
-	ip := handler.clientIP(request)
+	ip := rateLimitIPKey(handler.clientIP(request))
 	limiter := handler.setupLimiter
 	if limiter != nil && !limiter.Begin(ip, time.Now()) {
 		writeErr(writer, &apiError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "too many setup attempts, try again later"})

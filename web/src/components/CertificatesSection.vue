@@ -275,7 +275,7 @@ onMounted(() => {
       :title="editTarget ? '更新 TLS 证书' : '添加 TLS 证书'"
       :subtitle="editTarget ? '可修改名称，或粘贴新证书链与私钥完成续期' : '证书和私钥将由 Panel 加密保存，不回显明文'"
       :width="560"
-      @close="showForm = false"
+      @close="!saving && (showForm = false)"
     >
       <ErrorBanner
         :message="formError"

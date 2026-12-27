@@ -421,7 +421,7 @@ func TestHeartbeatNudgesDetectionWorker(t *testing.T) {
 	if err := loop.EnsureIdentity(ctx); err != nil {
 		t.Fatalf("identity: %v", err)
 	}
-	loop.startDetectionWorker(ctx)
+	loop.startDetectionWorker(ctx, nil)
 
 	if _, err := loop.heartbeatPass(ctx, func() {}); err != nil {
 		t.Fatalf("heartbeat: %v", err)

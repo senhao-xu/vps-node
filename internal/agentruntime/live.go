@@ -174,8 +174,8 @@ func (l *Loop) runLive(ctx context.Context) {
 func measureSpeed(parent context.Context, kernel liveKernel, task agentstate.SpeedTask) *agentstate.SpeedResult {
 	ctx, cancel := context.WithTimeout(parent, 28*time.Second)
 	defer cancel()
-	transport := &http.Transport{DisableCompression: true, DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
-		return kernel.DialProbe(ctx, task.Tag, addr)
+	transport := &http.Transport{DisableCompression: true, DialContext: func(dialCtx context.Context, _, addr string) (net.Conn, error) {
+		return kernel.DialProbe(dialCtx, task.Tag, addr)
 	}}
 	defer transport.CloseIdleConnections()
 	client := http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

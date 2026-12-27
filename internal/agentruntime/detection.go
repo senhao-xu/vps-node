@@ -57,7 +57,7 @@ func (r *DetectorRegistry) Types() []string {
 	return types
 }
 
-func (l *Loop) startDetectionWorker(ctx context.Context) {
+func (l *Loop) startDetectionWorker(ctx context.Context, wg *sync.WaitGroup) {
 	if l.detections == nil {
 		return
 	}
@@ -70,7 +70,11 @@ func (l *Loop) startDetectionWorker(ctx context.Context) {
 		}
 	}
 	l.mu.Unlock()
-	go l.detectWorker(ctx, detectNow)
+	if wg != nil {
+		wg.Go(func() { l.detectWorker(ctx, detectNow) })
+	} else {
+		go l.detectWorker(ctx, detectNow)
+	}
 }
 
 func (l *Loop) detectWorker(ctx context.Context, nudge <-chan struct{}) {

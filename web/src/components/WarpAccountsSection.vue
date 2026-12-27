@@ -324,12 +324,24 @@ function serverName(id: number): string {
 }
 
 async function releaseAccount(account: WarpAccount): Promise<void> {
+  if (bindingIds.value.has(account.id)) return
+  const pending = new Set(bindingIds.value)
+  pending.add(account.id)
+  bindingIds.value = pending
+  error.value = ''
   try {
     await updateWarpAccount(account.id, { server_id: null })
+    if (unmounted) return
     toast.show('已释放回账户池', 'success')
     await refresh(true)
   } catch (err) {
-    error.value = errorMessage(err)
+    if (!unmounted) error.value = errorMessage(err)
+  } finally {
+    if (!unmounted) {
+      const settled = new Set(bindingIds.value)
+      settled.delete(account.id)
+      bindingIds.value = settled
+    }
   }
 }
 
@@ -345,14 +357,17 @@ async function bindAccount(account: WarpAccount, serverId: number): Promise<void
   error.value = ''
   try {
     await updateWarpAccount(account.id, { server_id: serverId })
+    if (unmounted) return
     toast.show(`已绑定到 ${serverName(serverId)}`, 'success')
     await refresh(true)
   } catch (err) {
-    error.value = errorMessage(err)
+    if (!unmounted) error.value = errorMessage(err)
   } finally {
-    const settled = new Set(bindingIds.value)
-    settled.delete(account.id)
-    bindingIds.value = settled
+    if (!unmounted) {
+      const settled = new Set(bindingIds.value)
+      settled.delete(account.id)
+      bindingIds.value = settled
+    }
   }
 }
 
@@ -710,6 +725,7 @@ onUnmounted(() => {
                 <button
                   type="button"
                   class="btn secondary tiny"
+                  :disabled="bindingIds.has(account.id)"
                   title="释放回账户池（该服务器将不再有 WARP 隧道）"
                   @click="releaseAccount(account)"
                 >

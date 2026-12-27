@@ -169,6 +169,28 @@ func (h *Handler) decryptCertificatePEM(c repo.TLSCertificate) (string, string, 
 }
 
 func (h *Handler) injectCertificateSettings(ctx context.Context, certID *int64, raw json.RawMessage) (json.RawMessage, error) {
+	// Never trust a caller-supplied settings.cert_id: only the validated
+	// top-level certificate_id field may bind a node to a vault certificate.
+	hasRaw := len(raw) > 0 && string(raw) != "null"
+	var obj map[string]any
+	if hasRaw {
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			if certID != nil && *certID > 0 {
+				return nil, errValidation("settings must be a JSON object")
+			}
+			return raw, nil
+		}
+		if _, exists := obj["cert_id"]; exists {
+			delete(obj, "cert_id")
+			if certID == nil || *certID <= 0 {
+				encoded, err := json.Marshal(obj)
+				if err != nil {
+					return nil, err
+				}
+				return encoded, nil
+			}
+		}
+	}
 	if certID == nil || *certID <= 0 {
 		return raw, nil
 	}
@@ -183,11 +205,8 @@ func (h *Handler) injectCertificateSettings(ctx context.Context, certID *int64, 
 	if err != nil {
 		return nil, err
 	}
-	obj := map[string]any{}
-	if len(raw) > 0 && string(raw) != "null" {
-		if err := json.Unmarshal(raw, &obj); err != nil {
-			return nil, errValidation("settings must be a JSON object")
-		}
+	if obj == nil {
+		obj = map[string]any{}
 	}
 	obj["certificate"] = certPEM
 	obj["private_key"] = keyPEM
@@ -313,15 +332,7 @@ func (h *Handler) handleCertificateUpdate(w http.ResponseWriter, r *http.Request
 		writeErr(w, errValidation("certificate and private_key must be supplied together"))
 		return
 	}
-	next := repo.NewTLSCertificate{
-		Name:      name,
-		Domains:   existing.Domains,
-		Issuer:    existing.Issuer,
-		NotBefore: existing.NotBefore,
-		NotAfter:  existing.NotAfter,
-		CertEnc:   existing.CertEnc,
-		KeyEnc:    existing.KeyEnc,
-	}
+	var updated repo.TLSCertificate
 	if hasCert {
 		meta, err := parseAndValidateCertificate(req.Certificate, req.PrivateKey, h.repo.CurrentTime())
 		if err != nil {
@@ -338,21 +349,33 @@ func (h *Handler) handleCertificateUpdate(w http.ResponseWriter, r *http.Request
 			writeErr(w, err)
 			return
 		}
-		next.Domains = meta.domains
-		next.Issuer = meta.issuer
-		next.NotBefore = meta.notBefore
-		next.NotAfter = meta.notAfter
-		next.CertEnc = certEnc
-		next.KeyEnc = keyEnc
-	}
-	updated, err := h.repo.UpdateTLSCertificate(r.Context(), id, next)
-	if err != nil {
-		if errors.Is(err, repo.ErrConflict) {
-			writeErr(w, errConflict("certificate name already exists"))
+		updated, err = h.repo.UpdateTLSCertificate(r.Context(), id, repo.NewTLSCertificate{
+			Name:      name,
+			Domains:   meta.domains,
+			Issuer:    meta.issuer,
+			NotBefore: meta.notBefore,
+			NotAfter:  meta.notAfter,
+			CertEnc:   certEnc,
+			KeyEnc:    keyEnc,
+		})
+		if err != nil {
+			if errors.Is(err, repo.ErrConflict) {
+				writeErr(w, errConflict("certificate name already exists"))
+				return
+			}
+			writeErr(w, err)
 			return
 		}
-		writeErr(w, err)
-		return
+	} else {
+		updated, err = h.repo.RenameTLSCertificate(r.Context(), id, name)
+		if err != nil {
+			if errors.Is(err, repo.ErrConflict) {
+				writeErr(w, errConflict("certificate name already exists"))
+				return
+			}
+			writeErr(w, err)
+			return
+		}
 	}
 	synced := 0
 	var failed []certificateApplyError
@@ -392,11 +415,9 @@ func (h *Handler) handleCertificateApply(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		NodeIDs []int64 `json:"node_ids"`
 	}
-	if r.ContentLength != 0 {
-		if err := decodeJSON(w, r, &req); err != nil {
-			writeErr(w, err)
-			return
-		}
+	if _, err := decodeOptionalJSON(w, r, &req); err != nil {
+		writeErr(w, err)
+		return
 	}
 	applied, failed, err := h.applyCertificateToNodes(r.Context(), cert, dedupeIDs(req.NodeIDs))
 	if err != nil {

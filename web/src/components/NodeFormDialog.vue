@@ -511,15 +511,18 @@ const settingsPayload = computed<NodeSettingsInput | undefined>(() => {
     if (snellPSK.value) payload.psk = snellPSK.value
     payload.mode = snellMode.value
   } else if (protocol.value === 'http') {
-    // Optional TLS. With no TLS fields at all the node is a plaintext HTTP
-    // proxy and still submits an explicit `{}`.
-    if (tlsServerName.value.trim() || tlsCertificate.value || tlsPrivateKey.value) {
+    // Optional TLS. When TLS fields are cleared on an existing HTTP+TLS node,
+    // explicitly submit an empty server_name so the backend clears stored TLS
+    // config and certificate material.
+    if (tlsServerName.value.trim() || tlsCertificate.value || tlsPrivateKey.value || hasSelectedCert.value) {
       const tls: TLSSettingsInput = {}
       if (tlsServerName.value.trim()) tls.server_name = tlsServerName.value.trim()
       tls.allow_insecure = httpAllowInsecure.value
       payload.tls = tls
       if (tlsCertificate.value) payload.certificate = tlsCertificate.value
       if (tlsPrivateKey.value) payload.private_key = tlsPrivateKey.value
+    } else if (isEdit.value && originalSettings.value?.tls) {
+      payload.tls = { server_name: '' }
     }
   } else if (protocol.value === 'socks') {
     // SOCKS5 has no protocol-specific fields.
@@ -612,7 +615,7 @@ function changeProtocol(next: Protocol) {
 }
 
 async function submit() {
-  if (loadingDetail.value) return
+  if (loadingDetail.value || submitting.value) return
   const problem = validationMessage.value
   if (problem) {
     error.value = problem
@@ -666,7 +669,7 @@ async function submit() {
     :title="title"
     :subtitle="isEdit ? '修改节点配置及协议参数' : '创建入站节点并配置协议参数'"
     :width="640"
-    @close="emit('close')"
+    @close="!submitting && emit('close')"
   >
     <ErrorBanner
       :message="error"

@@ -63,11 +63,13 @@ func (r *TrafficResetter) Run(ctx context.Context) {
 }
 
 func (r *TrafficResetter) ResetDue(ctx context.Context) (int64, error) {
-	r.repo.Maintenance.RLock()
-	defer r.repo.Maintenance.RUnlock()
 	var total int64
 	for {
+		if !r.repo.Maintenance.TryRLock() {
+			return total, nil
+		}
 		reset, err := r.repo.ResetDueUsers(ctx, r.now(), r.batchSize)
+		r.repo.Maintenance.RUnlock()
 		total += reset
 		if err != nil || reset < r.batchSize {
 			return total, err

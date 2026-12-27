@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { request, errorMessage } from '@/api/http'
 import { formatBytes } from '@/utils/format'
+import ErrorBanner from '@/components/ErrorBanner.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 
 type Preview = {
@@ -33,8 +34,9 @@ const props = defineProps<{
   subtitle: string
   loading: boolean
   confirmText: string
+  submitError?: string
 }>()
-const emit = defineEmits<{ close: []; confirm: [] }>()
+const emit = defineEmits<{ close: []; confirm: []; clearError: [] }>()
 const preview = ref<Preview>()
 const impact = computed(() => preview.value?.impact)
 const error = ref('')
@@ -77,6 +79,11 @@ watch(() => [props.ids.join(','), props.groupId, props.action, retry.value], (_,
     :width="520"
     @close="!loading && emit('close')"
   >
+    <ErrorBanner
+      v-if="submitError"
+      :message="submitError"
+      @dismiss="emit('clearError')"
+    />
     <slot />
     <div
       v-if="error"

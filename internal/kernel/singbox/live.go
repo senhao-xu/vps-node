@@ -17,7 +17,11 @@ import (
 func (t *ConnTracker) attach(e *connEntry, closeConn func() error) {
 	t.mu.Lock()
 	e.closeConn = closeConn
+	closing := e.closing
 	t.mu.Unlock()
+	if closing && closeConn != nil {
+		_ = closeConn()
+	}
 }
 
 func (r *Runtime) currentTracker() *ConnTracker {
@@ -74,13 +78,21 @@ func (r *Runtime) Disconnect(ids []string) {
 		wanted[id] = true
 	}
 	var closeList []func() error
+	var cancelList []context.CancelFunc
 	t.mu.Lock()
 	for _, e := range t.live {
-		if wanted[e.key] && e.closeConn != nil {
-			closeList = append(closeList, e.closeConn)
+		if wanted[e.key] {
+			e.closing = true
+			cancelList = append(cancelList, e.cancel)
+			if e.closeConn != nil {
+				closeList = append(closeList, e.closeConn)
+			}
 		}
 	}
 	t.mu.Unlock()
+	for _, cancel := range cancelList {
+		cancel()
+	}
 	// Closing a connection re-enters the tracker to release its counters.
 	for _, closeConn := range closeList {
 		_ = closeConn()

@@ -100,6 +100,7 @@ const deleting = ref(false)
 
 const selectedIds = ref<number[]>([])
 const batchBusy = ref(false)
+const batchError = ref('')
 const batchStatus = ref<'active' | 'disabled' | null>(null)
 const showBatchDelete = ref(false)
 const showBatchRate = ref(false)
@@ -354,7 +355,7 @@ async function copyRow(node: NodeBrief) {
 async function batchSetStatus(status: NodeStatus) {
   if (selectedIds.value.length === 0 || batchBusy.value) return
   batchBusy.value = true
-  error.value = ''
+  batchError.value = ''
   try {
     const res = await batchSetNodesStatus(selectedIds.value, status)
     batchStatus.value = null
@@ -366,7 +367,7 @@ async function batchSetStatus(status: NodeStatus) {
     }
     await load(res.skipped)
   } catch (err) {
-    error.value = errorMessage(err)
+    batchError.value = errorMessage(err)
   } finally {
     batchBusy.value = false
   }
@@ -376,18 +377,18 @@ async function confirmBatchRate() {
   if (selectedIds.value.length === 0 || batchBusy.value) return
   const r = Number(batchRateValue.value)
   if (!Number.isFinite(r) || r <= 0) {
-    error.value = '倍率必须是大于 0 的数字'
+    batchError.value = '倍率必须是大于 0 的数字'
     return
   }
   batchBusy.value = true
-  error.value = ''
+  batchError.value = ''
   try {
     const res = await batchSetNodesRate(selectedIds.value, r)
     showBatchRate.value = false
     toast.show(`已将 ${res.updated} 个节点的倍率调整为 ${r}×`, 'success')
     await load()
   } catch (err) {
-    error.value = errorMessage(err)
+    batchError.value = errorMessage(err)
   } finally {
     batchBusy.value = false
   }
@@ -396,7 +397,7 @@ async function confirmBatchRate() {
 async function confirmBatchDelete() {
   if (selectedIds.value.length === 0 || batchBusy.value) return
   batchBusy.value = true
-  error.value = ''
+  batchError.value = ''
   try {
     const res = await batchDeleteNodes(selectedIds.value)
     showBatchDelete.value = false
@@ -407,7 +408,7 @@ async function confirmBatchDelete() {
     }
     await load(res.skipped)
   } catch (err) {
-    error.value = errorMessage(err)
+    batchError.value = errorMessage(err)
   } finally {
     batchBusy.value = false
   }
@@ -954,7 +955,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="batchStatus = 'active'"
+          @click="batchError = ''; batchStatus = 'active'"
         >
           批量启用
         </button>
@@ -962,7 +963,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="batchStatus = 'disabled'"
+          @click="batchError = ''; batchStatus = 'disabled'"
         >
           批量停用
         </button>
@@ -970,7 +971,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="batchRateValue = 1; showBatchRate = true"
+          @click="batchError = ''; batchRateValue = 1; showBatchRate = true"
         >
           调整倍率
         </button>
@@ -978,7 +979,7 @@ onMounted(() => {
           type="button"
           class="batch-btn danger"
           :disabled="batchBusy"
-          @click="showBatchDelete = true"
+          @click="batchError = ''; showBatchDelete = true"
         >
           批量删除
         </button>
@@ -1002,7 +1003,9 @@ onMounted(() => {
       :subtitle="'已选 ' + selectedIds.length + ' 项，以下为本次变更涉及的对象'"
       :confirm-text="batchStatus === 'active' ? '确认启用' : '确认停用'"
       :loading="batchBusy"
-      @close="batchStatus = null"
+      :submit-error="batchError"
+      @clear-error="batchError = ''"
+      @close="batchError = ''; batchStatus = null"
       @confirm="batchSetStatus(batchStatus)"
     />
 
@@ -1015,7 +1018,9 @@ onMounted(() => {
       :subtitle="`为已选的 ${selectedIds.length} 个节点统一设置流量倍率`"
       confirm-text="确认调整"
       :loading="batchBusy"
-      @close="showBatchRate = false"
+      :submit-error="batchError"
+      @clear-error="batchError = ''"
+      @close="batchError = ''; showBatchRate = false"
       @confirm="confirmBatchRate"
     >
       <div class="batch-modal-body">
@@ -1025,7 +1030,7 @@ onMounted(() => {
             :key="r"
             type="button"
             class="btn secondary small"
-            @click="batchRateValue = r"
+            @click="batchRateValue = r; batchError = ''"
           >
             {{ r }}×
           </button>
@@ -1039,6 +1044,7 @@ onMounted(() => {
             type="number"
             min="0.01"
             step="any"
+            @input="batchError = ''"
           >
         </div>
       </div>
@@ -1053,7 +1059,9 @@ onMounted(() => {
       :subtitle="`确定删除已选的 ${selectedIds.length} 个节点吗？ 正在被分流规则引用为落地出口的节点将自动跳过。`"
       confirm-text="删除"
       :loading="batchBusy"
-      @close="showBatchDelete = false"
+      :submit-error="batchError"
+      @clear-error="batchError = ''"
+      @close="batchError = ''; showBatchDelete = false"
       @confirm="confirmBatchDelete"
     />
 

@@ -122,7 +122,10 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   let text: string
   try {
     text = await response.text()
-  } catch {
+  } catch (cause) {
+    if (isAbortError(cause, options.signal)) {
+      throw new ApiError(0, 'aborted', '已取消操作')
+    }
     throw new ApiError(response.status, 'bad_response', '响应数据读取失败')
   }
   try {
@@ -215,10 +218,18 @@ export function requestUpload<T>(
 export async function requestBlob(path: string, options: DownloadOptions): Promise<Blob> {
   if (!options.onProgress || typeof XMLHttpRequest === 'undefined') {
     const response = await send(path, options)
-    if (response.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream') {
+    if (response.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/octet-stream') {
       throw new ApiError(response.status, 'bad_response', '下载文件格式错误')
     }
-    const file = await response.blob().catch(() => null)
+    let file: Blob | null
+    try {
+      file = await response.blob()
+    } catch (cause) {
+      if (isAbortError(cause, options.signal)) {
+        throw new ApiError(0, 'aborted', '已取消操作')
+      }
+      file = null
+    }
     if (!file?.size) throw new ApiError(response.status, 'bad_response', '下载文件读取失败')
     return file
   }
@@ -267,7 +278,7 @@ export async function requestBlob(path: string, options: DownloadOptions): Promi
         })
         return
       }
-      if (xhr.getResponseHeader('Content-Type')?.split(';')[0] !== 'application/octet-stream') {
+      if (xhr.getResponseHeader('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/octet-stream') {
         reject(new ApiError(xhr.status, 'bad_response', '下载文件格式错误'))
         return
       }

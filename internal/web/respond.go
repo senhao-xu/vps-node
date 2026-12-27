@@ -1,8 +1,10 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"mime"
 	"net/http"
@@ -91,6 +93,33 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		return errInvalid("malformed JSON body")
 	}
 	return nil
+}
+
+// decodeOptionalJSON decodes a JSON body when present and returns (false, nil)
+// for empty or whitespace-only bodies, regardless of Content-Length (including
+// HTTP/2 or chunked empty requests where r.ContentLength == -1).
+func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) (bool, error) {
+	if r.Body == nil || r.ContentLength == 0 {
+		return false, nil
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return false, errTooLarge("request body too large")
+		}
+		return false, errInvalid("malformed JSON body")
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false, nil
+	}
+	if !hasJSONContentType(r) {
+		return false, errInvalid("Content-Type must be application/json")
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return false, errInvalid("malformed JSON body")
+	}
+	return true, nil
 }
 
 func pathID(r *http.Request) (int64, error) {

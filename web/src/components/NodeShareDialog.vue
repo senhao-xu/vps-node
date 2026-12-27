@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { toDataURL } from 'qrcode'
 import { getNodeShare } from '@/api/nodes'
 import { fetchAllPages } from '@/api/pagination'
@@ -114,10 +114,19 @@ async function loadShare() {
   }
 }
 
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+
+onBeforeUnmount(() => {
+  if (copyTimer) clearTimeout(copyTimer)
+  copyTimer = null
+})
+
 async function copyLink(link: string) {
   if (!(await copyText(link))) return
   copiedLink.value = link
-  setTimeout(() => {
+  if (copyTimer) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => {
+    copyTimer = null
     if (copiedLink.value === link) copiedLink.value = ''
   }, 1500)
 }

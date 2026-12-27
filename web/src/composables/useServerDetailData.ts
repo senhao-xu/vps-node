@@ -34,25 +34,27 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
   let agentKeySeq = 0
   let visitsSeq = 0
 
-  async function load() {
+  async function load(): Promise<boolean> {
     const id = serverId.value
     if (id === null) {
       error.value = '无效的服务器 ID'
-      return
+      return false
     }
     const seq = ++detailSeq
     loading.value = true
     error.value = ''
     try {
       const detail = await getServer(id)
-      if (seq !== detailSeq || id !== serverId.value) return
+      if (seq !== detailSeq || id !== serverId.value) return false
       server.value = detail
+      return true
     } catch (err) {
-      if (seq !== detailSeq || id !== serverId.value) return
+      if (seq !== detailSeq || id !== serverId.value) return false
       error.value = errorMessage(err)
       if ((err as { status?: number }).status === 404) {
         void router.replace('/servers')
       }
+      return false
     } finally {
       if (seq === detailSeq) loading.value = false
     }

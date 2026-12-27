@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import { toDataURL } from 'qrcode'
 import {
   Activity,
@@ -41,7 +41,6 @@ import {
   extractSubscriptionToken,
 } from '@/utils/subscriptionToken'
 
-const route = useRoute()
 const theme = useThemeStore()
 
 const tokenInput = ref('')
@@ -169,7 +168,7 @@ watch(
 function replaceUrlHash(token: string) {
   const target = token ? `/usage#${encodeURIComponent(token)}` : '/usage'
   if (window.location.pathname + window.location.search + window.location.hash !== target) {
-    window.history.replaceState(null, '', target)
+    window.history.replaceState(window.history.state, '', target)
   }
 }
 
@@ -210,6 +209,7 @@ async function refreshAll() {
 
 function switchToken() {
   loadSeq += 1
+  loading.value = false
   activeToken.value = ''
   usage.value = null
   error.value = ''
@@ -230,14 +230,14 @@ function openDeepLink(link: string) {
 function readTokenFromLocation(): string {
   const fromHash = extractSubscriptionToken(window.location.hash)
   if (fromHash) return fromHash
-  const queryToken = typeof route.query.token === 'string' ? route.query.token : ''
+  const queryToken = new window.URLSearchParams(window.location.search).get('token') ?? ''
   return extractSubscriptionToken(queryToken)
 }
 
 function onHashChange() {
   const next = readTokenFromLocation()
   if (!next) {
-    if (activeToken.value) switchToken()
+    if (activeToken.value || loading.value) switchToken()
     return
   }
   if (next !== activeToken.value) {
@@ -249,6 +249,9 @@ function onHashChange() {
 onMounted(() => {
   const initial = readTokenFromLocation()
   if (initial) {
+    // Scrub ?token=... from the address bar immediately so failed lookups
+    // never leave a secret subscription token in the query string/history.
+    if (window.location.search) replaceUrlHash(initial)
     tokenInput.value = initial
     void lookupToken(initial, { syncHash: true })
   }

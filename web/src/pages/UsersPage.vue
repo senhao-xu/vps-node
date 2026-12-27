@@ -56,9 +56,9 @@ const deleteTarget = ref<User | null>(null)
 const deleting = ref(false)
 const selectedIds = ref<number[]>([])
 const batchBusy = ref(false)
+const batchError = ref('')
 const batchStatus = ref<'active' | 'disabled' | null>(null)
 const showBatchDelete = ref(false)
-const batchDeleting = ref(false)
 const showBatchExtend = ref(false)
 const batchExtendDays = ref<number>(30)
 const showBatchResetTraffic = ref(false)
@@ -277,7 +277,7 @@ async function toggleStatus(user: User) {
 async function batchSetStatus(status: UserStatus) {
   if (selectedIds.value.length === 0 || batchBusy.value) return
   batchBusy.value = true
-  error.value = ''
+  batchError.value = ''
   try {
     const result = await batchSetStatusApi(selectedIds.value, status)
     batchStatus.value = null
@@ -289,16 +289,16 @@ async function batchSetStatus(status: UserStatus) {
     }
     await load()
   } catch (err) {
-    error.value = errorMessage(err)
+    batchError.value = errorMessage(err)
   } finally {
     batchBusy.value = false
   }
 }
 
 async function confirmBatchDelete() {
-  if (selectedIds.value.length === 0 || batchDeleting.value) return
-  batchDeleting.value = true
-  error.value = ''
+  if (selectedIds.value.length === 0 || batchBusy.value) return
+  batchBusy.value = true
+  batchError.value = ''
   try {
     const result = await batchDeleteUsers(selectedIds.value)
     showBatchDelete.value = false
@@ -310,9 +310,9 @@ async function confirmBatchDelete() {
     }
     await load()
   } catch (err) {
-    error.value = errorMessage(err)
+    batchError.value = errorMessage(err)
   } finally {
-    batchDeleting.value = false
+    batchBusy.value = false
   }
 }
 
@@ -320,18 +320,18 @@ async function confirmBatchExtend() {
   if (selectedIds.value.length === 0 || batchBusy.value) return
   const days = Math.trunc(batchExtendDays.value)
   if (!Number.isInteger(days) || days < 1 || days > 3650) {
-    error.value = '续期天数须为 1–3650 之间的整数'
+    batchError.value = '续期天数须为 1–3650 之间的整数'
     return
   }
   batchBusy.value = true
-  error.value = ''
+  batchError.value = ''
   try {
     const result = await batchExtendUsers(selectedIds.value, days)
     showBatchExtend.value = false
     toast.show(`已为 ${result.updated} 位用户延长 ${days} 天有效期`, 'success')
     await load()
   } catch (err) {
-    error.value = errorMessage(err)
+    batchError.value = errorMessage(err)
   } finally {
     batchBusy.value = false
   }
@@ -340,14 +340,14 @@ async function confirmBatchExtend() {
 async function confirmBatchResetTraffic() {
   if (selectedIds.value.length === 0 || batchBusy.value) return
   batchBusy.value = true
-  error.value = ''
+  batchError.value = ''
   try {
     const result = await batchResetUsersTraffic(selectedIds.value)
     showBatchResetTraffic.value = false
     toast.show(`已重置 ${result.updated} 位用户的流量计数`, 'success')
     await load()
   } catch (err) {
-    error.value = errorMessage(err)
+    batchError.value = errorMessage(err)
   } finally {
     batchBusy.value = false
   }
@@ -356,7 +356,7 @@ async function confirmBatchResetTraffic() {
 async function confirmBatchGroup() {
   if (selectedIds.value.length === 0 || batchBusy.value) return
   batchBusy.value = true
-  error.value = ''
+  batchError.value = ''
   try {
     const groupId = batchGroupId.value ? Number(batchGroupId.value) : null
     const result = await batchAssignUsersGroup(selectedIds.value, groupId)
@@ -369,7 +369,7 @@ async function confirmBatchGroup() {
     )
     await load()
   } catch (err) {
-    error.value = errorMessage(err)
+    batchError.value = errorMessage(err)
   } finally {
     batchBusy.value = false
   }
@@ -620,7 +620,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="batchStatus = 'active'"
+          @click="batchError = ''; batchStatus = 'active'"
         >
           批量启用
         </button>
@@ -628,7 +628,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="batchStatus = 'disabled'"
+          @click="batchError = ''; batchStatus = 'disabled'"
         >
           批量禁用
         </button>
@@ -636,7 +636,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="batchExtendDays = 30; showBatchExtend = true"
+          @click="batchError = ''; batchExtendDays = 30; showBatchExtend = true"
         >
           批量续期
         </button>
@@ -644,7 +644,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="showBatchResetTraffic = true"
+          @click="batchError = ''; showBatchResetTraffic = true"
         >
           重置流量
         </button>
@@ -653,7 +653,7 @@ onMounted(() => {
           type="button"
           class="batch-btn"
           :disabled="batchBusy"
-          @click="batchGroupId = ''; showBatchGroup = true"
+          @click="batchError = ''; batchGroupId = ''; showBatchGroup = true"
         >
           分配权限组
         </button>
@@ -661,7 +661,7 @@ onMounted(() => {
           type="button"
           class="batch-btn danger"
           :disabled="batchBusy"
-          @click="showBatchDelete = true"
+          @click="batchError = ''; showBatchDelete = true"
         >
           批量删除
         </button>
@@ -702,7 +702,9 @@ onMounted(() => {
       :subtitle="'已选 ' + selectedIds.length + ' 项，以下为本次变更涉及的对象'"
       :confirm-text="batchStatus === 'active' ? '确认启用' : '确认禁用'"
       :loading="batchBusy"
-      @close="batchStatus = null"
+      :submit-error="batchError"
+      @clear-error="batchError = ''"
+      @close="batchError = ''; batchStatus = null"
       @confirm="batchSetStatus(batchStatus)"
     />
 
@@ -714,8 +716,10 @@ onMounted(() => {
       title="批量删除用户"
       :subtitle="`确定删除已选的 ${selectedIds.length} 位用户吗？ 将同时移除其节点授权和当前连接，Agent 下一次同步后删除本地配置。`"
       confirm-text="删除"
-      :loading="batchDeleting"
-      @close="showBatchDelete = false"
+      :loading="batchBusy"
+      :submit-error="batchError"
+      @clear-error="batchError = ''"
+      @close="batchError = ''; showBatchDelete = false"
       @confirm="confirmBatchDelete"
     />
 
@@ -728,7 +732,9 @@ onMounted(() => {
       :subtitle="`确定清零已选的 ${selectedIds.length} 位用户的已用流量吗？ 重置后超额暂停的用户将自动恢复可用。`"
       confirm-text="重置流量"
       :loading="batchBusy"
-      @close="showBatchResetTraffic = false"
+      :submit-error="batchError"
+      @clear-error="batchError = ''"
+      @close="batchError = ''; showBatchResetTraffic = false"
       @confirm="confirmBatchResetTraffic"
     />
 
@@ -741,7 +747,9 @@ onMounted(() => {
       :subtitle="`为已选的 ${selectedIds.length} 位用户延长有效期，未过期者在原到期日顺延，已过期或长期有效者从当前时间起算`"
       confirm-text="确认续期"
       :loading="batchBusy"
-      @close="showBatchExtend = false"
+      :submit-error="batchError"
+      @clear-error="batchError = ''"
+      @close="batchError = ''; showBatchExtend = false"
       @confirm="confirmBatchExtend"
     >
       <div class="batch-modal-body">
@@ -751,7 +759,7 @@ onMounted(() => {
             :key="d"
             type="button"
             class="btn secondary small"
-            @click="batchExtendDays = d"
+            @click="batchExtendDays = d; batchError = ''"
           >
             +{{ d }} 天
           </button>
@@ -765,6 +773,7 @@ onMounted(() => {
             type="number"
             min="1"
             max="3650"
+            @input="batchError = ''"
           >
         </div>
       </div>
@@ -780,7 +789,9 @@ onMounted(() => {
       :subtitle="`调整已选的 ${selectedIds.length} 位用户的权限组归属`"
       confirm-text="确认分配"
       :loading="batchBusy"
-      @close="showBatchGroup = false"
+      :submit-error="batchError"
+      @clear-error="batchError = ''"
+      @close="batchError = ''; showBatchGroup = false"
       @confirm="confirmBatchGroup"
     >
       <div class="batch-modal-body">

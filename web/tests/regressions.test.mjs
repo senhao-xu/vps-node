@@ -20,6 +20,8 @@ function component(t, name, input, mocks, expose) {
   const emitted = []
   const env = {
     computed, ref, watch,
+    onBeforeUnmount: fn => t.after(fn),
+    onUnmounted: fn => t.after(fn),
     defineProps: () => props,
     defineEmits: () => (...args) => emitted.push(args),
     withDefaults: (value, defaults) => {

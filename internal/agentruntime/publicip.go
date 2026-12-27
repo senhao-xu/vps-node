@@ -24,7 +24,34 @@ const (
 // lookup; nothing is ever sent to it.
 const ipv6RouteProbeAddr = "[2606:4700:4700::1111]:53"
 
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	cgnatPrefix          = netip.MustParsePrefix("100.64.0.0/10")
+	thisNetPrefix        = netip.MustParsePrefix("0.0.0.0/8")
+	awsIMDSv6Prefix      = netip.MustParsePrefix("fd00:ec2::254/128")
+	alibabaMetaPrefix    = netip.MustParsePrefix("100.100.100.200/32")
+	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+	nat64LocalPrefix     = netip.MustParsePrefix("64:ff9b:1::/48")
+)
+
+func isNonPublicAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() {
+		return true
+	}
+	return addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsInterfaceLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() ||
+		cgnatPrefix.Contains(addr) ||
+		thisNetPrefix.Contains(addr) ||
+		awsIMDSv6Prefix.Contains(addr) ||
+		alibabaMetaPrefix.Contains(addr) ||
+		nat64WellKnownPrefix.Contains(addr) ||
+		nat64LocalPrefix.Contains(addr)
+}
 
 type ipFamilyCache struct {
 	value     string
@@ -199,7 +226,7 @@ func normalizePublicIP(raw string, wantV6 bool) string {
 	if wantV6 != addr.Is6() {
 		return ""
 	}
-	if addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() || addr.IsMulticast() || cgnatPrefix.Contains(addr) {
+	if isNonPublicAddr(addr) {
 		return ""
 	}
 	if ip := net.ParseIP(addr.String()); ip == nil {

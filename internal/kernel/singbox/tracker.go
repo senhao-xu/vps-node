@@ -115,6 +115,7 @@ type connEntry struct {
 	id          uint64
 	key         string
 	closeConn   func() error
+	closing     bool
 	lastActive  atomic.Int64
 	userID      int64
 	nodeID      int64
@@ -262,6 +263,8 @@ type ConnTracker struct {
 	visitsDisabled atomic.Bool
 	visitMu        sync.Mutex
 	visits         []Visit
+	visitHead      int
+	visitCount     int
 	visitsDropped  int64
 }
 
@@ -291,6 +294,8 @@ func (t *ConnTracker) SetVisitsEnabled(enabled bool) {
 	if !enabled {
 		t.visitMu.Lock()
 		t.visits = nil
+		t.visitHead = 0
+		t.visitCount = 0
 		t.visitMu.Unlock()
 	}
 }
@@ -347,6 +352,7 @@ func (t *ConnTracker) UpdateUsers(users []UserRef, revoked []revokedGrant) {
 	var toCancel []context.CancelFunc
 	for _, e := range t.live {
 		if t.revoked[revokedGrant{user: userName(e.userID), inbound: e.inboundTag}] || !nextTable.isAllowed(e.userID, e.nodeID) {
+			e.closing = true
 			toCancel = append(toCancel, e.cancel)
 			if e.closeConn != nil {
 				toClose = append(toClose, e.closeConn)
@@ -486,18 +492,33 @@ func (t *ConnTracker) recordVisit(e *connEntry) {
 
 	t.visitMu.Lock()
 	defer t.visitMu.Unlock()
-	if len(t.visits) >= maxVisits {
-		t.visits = t.visits[1:]
-		t.visitsDropped++
+	if len(t.visits) < maxVisits {
+		t.visits = append(t.visits, visit)
+		t.visitCount = len(t.visits)
+		return
 	}
-	t.visits = append(t.visits, visit)
+	t.visits[t.visitHead] = visit
+	t.visitHead = (t.visitHead + 1) % maxVisits
+	t.visitsDropped++
 }
 
 func (t *ConnTracker) drainVisits() []Visit {
 	t.visitMu.Lock()
 	defer t.visitMu.Unlock()
-	visits := t.visits
+	if t.visitCount == 0 {
+		return nil
+	}
+	var visits []Visit
+	if t.visitHead == 0 {
+		visits = t.visits[:t.visitCount]
+	} else {
+		visits = make([]Visit, t.visitCount)
+		n := copy(visits, t.visits[t.visitHead:])
+		copy(visits[n:], t.visits[:t.visitHead])
+	}
 	t.visits = nil
+	t.visitHead = 0
+	t.visitCount = 0
 	return visits
 }
 

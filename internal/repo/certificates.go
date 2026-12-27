@@ -78,18 +78,47 @@ func (r *Repo) UpdateTLSCertificate(ctx context.Context, id int64, in NewTLSCert
 	if err != nil {
 		return TLSCertificate{}, err
 	}
-	res, err := r.DB.ExecContext(ctx,
-		`UPDATE tls_certificates
-		 SET name = ?, domains_json = ?, issuer = ?, not_before = ?, not_after = ?, cert_enc = ?, key_enc = ?, updated_at = ?
-		 WHERE id = ?`,
-		in.Name, string(domainsJSON), in.Issuer, in.NotBefore.Unix(), in.NotAfter.Unix(), in.CertEnc, in.KeyEnc, nowUnix(), id)
-	if err != nil {
-		return TLSCertificate{}, mapErr(err)
-	}
-	if rowsAffected(res) == 0 {
-		return TLSCertificate{}, ErrNotFound
-	}
-	return r.GetTLSCertificate(ctx, id)
+	var updated TLSCertificate
+	err = Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE tls_certificates
+			 SET name = ?, domains_json = ?, issuer = ?, not_before = ?, not_after = ?, cert_enc = ?, key_enc = ?, updated_at = ?
+			 WHERE id = ?`,
+			in.Name, string(domainsJSON), in.Issuer, in.NotBefore.Unix(), in.NotAfter.Unix(), in.CertEnc, in.KeyEnc, nowUnix(), id)
+		if err != nil {
+			return mapErr(err)
+		}
+		if rowsAffected(res) == 0 {
+			return ErrNotFound
+		}
+		row := tx.QueryRowContext(ctx,
+			`SELECT id, name, domains_json, issuer, not_before, not_after, cert_enc, key_enc, created_at, updated_at
+			 FROM tls_certificates WHERE id = ?`, id)
+		updated, err = scanTLSCertificate(row.Scan)
+		return err
+	})
+	return updated, err
+}
+
+func (r *Repo) RenameTLSCertificate(ctx context.Context, id int64, name string) (TLSCertificate, error) {
+	var updated TLSCertificate
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE tls_certificates SET name = ?, updated_at = ? WHERE id = ?`,
+			name, nowUnix(), id)
+		if err != nil {
+			return mapErr(err)
+		}
+		if rowsAffected(res) == 0 {
+			return ErrNotFound
+		}
+		row := tx.QueryRowContext(ctx,
+			`SELECT id, name, domains_json, issuer, not_before, not_after, cert_enc, key_enc, created_at, updated_at
+			 FROM tls_certificates WHERE id = ?`, id)
+		updated, err = scanTLSCertificate(row.Scan)
+		return err
+	})
+	return updated, err
 }
 
 func (r *Repo) DeleteTLSCertificate(ctx context.Context, id int64) error {

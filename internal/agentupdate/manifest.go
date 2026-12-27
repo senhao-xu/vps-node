@@ -192,11 +192,15 @@ func comparePrerelease(a, b string) int {
 	return 1
 }
 
-// isDowngrade reports whether both current and target are semantic versions
-// and target is strictly older than current.
+// isDowngrade reports whether moving from current to target is a downgrade:
+// either both are semantic versions and target is strictly older, or current
+// is a semantic release version and target is an unversioned commit-hash build.
 func isDowngrade(current, target string) bool {
 	cur, okA := parseSemver(current)
 	tgt, okB := parseSemver(target)
+	if okA && !okB {
+		return true
+	}
 	if !okA || !okB {
 		return false
 	}

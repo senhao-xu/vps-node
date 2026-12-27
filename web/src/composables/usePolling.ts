@@ -9,6 +9,8 @@ export function usePolling(load: () => Promise<unknown>, ms: number) {
     running = true
     try {
       await load()
+    } catch {
+      // Callers handle and surface load errors; avoid unhandled rejections on timer ticks.
     } finally {
       running = false
     }

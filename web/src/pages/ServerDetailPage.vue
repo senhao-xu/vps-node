@@ -130,31 +130,36 @@ function syncTabFromQuery() {
 
 async function toggleStatus() {
   const current = server.value
-  if (!current) return
+  if (!current || statusUpdating.value) return
+  const targetId = current.id
   const next: ServerStatus = current.status === 'disabled' ? 'active' : 'disabled'
   statusUpdating.value = true
   error.value = ''
   try {
-    await updateServer(current.id, { status: next })
+    await updateServer(targetId, { status: next })
+    if (serverId.value !== targetId) return
     toast.show(next === 'active' ? '服务器已启用' : '已请求停用，等待 Agent 确认')
     await load()
   } catch (err) {
-    error.value = errorMessage(err)
+    if (serverId.value === targetId) error.value = errorMessage(err)
   } finally {
     statusUpdating.value = false
   }
 }
 
 async function toggleNodeStatus(node: NodeBrief) {
+  if (nodeStatusUpdatingId.value !== null) return
+  const targetServerId = serverId.value
   const next: NodeStatus = node.status === 'active' ? 'disabled' : 'active'
   nodeStatusUpdatingId.value = node.id
   error.value = ''
   try {
     await updateNode(node.id, { status: next })
+    if (serverId.value !== targetServerId) return
     toast.show(`${node.name} 已${next === 'active' ? '启用' : '停用'}`)
     await load()
   } catch (err) {
-    error.value = errorMessage(err)
+    if (serverId.value === targetServerId) error.value = errorMessage(err)
   } finally {
     nodeStatusUpdatingId.value = null
   }
@@ -185,15 +190,17 @@ async function rotateAgentKey(action: 'generate' | 'reset') {
 
 async function confirmDeleteServer() {
   const current = server.value
-  if (!current) return
+  if (!current || deleting.value) return
+  const targetId = current.id
   deleting.value = true
   error.value = ''
   try {
-    await deleteServer(current.id)
+    await deleteServer(targetId)
+    if (serverId.value !== targetId) return
     toast.show('服务器已删除')
     await router.replace('/servers')
   } catch (err) {
-    error.value = errorMessage(err)
+    if (serverId.value === targetId) error.value = errorMessage(err)
   } finally {
     deleting.value = false
   }
@@ -201,16 +208,18 @@ async function confirmDeleteServer() {
 
 async function confirmDeleteNode() {
   const target = deleteNodeTarget.value
-  if (!target) return
+  if (!target || deletingNode.value) return
+  const targetServerId = serverId.value
   deletingNode.value = true
   error.value = ''
   try {
     await deleteNode(target.id)
+    if (serverId.value !== targetServerId) return
     deleteNodeTarget.value = null
     toast.show('节点已删除')
     await load()
   } catch (err) {
-    error.value = errorMessage(err)
+    if (serverId.value === targetServerId) error.value = errorMessage(err)
   } finally {
     deletingNode.value = false
   }
@@ -220,10 +229,18 @@ watch(serverId, () => {
   agentKeyMutationSeq += 1
   rotatingAgentKey.value = false
   showResetKeyConfirm.value = false
+  showEdit.value = false
+  showBilling.value = false
+  showDeleteConfirm.value = false
+  showNodeDialog.value = false
+  editNode.value = null
+  shareNode.value = null
+  authNode.value = null
+  deleteNodeTarget.value = null
   resetSession()
   syncTabFromQuery()
-  void load().then(() => {
-    void loadAgentKey()
+  void load().then((ok) => {
+    if (ok) void loadAgentKey()
   })
   if (activeTab.value === 'activity') void loadVisits()
 })
@@ -249,8 +266,8 @@ onMounted(() => {
     if (!document.hidden && !error.value && !loading.value && !statusUpdating.value && !showEdit.value && !showBilling.value && !rotatingAgentKey.value) void load()
   }, 10000)
   syncTabFromQuery()
-  void load().then(() => {
-    void loadAgentKey()
+  void load().then((ok) => {
+    if (ok) void loadAgentKey()
   })
   if (activeTab.value === 'activity') void loadVisits()
 })

@@ -48,12 +48,10 @@ func (h *Handler) handleServerDetectionRun(w http.ResponseWriter, r *http.Reques
 			paramsJSON = string(buf)
 		}
 	case repo.DetectionTypeUnlock, repo.DetectionTypeBackRoute:
-		if r.ContentLength != 0 {
-			var ignored json.RawMessage
-			if err := decodeJSON(w, r, &ignored); err != nil {
-				writeErr(w, err)
-				return
-			}
+		var ignored json.RawMessage
+		if _, err := decodeOptionalJSON(w, r, &ignored); err != nil {
+			writeErr(w, err)
+			return
 		}
 	case repo.DetectionTypeSNI:
 		hosts, err := decodeSNIRunParams(w, r)
@@ -101,15 +99,13 @@ func decodeIPRunParams(w http.ResponseWriter, r *http.Request) (string, error) {
 // decodeSNIRunParams returns nil (no override) when the request carries no
 // hosts, letting the panel fall back to the region-keyed candidate pool.
 func decodeSNIRunParams(w http.ResponseWriter, r *http.Request) ([]string, error) {
-	if r.ContentLength == 0 {
-		return nil, nil
-	}
 	var req struct {
 		Params struct {
 			Hosts []string `json:"hosts"`
 		} `json:"params"`
 	}
-	if err := decodeJSON(w, r, &req); err != nil {
+	present, err := decodeOptionalJSON(w, r, &req)
+	if err != nil || !present {
 		return nil, err
 	}
 	if len(req.Params.Hosts) == 0 {

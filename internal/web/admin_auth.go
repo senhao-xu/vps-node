@@ -34,7 +34,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := h.clientIP(r)
+	ip := rateLimitIPKey(h.clientIP(r))
 	key := ip + "|" + req.Username
 	now := time.Now()
 	if h.limiter != nil {

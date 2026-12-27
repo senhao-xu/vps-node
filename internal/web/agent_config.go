@@ -24,39 +24,60 @@ func (h *Handler) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := h.repo.CurrentTime()
-	revision, err := h.repo.ReconcileServerExpiry(r.Context(), serverID, now)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	server, err := h.repo.GetServer(r.Context(), serverID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if server.Status == repo.ServerStatusDisabled {
-		writeErr(w, errForbidden("config sync is disabled for this server"))
-		return
-	}
-	generation, err := h.configGeneration(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	query := r.URL.Query()
-	if applied == revision && (revision == 0 || !query.Has("generation") || query.Get("generation") == generation) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{
-			"status":         "current",
-			"hy2_forwarding": agentclient.HopConfig{Backend: server.HopBackend},
-			"revision":       revision,
-		})
-		return
-	}
+	const maxSnapshotAttempts = 3
+	var (
+		revision   int64
+		generation string
+		payload    agentConfigPayload
+	)
+	for attempt := 0; attempt < maxSnapshotAttempts; attempt++ {
+		now = h.repo.CurrentTime()
+		revision, err = h.repo.ReconcileServerExpiry(r.Context(), serverID, now)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		server, err := h.repo.GetServer(r.Context(), serverID)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if server.Status == repo.ServerStatusDisabled {
+			writeErr(w, errForbidden("config sync is disabled for this server"))
+			return
+		}
+		generation, err = h.configGeneration(r.Context())
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		query := r.URL.Query()
+		if applied == revision && (revision == 0 || !query.Has("generation") || query.Get("generation") == generation) {
+			httpx.WriteJSON(w, http.StatusOK, map[string]any{
+				"status":         "current",
+				"hy2_forwarding": agentclient.HopConfig{Backend: server.HopBackend},
+				"revision":       revision,
+			})
+			return
+		}
 
-	payload, err := h.buildAgentConfigPayload(r.Context(), server, now)
-	if err != nil {
-		writeErr(w, err)
-		return
+		payload, err = h.buildAgentConfigPayload(r.Context(), server, now)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		// Verify that neither the server revision nor config generation moved
+		// while assembling the multi-query snapshot; otherwise retry to avoid
+		// serving a torn configuration stamped with an outdated revision.
+		afterRev, revErr := h.repo.GetServerRevision(r.Context(), serverID)
+		afterGen, genErr := h.configGeneration(r.Context())
+		if revErr == nil && genErr == nil && afterRev == revision && afterGen == generation {
+			break
+		}
+		if attempt == maxSnapshotAttempts-1 {
+			writeErr(w, errUnavailable("configuration changed concurrently, please retry"))
+			return
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"status":           "updated",

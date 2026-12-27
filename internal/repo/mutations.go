@@ -495,6 +495,21 @@ func (r *Repo) UpdateNodeAndBump(ctx context.Context, nodeID, serverID int64, ad
 			if rowsAffected(res) == 0 {
 				return ErrNotFound
 			}
+			if *status == NodeStatusDisabled {
+				affectedUsers, err := queryInt64s(ctx, tx,
+					`SELECT DISTINCT user_id FROM online_devices WHERE node_id = ?`, nodeID)
+				if err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `DELETE FROM online_devices WHERE node_id = ?`, nodeID); err != nil {
+					return mapErr(err)
+				}
+				for _, userID := range affectedUsers {
+					if err := refreshOnlineCountExec(ctx, tx, userID); err != nil {
+						return err
+					}
+				}
+			}
 		} else {
 			res, err := tx.ExecContext(ctx,
 				`UPDATE nodes SET address = ?, ipv6_enabled = ?, ipv6_address = ?, name = ?, protocol = ?, port = ?, protocol_settings = ?, secret_enc = ?, rate = ?, tags = ?, updated_at = ? WHERE id = ?`,

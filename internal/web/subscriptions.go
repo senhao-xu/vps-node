@@ -188,7 +188,8 @@ func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Reques
 	}
 	// The epoch is read once per request so get and put share one key; a bump
 	// landing mid-request invalidates this entry on the next request.
-	key := subscriptionCacheKey(tokenHash, flag, repo.ContentEpoch())
+	epoch := repo.ContentEpoch()
+	key := subscriptionCacheKey(tokenHash, flag, epoch)
 	cache := h.subCache
 	entry, ok := cache.get(key)
 	var snap subscriptionSnapshot
@@ -210,7 +211,8 @@ func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Reques
 			writeErr(w, err)
 			return
 		}
-		// Phase 3: commit to subCache only if no restore swapped the cache.
+		// Phase 3: commit to subCache only if no restore swapped the cache and
+		// the content epoch did not advance while rendering (avoiding dead keys).
 		if !h.repo.Maintenance.TryRLock() {
 			writeErr(w, errUnavailable("panel restore in progress"))
 			return
@@ -220,7 +222,11 @@ func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Reques
 			writeErr(w, errUnavailable("panel restore in progress"))
 			return
 		}
-		entry = cache.putCounted(key, body, count)
+		if repo.ContentEpoch() == epoch {
+			entry = cache.putCounted(key, body, count)
+		} else {
+			entry = subscriptionCacheEntry{nodes: count, body: body, etag: strongETag(body)}
+		}
 		h.repo.Maintenance.RUnlock()
 	}
 	// Credential-bearing responses must never be stored by shared proxies/CDNs,
@@ -444,25 +450,39 @@ func subscriptionUserinfo(u repo.User) string {
 	return value
 }
 
+type customFetchKey struct {
+	id                 int64
+	upstreamURL        string
+	userAgent          string
+	insecureSkipVerify bool
+}
+
 type customFetchCall struct {
 	done   chan struct{}
 	result subscription.FetchResult
 	err    error
 }
 
-// customFetchGroup deduplicates concurrent upstream fetches for the same custom
-// node ID so simultaneous public subscription requests cannot amplify load.
+// customFetchGroup deduplicates concurrent upstream fetches sharing identical
+// fetch parameters so simultaneous public subscription requests cannot amplify
+// load, without coalescing across URL edits or backup restores.
 type customFetchGroup struct {
 	mu    sync.Mutex
-	calls map[int64]*customFetchCall
+	calls map[customFetchKey]*customFetchCall
 }
 
-func (g *customFetchGroup) do(ctx context.Context, id int64, fn func(context.Context) (subscription.FetchResult, error)) (subscription.FetchResult, error) {
+func (g *customFetchGroup) reset() {
+	g.mu.Lock()
+	g.calls = make(map[customFetchKey]*customFetchCall)
+	g.mu.Unlock()
+}
+
+func (g *customFetchGroup) do(ctx context.Context, key customFetchKey, fn func(context.Context) (subscription.FetchResult, error)) (subscription.FetchResult, error) {
 	g.mu.Lock()
 	if g.calls == nil {
-		g.calls = make(map[int64]*customFetchCall)
+		g.calls = make(map[customFetchKey]*customFetchCall)
 	}
-	if call, ok := g.calls[id]; ok {
+	if call, ok := g.calls[key]; ok {
 		g.mu.Unlock()
 		select {
 		case <-call.done:
@@ -472,7 +492,7 @@ func (g *customFetchGroup) do(ctx context.Context, id int64, fn func(context.Con
 		}
 	}
 	call := &customFetchCall{done: make(chan struct{})}
-	g.calls[id] = call
+	g.calls[key] = call
 	g.mu.Unlock()
 
 	go func() {
@@ -482,7 +502,9 @@ func (g *customFetchGroup) do(ctx context.Context, id int64, fn func(context.Con
 		defer cancel()
 		call.result, call.err = fn(fetchCtx)
 		g.mu.Lock()
-		delete(g.calls, id)
+		if g.calls[key] == call {
+			delete(g.calls, key)
+		}
 		g.mu.Unlock()
 		close(call.done)
 	}()
@@ -551,7 +573,13 @@ func (h *Handler) fetchCustomNodeContentWithLock(ctx context.Context, cn repo.Cu
 	if cn.CachedContent != "" && time.Since(cn.FetchedAt) < ttl {
 		return cn.CachedContent
 	}
-	fetched, err := h.customFetch.do(ctx, cn.ID, func(fetchCtx context.Context) (subscription.FetchResult, error) {
+	fetchKey := customFetchKey{
+		id:                 cn.ID,
+		upstreamURL:        upstreamURL,
+		userAgent:          cn.UserAgent,
+		insecureSkipVerify: cn.InsecureSkipVerify,
+	}
+	fetched, err := h.customFetch.do(ctx, fetchKey, func(fetchCtx context.Context) (subscription.FetchResult, error) {
 		return subscription.FetchSubscriptionWithMeta(fetchCtx, upstreamURL, cn.UserAgent, cn.InsecureSkipVerify)
 	})
 	if err != nil {

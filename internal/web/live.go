@@ -160,10 +160,11 @@ func (h *Handler) handleLiveReport(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	h.live.mu.Lock()
 	s := h.live.serverLocked(serverID)
-	cmd.Watch = now.Sub(s.watched) < liveTTL
+	loadedWatch := now.Sub(s.watched) < liveTTL
+	cmd.Watch = loadedWatch
 	h.live.mu.Unlock()
 	var items []liveConnection
-	if cmd.Watch {
+	if loadedWatch {
 		value, err := h.repo.GetSettingOr(ctx, settingCollectionVisits, "true")
 		if err != nil {
 			writeErr(w, err)
@@ -177,13 +178,15 @@ func (h *Handler) handleLiveReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.live.mu.Lock()
+	s = h.live.serverLocked(serverID)
 	s.at = now
 	s.activity = req.Activity
+	cmd.Watch = now.Sub(s.watched) < liveTTL
 	if !cmd.Watch {
 		s.items = nil
 		s.snapshot = time.Time{}
 	}
-	if req.Connections != nil && cmd.Watch {
+	if req.Connections != nil && cmd.Watch && loadedWatch {
 		s.items = items
 		s.snapshot = now
 	}

@@ -72,7 +72,7 @@ func (h *Handler) resolvePublicUsageUser(r *http.Request, rawToken string) (repo
 		return repo.User{}, "", errInvalid("订阅令牌格式无效")
 	}
 
-	ip := h.clientIP(r)
+	ip := rateLimitIPKey(h.clientIP(r))
 	limiter := h.usageLimiter
 	if limiter != nil && !limiter.Begin(ip, time.Now()) {
 		return repo.User{}, "", &apiError{
@@ -99,10 +99,9 @@ func (h *Handler) resolvePublicUsageUser(r *http.Request, rawToken string) (repo
 	if err != nil {
 		return repo.User{}, "", err
 	}
-	if !done {
-		done = true
-		limiter.SucceedAttempt(ip)
-	}
+	// Do not call SucceedAttempt here: any subscriber holds a valid token and
+	// must not be able to reset failed-probe penalties for their IP. The
+	// deferred Release frees the in-flight slot while preserving failure counts.
 	return u, token, nil
 }
 
@@ -197,6 +196,19 @@ func (h *Handler) handlePublicUsageTraffic(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	if h.usageTrafficLimiter != nil {
+		ipKey := rateLimitIPKey(h.clientIP(r))
+		now := time.Now()
+		if !h.usageTrafficLimiter.Begin(ipKey, now) {
+			writeErr(w, &apiError{
+				Status:  http.StatusTooManyRequests,
+				Code:    "rate_limited",
+				Message: "查询过于频繁，请稍后再试",
+			})
+			return
+		}
+		h.usageTrafficLimiter.FailAttempt(ipKey, now)
 	}
 	dto, err := h.buildTrafficSeries(r.Context(), repo.TrafficFilter{UserID: u.ID, From: from, To: to}, from, to, bucketSeconds)
 	if err != nil {

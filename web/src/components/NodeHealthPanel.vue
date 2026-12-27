@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { request, errorMessage } from '@/api/http'
 import type { HealthConfig, NodeHealth } from '@/api/types'
 import { usePolling } from '@/composables/usePolling'
@@ -50,6 +50,9 @@ async function update(method: 'GET' | 'POST' | 'PUT') {
 }
 
 usePolling(() => update('GET'), 5000)
+onUnmounted(() => {
+  sequence += 1
+})
 </script>
 
 <template>

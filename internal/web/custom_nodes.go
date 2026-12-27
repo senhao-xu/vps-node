@@ -499,7 +499,12 @@ func (h *Handler) handleCustomNodeShare(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, err)
 		return
 	}
+	if !h.repo.Maintenance.TryRLock() {
+		writeErr(w, errUnavailable("panel restore in progress"))
+		return
+	}
 	cn, err := h.repo.GetCustomNode(r.Context(), id)
+	h.repo.Maintenance.RUnlock()
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -520,23 +525,31 @@ func (h *Handler) handleCustomNodeShare(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, errInternal("failed to decrypt custom node content"))
 			return
 		}
-		content := h.fetchCustomNodeContent(r.Context(), cn, strings.TrimSpace(string(upstream)))
+		content := h.fetchCustomNodeContentUnlocked(r.Context(), cn, strings.TrimSpace(string(upstream)))
 		if content != "" {
 			links, proxies = subscription.NormalizeFetchedContent(content)
 		}
 		if links == nil {
 			links = []string{}
 		}
+	}
+	if !h.repo.Maintenance.TryRLock() {
+		writeErr(w, errUnavailable("panel restore in progress"))
+		return
+	}
+	if cn.SourceType == repo.CustomNodeSourceSubscription {
 		if updated, err := h.repo.GetCustomNode(r.Context(), cn.ID); err == nil {
 			cn = updated
 		}
 	}
 	overrides, err := h.repo.ListCustomNodeEntryOverrides(r.Context(), cn.ID)
+	identityKey := h.identityKey
+	h.repo.Maintenance.RUnlock()
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	links, proxies = subscription.ApplyEntryOverrides(h.identityKey, links, proxies, toSubscriptionEntryOverrides(overrides))
+	links, proxies = subscription.ApplyEntryOverrides(identityKey, links, proxies, toSubscriptionEntryOverrides(overrides))
 	skipped := []string{}
 	source := subscription.CustomSource{ID: cn.ID, Name: cn.Name, Links: links, Proxies: proxies}
 	rendered := subscription.RenderCustomProxies(source, func(_ int64, item string, _ error) {
@@ -594,7 +607,12 @@ func (h *Handler) handleCustomNodeRefresh(w http.ResponseWriter, r *http.Request
 		writeErr(w, err)
 		return
 	}
+	if !h.repo.Maintenance.TryRLock() {
+		writeErr(w, errUnavailable("panel restore in progress"))
+		return
+	}
 	cn, err := h.repo.GetCustomNode(r.Context(), id)
+	h.repo.Maintenance.RUnlock()
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -617,6 +635,11 @@ func (h *Handler) handleCustomNodeRefresh(w http.ResponseWriter, r *http.Request
 	if fetched.Userinfo != nil {
 		userinfo = fetched.Userinfo.Format()
 	}
+	if !h.repo.Maintenance.TryRLock() {
+		writeErr(w, errUnavailable("panel restore in progress"))
+		return
+	}
+	defer h.repo.Maintenance.RUnlock()
 	// Cache write + chained-server revision bump share one transaction guarded
 	// by an optimistic condition on the snapshot loaded above, exactly like
 	// the lazy render fetch and the background auto-refresh: the revision only

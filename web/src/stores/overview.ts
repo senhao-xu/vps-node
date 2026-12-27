@@ -21,11 +21,14 @@ export const useOverviewStore = defineStore('overview', () => {
   let eventsHealthy = false
   let eventsRetryTimer: ReturnType<typeof setTimeout> | null = null
   let eventsFailed = false
+  let snapshotGen = 0
+  let sessionGen = 0
 
   const unavailable = computed(() => stats.value === null && error.value !== '')
   const stale = computed(() => stats.value !== null && error.value !== '')
 
   function applySnapshot(result: Dashboard) {
+    snapshotGen += 1
     stats.value = result
     error.value = ''
     lastUpdatedAt.value = new Date()
@@ -34,18 +37,25 @@ export const useOverviewStore = defineStore('overview', () => {
   function refresh(): Promise<Dashboard> {
     if (inFlight) return inFlight
 
+    const startSession = sessionGen
+    const startSnap = snapshotGen
     loading.value = true
     const request = getDashboard()
       .then((result) => {
-        applySnapshot(result)
+        // Ignore responses superseded by a newer SSE snapshot or a session stop.
+        if (startSession === sessionGen && startSnap === snapshotGen) {
+          applySnapshot(result)
+        }
         return result
       })
       .catch((cause: unknown) => {
-        error.value = errorMessage(cause)
+        if (startSession === sessionGen) {
+          error.value = errorMessage(cause)
+        }
         throw cause
       })
       .finally(() => {
-        loading.value = false
+        if (startSession === sessionGen) loading.value = false
         if (inFlight === request) inFlight = null
       })
 
@@ -70,6 +80,7 @@ export const useOverviewStore = defineStore('overview', () => {
 
   function refreshAndSchedule() {
     clearPollTimer()
+    if (!polling || document.hidden) return
     void refresh()
       .catch(() => undefined)
       .finally(scheduleNext)
@@ -101,23 +112,30 @@ export const useOverviewStore = defineStore('overview', () => {
 
   function openEvents(isRetry = false) {
     if (eventsFailed || events || !polling) return
+    const currentSession = sessionGen
     let receivedSnapshot = false
     eventsHealthy = false
     events = openDashboardEvents({
       snapshot: (payload) => {
+        if (currentSession !== sessionGen || !polling) return
         receivedSnapshot = true
         eventsHealthy = true
         applySnapshot(payload)
         clearPollTimer()
       },
-      error: () => onEventsError(isRetry && !receivedSnapshot),
+      error: () => {
+        if (currentSession !== sessionGen) return
+        onEventsError(isRetry && !receivedSnapshot)
+      },
     })
   }
 
   function onEventsError(isRetry: boolean) {
     closeEvents()
     if (!polling) return
-    refreshAndSchedule()
+    if (!document.hidden) {
+      refreshAndSchedule()
+    }
     if (isRetry) {
       eventsFailed = true
       return
@@ -149,7 +167,14 @@ export const useOverviewStore = defineStore('overview', () => {
   function stopPolling() {
     if (!polling) return
     polling = false
+    sessionGen += 1
+    snapshotGen += 1
     eventsFailed = false
+    inFlight = null
+    loading.value = false
+    stats.value = null
+    error.value = ''
+    lastUpdatedAt.value = null
     clearPollTimer()
     clearEventsRetryTimer()
     closeEvents()

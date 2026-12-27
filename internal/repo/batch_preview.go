@@ -41,7 +41,28 @@ func (r *Repo) BatchPreview(ctx context.Context, nodes bool, ids []int64, action
 		return impact, err
 	}
 	selected, _ := json.Marshal(impact.Nodes)
-	impact.Servers, err = queryInt64s(ctx, tx, `SELECT DISTINCT server_id FROM nodes WHERE id IN (SELECT value FROM json_each(?)) ORDER BY server_id`, string(selected))
+	if nodes {
+		// Include chained servers whose configs will also reload: entry
+		// servers routing through these managed exits, and (on delete) managed
+		// exit servers whose relay credentials depend on these entry nodes.
+		impact.Servers, err = queryInt64s(ctx, tx, `WITH targets AS (SELECT value FROM json_each(?))
+ SELECT server_id FROM nodes WHERE id IN targets
+ UNION
+ SELECT n.server_id FROM routing_ruleset_exits e
+  JOIN routing_rulesets rs ON rs.id = e.ruleset_id AND rs.enabled = 1
+  JOIN routing_ruleset_nodes rn ON rn.ruleset_id = rs.id
+  JOIN nodes n ON n.id = rn.node_id
+  WHERE e.exit_type = 'managed' AND e.node_id IN targets
+ UNION
+ SELECT x.server_id FROM routing_ruleset_nodes rn
+  JOIN routing_rulesets rs ON rs.id = rn.ruleset_id AND rs.enabled = 1
+  JOIN routing_ruleset_exits e ON e.ruleset_id = rs.id AND e.exit_type = 'managed'
+  JOIN nodes x ON x.id = e.node_id
+  WHERE ? = 'delete' AND rn.node_id IN targets
+ ORDER BY 1`, string(selected), action)
+	} else {
+		impact.Servers, err = queryInt64s(ctx, tx, `SELECT DISTINCT server_id FROM nodes WHERE id IN (SELECT value FROM json_each(?)) ORDER BY server_id`, string(selected))
+	}
 	if err != nil {
 		return impact, err
 	}

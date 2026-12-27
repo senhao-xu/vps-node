@@ -100,9 +100,10 @@ type Handler struct {
 	limiter         *adminauth.Limiter
 	ipLimiter       *adminauth.Limiter
 	setupLimiter    *adminauth.Limiter
-	passwordLimiter *adminauth.Limiter
-	usageLimiter    *adminauth.Limiter
-	appKey          []byte
+	passwordLimiter     *adminauth.Limiter
+	usageLimiter        *adminauth.Limiter
+	usageTrafficLimiter *adminauth.Limiter
+	appKey              []byte
 	identityKey     []byte
 	backups         backupOperations
 	logger          *slog.Logger
@@ -145,7 +146,7 @@ func New(o Options) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	var ipLimiter, setupLimiter, passwordLimiter, usageLimiter *adminauth.Limiter
+	var ipLimiter, setupLimiter, passwordLimiter, usageLimiter, usageTrafficLimiter *adminauth.Limiter
 	if o.Limiter != nil {
 		setupLimiter = adminauth.NewLimiter(o.Limiter.Max, o.Limiter.Window, o.Limiter.Lockout)
 		passwordLimiter = adminauth.NewLimiter(o.Limiter.Max, o.Limiter.Window, o.Limiter.Lockout)
@@ -155,6 +156,7 @@ func New(o Options) (http.Handler, error) {
 		}
 		ipLimiter = adminauth.NewLimiter(ipMax, o.Limiter.Window, o.Limiter.Lockout)
 		usageLimiter = adminauth.NewLimiter(ipMax, o.Limiter.Window, o.Limiter.Lockout)
+		usageTrafficLimiter = adminauth.NewLimiter(60, time.Minute, time.Minute)
 	}
 	trustedProxies, err := parseTrustedProxies(o.TrustedProxies)
 	if err != nil {
@@ -175,9 +177,10 @@ func New(o Options) (http.Handler, error) {
 		limiter:            o.Limiter,
 		ipLimiter:          ipLimiter,
 		setupLimiter:       setupLimiter,
-		passwordLimiter:    passwordLimiter,
-		usageLimiter:       usageLimiter,
-		appKey:             o.AppKey,
+		passwordLimiter:     passwordLimiter,
+		usageLimiter:        usageLimiter,
+		usageTrafficLimiter: usageTrafficLimiter,
+		appKey:              o.AppKey,
 		identityKey:        identityKey,
 		backups:            newBackupOperations(o.BackupDir),
 		logger:             logger,
@@ -211,8 +214,11 @@ func New(o Options) (http.Handler, error) {
 	root := http.NewServeMux()
 	root.Handle("GET /healthz", httpx.Healthz())
 	// Registered outside the Maintenance.RLock wrapper so long-running binary
-	// downloads only hold the read lock during auth and eligibility checks.
+	// downloads and external custom-node fetches only hold the read lock around
+	// DB phases, never across network I/O.
 	root.HandleFunc("GET /api/agent/update/{taskID}", h.handleAgentUpdateDownload)
+	root.HandleFunc("GET /api/custom-nodes/{id}/share", h.requireAdminOutsideMaintenance(h.handleCustomNodeShare))
+	root.HandleFunc("POST /api/custom-nodes/{id}/refresh", h.requireAdminOutsideMaintenance(h.handleCustomNodeRefresh))
 	h.registerBackupRoutes(root)
 	root.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
 		// Public subscription endpoints manage Maintenance.RLock around DB
@@ -374,9 +380,7 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/custom-nodes/{id}/nodes", h.requireAdmin(h.handleCustomNodeNodesGet))
 	mux.HandleFunc("PUT /api/custom-nodes/{id}/nodes/{key}", h.requireAdmin(h.handleCustomNodeEntryOverridePut))
 	mux.HandleFunc("DELETE /api/custom-nodes/{id}/nodes/{key}", h.requireAdmin(h.handleCustomNodeEntryOverrideDelete))
-	mux.HandleFunc("GET /api/custom-nodes/{id}/share", h.requireAdmin(h.handleCustomNodeShare))
 	mux.HandleFunc("GET /api/custom-nodes/{id}/content", h.requireAdmin(h.handleCustomNodeContentGet))
-	mux.HandleFunc("POST /api/custom-nodes/{id}/refresh", h.requireAdmin(h.handleCustomNodeRefresh))
 	mux.HandleFunc("GET /api/users/{id}/custom-nodes", h.requireAdmin(h.handleUserCustomNodesGet))
 	mux.HandleFunc("PUT /api/users/{id}/custom-nodes", h.requireAdmin(h.handleUserCustomNodesPut))
 
@@ -440,6 +444,41 @@ func (h *Handler) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 
 func (h *Handler) requireAdminNoRenew(next http.HandlerFunc) http.HandlerFunc {
 	return h.requireAdminAuth(next, false)
+}
+
+// requireAdminOutsideMaintenance validates the admin session under a brief
+// Maintenance.TryRLock and releases the lock before invoking next, so handlers
+// performing external HTTP fetches never stall backup restores.
+func (h *Handler) requireAdminOutsideMaintenance(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !adminauth.SameOriginRequest(r) {
+			writeErr(w, errForbidden("cross-site request rejected"))
+			return
+		}
+		cookie, err := r.Cookie(adminauth.CookieName)
+		if err != nil || cookie.Value == "" {
+			writeErr(w, errUnauthorized("admin session required"))
+			return
+		}
+		if !h.repo.Maintenance.TryRLock() {
+			writeErr(w, errUnavailable("panel restore in progress"))
+			return
+		}
+		adminID, err := h.sessions.Resolve(r.Context(), cookie.Value)
+		h.repo.Maintenance.RUnlock()
+		if err != nil {
+			if errors.Is(err, adminauth.ErrInvalidSession) {
+				writeErr(w, errUnauthorized("admin session required"))
+				return
+			}
+			writeErr(w, err)
+			return
+		}
+		adminauth.SetSessionCookie(w, cookie.Value, h.cookieSecure(r), h.sessions.TTL)
+		ctx := context.WithValue(r.Context(), ctxKeyAdminID, adminID)
+		ctx = context.WithValue(ctx, ctxKeySessionHash, adminauth.HashToken(cookie.Value))
+		next(w, r.WithContext(ctx))
+	}
 }
 
 func (h *Handler) requireAdminAuth(next http.HandlerFunc, renewCookie bool) http.HandlerFunc {
@@ -623,11 +662,39 @@ func (h *Handler) cookieSecure(r *http.Request) bool {
 	return false
 }
 
+// parseForwardedAddr parses a forwarded IP literal, tolerating an optional
+// :port suffix (e.g. "203.0.113.7:12345" or "[2001:db8::1]:12345").
+func parseForwardedAddr(raw string) (netip.Addr, bool) {
+	if addr, err := netip.ParseAddr(raw); err == nil && addr.IsValid() {
+		return addr.Unmap(), true
+	}
+	if ap, err := netip.ParseAddrPort(raw); err == nil && ap.Addr().IsValid() {
+		return ap.Addr().Unmap(), true
+	}
+	return netip.Addr{}, false
+}
+
+// rateLimitIPKey normalizes an IP address for rate-limit buckets: IPv4
+// addresses stay exact, while IPv6 addresses are bucketed by /64 prefix so a
+// single subscriber subnet cannot bypass per-IP limits by rotating host IDs.
+func rateLimitIPKey(raw string) string {
+	addr, err := netip.ParseAddr(raw)
+	if err != nil || !addr.IsValid() {
+		return raw
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
+}
+
 // clientIP resolves the client IP for rate-limiting. When TrustedProxies is
 // empty (default), it always returns the raw peer address from r.RemoteAddr.
 // When TrustedProxies is configured and the direct peer matches a trusted
-// proxy, it extracts the right-most untrusted IP from X-Forwarded-For, falling
-// back to X-Real-IP and then the peer address.
+// proxy, it extracts the right-most untrusted IP from X-Forwarded-For without
+// falling through to X-Real-IP when X-Forwarded-For is present; X-Real-IP is
+// only consulted when X-Forwarded-For is absent.
 func (h *Handler) clientIP(r *http.Request) string {
 	peer := clientIP(r)
 	if len(h.trustedProxies) == 0 {
@@ -647,19 +714,19 @@ func (h *Handler) clientIP(r *http.Request) string {
 			}
 		}
 		for i := len(hops) - 1; i >= 0; i-- {
-			addr, err := netip.ParseAddr(hops[i])
-			if err != nil {
+			addr, ok := parseForwardedAddr(hops[i])
+			if !ok {
 				break
 			}
-			addr = addr.Unmap()
 			if !h.isTrustedProxy(addr) {
 				return addr.String()
 			}
 		}
+		return peer
 	}
 	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		if addr, err := netip.ParseAddr(xri); err == nil {
-			return addr.Unmap().String()
+		if addr, ok := parseForwardedAddr(xri); ok && !h.isTrustedProxy(addr) {
+			return addr.String()
 		}
 	}
 	return peer
@@ -670,35 +737,48 @@ func isPrivateIP(ip string) bool {
 	if err != nil {
 		return false
 	}
-	addr = addr.Unmap()
-	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsUnspecified()
+	return subscription.IsPrivateOrSpecialIP(addr)
 }
 
-func firstForwardedIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
+func lastPublicForwardedIP(r *http.Request) string {
+	if xffHeaders := r.Header.Values("X-Forwarded-For"); len(xffHeaders) > 0 {
+		var hops []string
+		for _, hdr := range xffHeaders {
+			for _, part := range strings.Split(hdr, ",") {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					hops = append(hops, trimmed)
+				}
+			}
+		}
+		for i := len(hops) - 1; i >= 0; i-- {
+			addr, ok := parseForwardedAddr(hops[i])
+			if !ok {
+				break
+			}
+			if !subscription.IsPrivateOrSpecialIP(addr) {
+				return addr.String()
+			}
+		}
+		return ""
 	}
-	return strings.TrimSpace(r.Header.Get("X-Real-IP"))
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if addr, ok := parseForwardedAddr(xri); ok && !subscription.IsPrivateOrSpecialIP(addr) {
+			return addr.String()
+		}
+	}
+	return ""
 }
 
 // observedClientIP resolves the best-effort public IP of an agent for display:
 // forwarding headers are only trusted from private peers (a local reverse
-// proxy), and private results are dropped so docker-internal addresses never
-// reach the UI.
+// proxy), taking the right-most public hop so client-supplied prefixes cannot
+// spoof it, and non-public results are dropped.
 func observedClientIP(r *http.Request) string {
 	peer := clientIP(r)
 	if !isPrivateIP(peer) {
 		return peer
 	}
-	candidate := firstForwardedIP(r)
-	if candidate == "" || isPrivateIP(candidate) {
-		return ""
-	}
-	addr, err := netip.ParseAddr(candidate)
-	if err != nil || !addr.IsValid() {
-		return ""
-	}
-	return candidate
+	return lastPublicForwardedIP(r)
 }
 
 // observedIP prefers the agent's self-reported public IP, falling back to the

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { getCustomNodeShare } from '@/api/customNodes'
 import { errorMessage } from '@/api/http'
 import type { CustomNode, CustomNodeShare } from '@/api/types'
@@ -105,12 +105,21 @@ async function loadShare() {
   }
 }
 
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+
+onBeforeUnmount(() => {
+  if (copyTimer) clearTimeout(copyTimer)
+  copyTimer = null
+})
+
 async function copyCurrent() {
   if (isEmpty.value) return
   const target = format.value
   if (!(await copyText(currentText.value))) return
   copiedFormat.value = target
-  setTimeout(() => {
+  if (copyTimer) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => {
+    copyTimer = null
     if (copiedFormat.value === target) copiedFormat.value = ''
   }, 1500)
 }
