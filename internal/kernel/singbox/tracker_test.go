@@ -53,6 +53,26 @@ func hasIP(device *Device, ip string) bool {
 	return false
 }
 
+func TestSnapshotCountsEachIPSeparately(t *testing.T) {
+	tracker := testTracker()
+	for _, ip := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.1"} {
+		client, server := net.Pipe()
+		defer server.Close()
+		conn := tracker.RoutedConnection(t.Context(), client, testMetadata("u-1", "vless-7", ip), nil, nil)
+		defer conn.Close()
+	}
+	counts := map[string]int{}
+	for _, d := range tracker.Snapshot().Devices {
+		if len(d.IPs) != 1 {
+			t.Fatalf("expected a single IP per report: %+v", d)
+		}
+		counts[d.IPs[0]] = d.Online
+	}
+	if len(counts) != 2 || counts["192.0.2.1"] != 2 || counts["192.0.2.2"] != 1 {
+		t.Fatalf("connection counts: %v", counts)
+	}
+}
+
 func TestTrackerCountsTCPBytesAndDevices(t *testing.T) {
 	tracker := testTracker()
 	client, server := net.Pipe()

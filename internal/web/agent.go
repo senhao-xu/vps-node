@@ -9,6 +9,7 @@ import (
 
 	"vps-node/internal/adminauth"
 	"vps-node/internal/agentclient"
+	"vps-node/internal/agentstate"
 	"vps-node/internal/agentupdate"
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
@@ -74,6 +75,9 @@ func agentServerIDFrom(ctx context.Context) int64 {
 }
 
 type heartbeatRequest struct {
+	Activity   *agentstate.Activity   `json:"activity"`
+	Instance   string                 `json:"instance"`
+	Stopped    bool                   `json:"stopped"`
 	HopStatus  *agentclient.HopStatus `json:"hy2_status"`
 	Version    string                 `json:"version"`
 	CPUPercent *float64               `json:"cpu_percent"`
@@ -125,6 +129,10 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if len(req.Instance) > 64 || (req.Activity != nil && !validActivity(*req.Activity)) {
+		writeErr(w, errValidation("invalid agent activity"))
+		return
+	}
 	version := strings.TrimSpace(req.Version)
 	if version == "" || len(version) > maxVersionLength {
 		writeErr(w, errValidation("version must be 1-64 characters"))
@@ -164,17 +172,17 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.repo.RecordHeartbeat(r.Context(), agentID, serverID, version,
 		*req.CPUPercent, *req.MemoryPercent, *req.DiskPercent, *req.UptimeSeconds, seenAt,
-		observedIP(r, req.ReportedIP), observedIPv6Update(req.ReportedIPv6, req.ReportedIPv6ProbeFailed), truncateUTF8Bytes(req.LastApplyError, maxLastApplyErrorBytes)); err != nil {
+		observedIP(r, req.ReportedIP), observedIPv6Update(req.ReportedIPv6, req.ReportedIPv6ProbeFailed), truncateUTF8Bytes(req.LastApplyError, maxLastApplyErrorBytes), repo.HeartbeatSample{Instance: req.Instance, Activity: req.Activity, OfflineAfter: offlineAfter}); err != nil {
 		writeErr(w, err)
 		return
 	}
 	if !serverDisabled {
 		h.hopping.set(serverID, req.HopStatus)
-		h.configReports.record(serverID, generation, req)
 	} else {
 		h.hopping.set(serverID, nil)
-		h.configReports.forget(serverID)
+		h.live.forget(serverID)
 	}
+	h.configReports.record(serverID, generation, req)
 	if serverStatusFlipped(beforeStatus, afterStatus) {
 		h.events.publish()
 	}
@@ -208,6 +216,9 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{
 		"ok":                         true,
+		"live":                       !serverDisabled,
+		"disabled":                   serverDisabled,
+		"generation":                 generation,
 		"server_id":                  serverID,
 		"server_revision":            revision,
 		"heartbeat_interval_seconds": h.agentHeartbeatIntervalSeconds,

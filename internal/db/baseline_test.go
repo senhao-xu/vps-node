@@ -99,6 +99,20 @@ func TestRejectUnsupportedSchemaWithoutWrites(test *testing.T) {
 	}
 }
 
+func TestUpgradeOriginal35AddsLocalMonitoring(t *testing.T) {
+	database := openTestDB(t)
+	execute(t, database, `DROP TABLE server_samples; DROP TABLE node_tests;
+		INSERT INTO servers(id,name,created_at,updated_at) VALUES(1,'original',1,1)`)
+	for range 2 {
+		if err := database.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectNumber(t, database, `SELECT COUNT(*) FROM servers WHERE name='original'`, 1)
+	expectNumber(t, database, `SELECT COUNT(*) FROM server_samples`, 0)
+	expectNumber(t, database, `SELECT COUNT(*) FROM node_tests`, 0)
+}
+
 func TestCurrentSchemaKeepsIdentitiesAndAccounting(test *testing.T) {
 	database := openTestDB(test)
 	execute(test, database, `

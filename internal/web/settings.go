@@ -29,6 +29,7 @@ func validateSubscribeURLs(raw string) error {
 }
 
 type settingsUpdateRequest struct {
+	PublicStatus                *bool               `json:"public_status"`
 	RetentionAggregateDays      optInt64            `json:"retention_aggregate_days"`
 	RetentionVisitDays          optInt64            `json:"retention_visit_days"`
 	RetentionVisitAggregateDays optInt64            `json:"retention_visit_aggregate_days"`
@@ -112,6 +113,9 @@ func (h *Handler) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		}
 		updates[settingOfflineDestination] = value
 		updates[settingOfflineDelivered] = ""
+	}
+	if req.PublicStatus != nil {
+		updates[settingPublicStatus] = strconv.FormatBool(*req.PublicStatus)
 	}
 	if req.CollectionVisits != nil {
 		updates[settingCollectionVisits] = strconv.FormatBool(*req.CollectionVisits)

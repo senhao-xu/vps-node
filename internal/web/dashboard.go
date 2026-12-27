@@ -34,8 +34,14 @@ func (h *Handler) dashboardSnapshot(ctx context.Context) (dashboardDTO, error) {
 	if err != nil {
 		return dashboardDTO{}, err
 	}
-	servers, err := h.repo.CountServerStates(ctx, now.Add(-h.offlineAfter(ctx)))
+	cutoff := now.Add(-h.offlineAfter(ctx))
+	servers, err := h.repo.CountServerStates(ctx, cutoff)
 	if err != nil {
+		return dashboardDTO{}, err
+	}
+	var nodesOnline int64
+	if err := h.db.QueryRowContext(ctx, `SELECT count(*) FROM nodes n JOIN servers s ON s.id=n.server_id
+ WHERE n.status='active' AND s.status!='disabled' AND s.last_seen_at>=? AND s.last_apply_error=''`, cutoff.Unix()).Scan(&nodesOnline); err != nil {
 		return dashboardDTO{}, err
 	}
 	nodesTotal, err := h.repo.CountNodesTotal(ctx)
@@ -53,17 +59,19 @@ func (h *Handler) dashboardSnapshot(ctx context.Context) (dashboardDTO, error) {
 	}
 
 	return dashboardDTO{
-		UsersTotal:        usersTotal,
-		UsersOnline:       usersOnline,
-		ServersTotal:      servers.Total,
-		ServersOnline:     servers.Online,
-		ServersOffline:    servers.Offline,
-		ServersDisabled:   servers.Disabled,
-		ServersPending:    servers.Pending,
-		NodesTotal:        nodesTotal,
-		GroupsTotal:       groupsTotal,
-		TrafficTodayBytes: up + down,
-		DevicesCurrent:    devicesCurrent,
+		UsersTotal:         usersTotal,
+		UsersOnline:        usersOnline,
+		ServersTotal:       servers.Total,
+		ServersOnline:      servers.Online,
+		ServersOffline:     servers.Offline,
+		ServersDisabled:    servers.Disabled,
+		ServersPending:     servers.Pending,
+		NodesTotal:         nodesTotal,
+		NodesOnline:        nodesOnline,
+		ConnectionsCurrent: h.live.total(),
+		GroupsTotal:        groupsTotal,
+		TrafficTodayBytes:  up + down,
+		DevicesCurrent:     devicesCurrent,
 	}, nil
 }
 
@@ -137,7 +145,7 @@ func (h *Handler) handleDashboardUserTraffic(w http.ResponseWriter, r *http.Requ
 		item := dashboardUserTrafficItemDTO{
 			UserID:         u.ID,
 			Username:       u.Username,
-			Status:         u.Status,
+			Status:         u.EffectiveStatus(time.Now()),
 			TransferEnable: u.TransferEnable,
 			Nodes:          nodesByUser[u.ID],
 		}

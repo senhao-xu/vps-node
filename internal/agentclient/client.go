@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"vps-node/internal/agentstate"
 	"vps-node/internal/agentupdate"
 )
 
@@ -95,10 +96,13 @@ type HopStatus struct {
 }
 
 type HeartbeatRequest struct {
-	HopStatus    *HopStatus          `json:"hy2_status,omitempty"`
-	UpdateArch   string              `json:"update_arch,omitempty"`
-	UpdateStatus *agentupdate.Status `json:"update_status,omitempty"`
-	Version      string              `json:"version"`
+	Activity     *agentstate.Activity `json:"activity,omitempty"`
+	Stopped      bool                 `json:"stopped,omitempty"`
+	Instance     string               `json:"instance,omitempty"`
+	HopStatus    *HopStatus           `json:"hy2_status,omitempty"`
+	UpdateArch   string               `json:"update_arch,omitempty"`
+	UpdateStatus *agentupdate.Status  `json:"update_status,omitempty"`
+	Version      string               `json:"version"`
 	// Digest identifies the Agent code (deploy/agent-digest.sh); omitted by
 	// builds without one.
 	Digest         string  `json:"digest,omitempty"`
@@ -125,6 +129,9 @@ type HeartbeatRequest struct {
 }
 
 type HeartbeatResponse struct {
+	Live                     bool        `json:"live"`
+	Disabled                 bool        `json:"disabled"`
+	Generation               string      `json:"generation"`
 	Update                   *UpdateTask `json:"update,omitempty"`
 	OK                       bool        `json:"ok"`
 	ServerID                 int64       `json:"server_id"`
@@ -323,6 +330,12 @@ type DetectionResultRequest struct {
 type DetectionResultAck struct {
 	Accepted bool   `json:"accepted"`
 	RunState string `json:"run_state"`
+}
+
+func (c *Client) Live(ctx context.Context, report agentstate.LiveReport) (agentstate.LiveCommands, error) {
+	var out agentstate.LiveCommands
+	err := c.do(ctx, http.MethodPost, "/api/agent/live", nil, report, &out)
+	return out, err
 }
 
 func (c *Client) Heartbeat(ctx context.Context, req HeartbeatRequest) (*HeartbeatResponse, error) {

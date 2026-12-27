@@ -237,6 +237,10 @@ async function saveStatus(enabled: boolean) {
   try {
     const updated = await updateUser(targetId, { status: next })
     if (targetId !== props.user.id) return
+    if (updated.status === 'expired') {
+      statusDraft.value = 'disabled'
+      error.value = '用户已过期，请延长有效期'
+    }
     emit('updated', updated)
   } catch (err) {
     if (targetId !== props.user.id) return

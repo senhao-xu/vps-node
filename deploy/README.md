@@ -98,6 +98,8 @@ For unattended setup, provide `PANEL_ADMIN_PASSWORD` or YAML `admin.password` be
 
 **Upgrades:** Back up the database and keep the same Compose project name, `panel-data` volume, reverse proxy settings and any explicitly supplied `PANEL_APP_KEY` or YAML `app_key`. External keys are not automatically saved to the database. Dropping or changing one can make existing secrets unreadable. The minimal [quick start](../README.md#quick-start) does not forward overrides and is for new installations only.
 
+This build automatically adds local `server_samples` and `node_tests` tables to an intact 0035 database. Portable backups still use 0035. Restore clears monitoring history, test results and schedules and switches public status off. Older builds with strict schema checks reject the added tables. To roll back, use the pre-upgrade database with its matching binary. Upgrade the Agent on each server for confirmed proxy shutdown, live controls and speed tests.
+
 This release initializes blank databases at **0035**. Existing databases and backup snapshots must use schema **0035**. Before changing versions, take a consistent SQLite backup (or stop the panel and copy the entire data volume), and save any external key separately. The panel rejects incomplete schemas and other versions. If refused, go back to the matching panel version and original data. Do not edit `schema_migrations` or delete the volume to bypass the check.
 
 ## Full backup and restore

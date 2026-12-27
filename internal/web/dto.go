@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"vps-node/internal/agentclient"
+	"vps-node/internal/agentstate"
 	"vps-node/internal/repo"
 )
 
@@ -65,7 +66,7 @@ func toUserDTO(u repo.User, nodeCount int64) userDTO {
 		ID:               u.ID,
 		UUID:             u.UUID,
 		Username:         u.Username,
-		Status:           u.Status,
+		Status:           u.EffectiveStatus(time.Now()),
 		TransferEnable:   u.TransferEnable,
 		U:                u.U,
 		D:                u.D,
@@ -210,10 +211,12 @@ type agentInfoDTO struct {
 	ID          int64   `json:"id"`
 	Version     string  `json:"version"`
 	LastSeenAt  *string `json:"last_seen_at"`
-	ConnectedAt string  `json:"connected_at"`
+	ConnectedAt *string `json:"connected_at"`
 }
 
 type serverDTO struct {
+	AgentStopped         bool                   `json:"agent_stopped"`
+	Activity             *agentstate.Activity   `json:"activity,omitempty"`
 	HopBackend           string                 `json:"hy2_backend,omitempty"`
 	HopStatus            *agentclient.HopStatus `json:"hy2_status,omitempty"`
 	ID                   int64                  `json:"id"`
@@ -349,17 +352,19 @@ type trafficSeriesDTO struct {
 }
 
 type dashboardDTO struct {
-	UsersTotal        int64 `json:"users_total"`
-	UsersOnline       int64 `json:"users_online"`
-	ServersTotal      int64 `json:"servers_total"`
-	ServersOnline     int64 `json:"servers_online"`
-	ServersOffline    int64 `json:"servers_offline"`
-	ServersDisabled   int64 `json:"servers_disabled"`
-	ServersPending    int64 `json:"servers_pending"`
-	NodesTotal        int64 `json:"nodes_total"`
-	GroupsTotal       int64 `json:"groups_total"`
-	TrafficTodayBytes int64 `json:"traffic_today_bytes"`
-	DevicesCurrent    int64 `json:"devices_current"`
+	UsersTotal         int64 `json:"users_total"`
+	UsersOnline        int64 `json:"users_online"`
+	ServersTotal       int64 `json:"servers_total"`
+	ServersOnline      int64 `json:"servers_online"`
+	ServersOffline     int64 `json:"servers_offline"`
+	ServersDisabled    int64 `json:"servers_disabled"`
+	ServersPending     int64 `json:"servers_pending"`
+	NodesOnline        int64 `json:"nodes_online"`
+	ConnectionsCurrent int   `json:"connections_current"`
+	NodesTotal         int64 `json:"nodes_total"`
+	GroupsTotal        int64 `json:"groups_total"`
+	TrafficTodayBytes  int64 `json:"traffic_today_bytes"`
+	DevicesCurrent     int64 `json:"devices_current"`
 }
 
 type dashboardUserNodeTrafficDTO struct {
@@ -442,6 +447,7 @@ type topHostDTO struct {
 }
 
 type settingsDTO struct {
+	PublicStatus                bool   `json:"public_status"`
 	RetentionAggregateDays      int    `json:"retention_aggregate_days"`
 	RetentionVisitDays          int    `json:"retention_visit_days"`
 	RetentionVisitAggregateDays int    `json:"retention_visit_aggregate_days"`

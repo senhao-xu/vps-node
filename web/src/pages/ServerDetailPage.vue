@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import ConfigStatus from '@/components/ConfigStatus.vue'
+import LiveConnections from '@/components/LiveConnections.vue'
+import ServerMonitor from '@/components/server-detail/ServerMonitor.vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Globe2,
+  Activity,
+  Cable,
   KeyRound,
   LayoutDashboard,
   Pencil,
@@ -38,7 +43,7 @@ import { regionCode } from '@/utils/avatar'
 import { formatRelative } from '@/utils/format'
 import { serverStatusInfo } from '@/utils/labels'
 
-type ServerTab = 'overview' | 'nodes' | 'agent' | 'detect' | 'activity'
+type ServerTab = 'monitor' | 'connections' | 'overview' | 'nodes' | 'agent' | 'detect' | 'activity'
 
 const route = useRoute()
 const router = useRouter()
@@ -99,6 +104,8 @@ const nodeStatusUpdatingId = ref<number | null>(null)
 const tabs = computed(() => [
   { key: 'overview' as ServerTab, label: '概览', icon: LayoutDashboard, count: null },
   { key: 'nodes' as ServerTab, label: '节点', icon: Waypoints, count: server.value?.nodes.length ?? 0 },
+  { key: 'monitor' as ServerTab, label: '运行监控', icon: Activity, count: null },
+  { key: 'connections' as ServerTab, label: '实时连接', icon: Cable, count: null },
   { key: 'agent' as ServerTab, label: 'Agent', icon: KeyRound, count: null },
   { key: 'detect' as ServerTab, label: '线路检测', icon: Radar, count: null },
   { key: 'activity' as ServerTab, label: '访问活动', icon: Globe2, count: null },
@@ -114,7 +121,7 @@ function selectTab(tab: ServerTab) {
 
 function syncTabFromQuery() {
   const raw = route.query.tab
-  if (raw === 'nodes' || raw === 'agent' || raw === 'detect' || raw === 'activity') {
+  if (raw === 'monitor' || raw === 'connections' || raw === 'nodes' || raw === 'agent' || raw === 'detect' || raw === 'activity') {
     activeTab.value = raw
   } else {
     activeTab.value = 'overview'
@@ -129,7 +136,7 @@ async function toggleStatus() {
   error.value = ''
   try {
     await updateServer(current.id, { status: next })
-    toast.show(next === 'active' ? '服务器已启用' : '服务器已禁用')
+    toast.show(next === 'active' ? '服务器已启用' : '已请求停用，等待 Agent 确认')
     await load()
   } catch (err) {
     error.value = errorMessage(err)
@@ -235,7 +242,12 @@ watch(
   },
 )
 
+let refreshTimer: number
+onUnmounted(() => window.clearInterval(refreshTimer))
 onMounted(() => {
+  refreshTimer = window.setInterval(() => {
+    if (!document.hidden && !error.value && !loading.value && !statusUpdating.value && !showEdit.value && !showBilling.value && !rotatingAgentKey.value) void load()
+  }, 10000)
   syncTabFromQuery()
   void load().then(() => {
     void loadAgentKey()
@@ -334,6 +346,10 @@ onMounted(() => {
     </div>
 
     <template v-else-if="server">
+      <ConfigStatus
+        :server="server"
+        detail
+      />
       <!-- Agent-reported config apply failure (heartbeat field, empty = healthy). -->
       <div
         v-if="server.last_apply_error"
@@ -399,6 +415,16 @@ onMounted(() => {
         @remove="deleteNodeTarget = $event"
       />
 
+      <ServerMonitor
+        v-else-if="activeTab === 'monitor'"
+        :key="server.id"
+        :server="server"
+      />
+      <LiveConnections
+        v-else-if="activeTab === 'connections'"
+        :key="server.id"
+        :server-id="server.id"
+      />
       <!-- Tab: Agent -->
       <ServerDetailAgent
         v-else-if="activeTab === 'agent'"

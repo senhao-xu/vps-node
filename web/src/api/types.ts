@@ -274,7 +274,21 @@ export type AgentUpdate = {
 export type AgentUpdateRequest = { ids: number[]; target_version: string }
 export type AgentUpdateResult = { queued: number; skipped: number }
 
+export type Activity = {
+  tcp: number
+  udp: number
+  network?: { tx: number; rx: number; load: number }
+}
+
 export type Server = ServerRef & {
+  activity?: Activity
+  revision: number
+  applied_revision: number | null
+  agent_stopped: boolean
+  config_status: 'applied' | 'disabled' | 'offline' | 'pending' | 'unknown' | 'apply_error' | 'sync_error'
+  last_sync_at: number
+  last_sync_error: string
+  config_generation_mismatch: boolean
   hy2_backend: Hy2Backend
   notes: string
   public_visible: boolean
@@ -315,11 +329,10 @@ export type AgentInfo = {
   id: number
   version: string
   last_seen_at: string | null
-  connected_at: string
+  connected_at: string | null
 }
 
 export type ServerDetail = Server & {
-  revision: number
   agent: AgentInfo | null
   nodes: NodeBrief[]
   hy2_rules?: Hy2Rule[]
@@ -341,6 +354,8 @@ export type Dashboard = {
   servers_disabled: number
   servers_pending: number
   nodes_total: number
+  nodes_online: number
+  connections_current: number
   groups_total: number
   traffic_today_bytes: number
   devices_current: number
@@ -402,6 +417,7 @@ export type OfflineNotificationInput =
   | { channel: 'telegram'; bot_token: string; chat_id: string }
 
 export type Settings = {
+  public_status: boolean
   retention_aggregate_days: number
   retention_visit_days: number
   retention_visit_aggregate_days: number

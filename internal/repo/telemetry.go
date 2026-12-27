@@ -19,6 +19,24 @@ type UserTrafficDelta struct {
 	D int64
 }
 
+func (r *Repo) AuthorizedUsernames(ctx context.Context, serverID int64) (map[UserNodePair]string, error) {
+	rows, err := r.DB.QueryContext(ctx, `SELECT un.user_id,un.node_id,u.username FROM `+effectiveUserNodesByServerSQL()+` un JOIN users u ON u.id=un.user_id`, serverID, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	users := make(map[UserNodePair]string)
+	for rows.Next() {
+		var pair UserNodePair
+		var username string
+		if err := rows.Scan(&pair.UserID, &pair.NodeID, &username); err != nil {
+			return nil, err
+		}
+		users[pair] = username
+	}
+	return users, rows.Err()
+}
+
 func (r *Repo) ListUserNodePairsByServer(ctx context.Context, serverID int64) ([]UserNodePair, error) {
 	rows, err := r.DB.QueryContext(ctx,
 		`SELECT un.user_id, un.node_id FROM `+effectiveUserNodesByServerSQL()+` un

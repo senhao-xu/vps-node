@@ -3,7 +3,6 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, RefreshCw } from 'lucide-vue-next'
 import { getDashboardTraffic } from '@/api/dashboard'
-import { listNodes } from '@/api/nodes'
 import type { TrafficQueryParams } from '@/api/types'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import ServerFormDialog from '@/components/ServerFormDialog.vue'
@@ -17,7 +16,6 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import type { RankListItem } from '@/components/RankList.vue'
 import { useDashboardMetrics } from '@/composables/useDashboardMetrics'
 import { useServerFleet } from '@/composables/useServerFleet'
-import { useSnapshot } from '@/composables/useSnapshot'
 import { useUserTraffic } from '@/composables/useUserTraffic'
 import { useAuthStore } from '@/stores/auth'
 import { useOverviewStore } from '@/stores/overview'
@@ -71,29 +69,7 @@ const {
   loadUsersSnapshot,
 } = useServerFleet()
 
-const { metrics: baseMetrics } = useDashboardMetrics()
-
-// The metrics loader keeps old counts on failure without reporting the outcome.
-// Load this pair once here so it participates in the dashboard refresh result.
-const { data: counts, status: countsStatus, load: loadNodeCounts } = useSnapshot(async () => {
-  const [active, all] = await Promise.all([
-    listNodes({ status: 'active', page: 1, pageSize: 1 }),
-    listNodes({ page: 1, pageSize: 1 }),
-  ])
-  return { active: active.total, total: all.total }
-})
-
-const metrics = computed(() => baseMetrics.value.map(item => {
-  if (item.key !== 'nodes') return item
-  const failed = countsStatus.value === 'stale' || countsStatus.value === 'unavailable'
-  return {
-    ...item,
-    value: counts.value?.active ?? (failed ? '—' : '…'),
-    subValue: counts.value ? `/ ${counts.value.total}` : undefined,
-    hint: failed ? (counts.value ? '刷新失败，显示上次数据' : '节点统计加载失败') : item.hint,
-    tone: failed ? 'warning' as const : item.tone,
-  }
-}))
+const { metrics } = useDashboardMetrics()
 
 const greeting = computed(() => {
   const hr = new Date().getHours()
@@ -110,7 +86,7 @@ const headerSubtitle = computed(() => {
 })
 
 const retryNeeded = computed(() => overview.error || serversError.value || usersError.value ||
-  trafficError.value || countsStatus.value === 'stale' || countsStatus.value === 'unavailable')
+  trafficError.value)
 
 watch(
   () => overview.error,
@@ -138,7 +114,6 @@ async function refreshDashboard() {
       用户流量: loadTraffic(),
       流量趋势: trendCardRef.value?.refresh(),
       服务器: loadServers(),
-      节点统计: loadNodeCounts(),
       用户: loadUsersSnapshot(),
     }
     const results = await Promise.allSettled(Object.values(requests))
@@ -169,7 +144,6 @@ function handleServerCreated(id: number) {
 onMounted(() => {
   void loadTraffic()
   void loadServers()
-  void loadNodeCounts()
   void loadUsersSnapshot()
 })
 

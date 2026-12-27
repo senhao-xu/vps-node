@@ -30,6 +30,7 @@ import UserDetailBasic from '@/components/user/UserDetailBasic.vue'
 import UserDetailExpiry from '@/components/user/UserDetailExpiry.vue'
 import UserDetailLimits from '@/components/user/UserDetailLimits.vue'
 import UserDetailTraffic from '@/components/user/UserDetailTraffic.vue'
+import LiveConnections from '@/components/LiveConnections.vue'
 import UserDevices from '@/components/user/UserDevices.vue'
 import UserGroupAuth from '@/components/user/UserGroupAuth.vue'
 import UserNodeAuth from '@/components/user/UserNodeAuth.vue'
@@ -196,8 +197,11 @@ async function toggleUserStatus() {
   statusUpdating.value = true
   error.value = ''
   try {
-    user.value = await updateUser(current.id, { status: next })
-    toast.show(next === 'active' ? '用户已启用' : '用户已禁用')
+    const updated = await updateUser(current.id, { status: next })
+    if (current.id !== user.value?.id) return
+    user.value = updated
+    if (updated.status === 'expired') toast.show('用户已过期，请延长有效期')
+    else toast.show(next === 'active' ? '用户已启用' : '用户已禁用')
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -340,6 +344,10 @@ onMounted(() => {
         :group-custom-node-entries="groupCustomNodeEntries"
         @saved="onNodesSaved"
         @resynced="onNodesResynced"
+      />
+      <LiveConnections
+        :key="`connections-${user.id}`"
+        :user-id="user.id"
       />
       <UserDevices
         :user-id="user.id"

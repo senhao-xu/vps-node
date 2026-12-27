@@ -175,7 +175,7 @@ const allOptions = computed<PaletteOption[]>(() => {
       icon: Waypoints,
       run: () => {
         emit('close')
-        void router.push(`/nodes?q=${encodeURIComponent(n.name)}`)
+        void router.push(`/nodes/${n.id}`)
       },
     })
   }

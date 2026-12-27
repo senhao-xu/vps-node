@@ -126,6 +126,66 @@ func newTestLoop(t *testing.T, client *agentclient.Client, kernel Kernel, state 
 	})
 }
 
+func TestDisableStopsKernelAndResumesWithFullConfig(t *testing.T) {
+	var disabled, stopped bool
+	var status int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/agent/heartbeat" {
+			var hb agentclient.HeartbeatRequest
+			if err := json.NewDecoder(r.Body).Decode(&hb); err != nil {
+				t.Error(err)
+			}
+			stopped = hb.Stopped && hb.AppliedRevision == nil && hb.LastSyncError == ""
+			_ = json.NewEncoder(w).Encode(agentclient.HeartbeatResponse{OK: true, ServerRevision: 5, Disabled: disabled})
+			return
+		}
+		if disabled {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":{"code":"forbidden","message":"disabled"}}`)
+			return
+		}
+		if status != 0 {
+			w.WriteHeader(status)
+			return
+		}
+		if r.URL.Query().Has("version") {
+			t.Error("expected a full configuration poll")
+		}
+		_, _ = io.WriteString(w, `{"status":"updated","revision":5,"config":{"singbox":{"inbounds":[]}}}`)
+	}))
+	defer srv.Close()
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel := &stubKernel{}
+	loop := newTestLoop(t, client, kernel, nil)
+	loop.hops.sync = func(context.Context, int64, agentclient.HopConfig) agentclient.HopStatus {
+		return agentclient.HopStatus{}
+	}
+	loop.syncPass(t.Context())
+	status = http.StatusBadRequest
+	loop.syncPass(t.Context())
+	if kernel.stopped || loop.state.AppliedRevision != 5 {
+		t.Fatal("ordinary poll failure stopped the running proxy")
+	}
+	disabled = true
+	loop.syncPass(t.Context())
+	loop.syncPass(t.Context())
+	if _, err := loop.heartbeatPass(t.Context(), nil); err != nil || !stopped || !kernel.stopped {
+		t.Fatalf("missing stop acknowledgement: %+v, %v", loop.state, err)
+	}
+	disabled, status = false, 0
+	syncRequested := false
+	if _, err := loop.heartbeatPass(t.Context(), func() { syncRequested = true }); err != nil || !syncRequested {
+		t.Fatalf("missing resume signal: %v", err)
+	}
+	loop.syncPass(t.Context())
+	if loop.stopped || kernel.startCount() != 2 || loop.state.AppliedRevision != 5 || loop.forceApply {
+		t.Fatalf("resume failed: %+v", loop.state)
+	}
+}
+
 func TestSyncPassForcesApplyOnStartup(t *testing.T) {
 	const revision = 5
 	var mu sync.Mutex

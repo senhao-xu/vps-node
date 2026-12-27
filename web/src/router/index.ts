@@ -14,6 +14,24 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: [
     {
+      path: '/status',
+      name: 'status',
+      component: () => import('@/pages/StatusPage.vue'),
+      meta: { public: true, title: '服务状态' },
+    },
+    {
+      path: '/connections',
+      name: 'connections',
+      component: () => import('@/pages/ConnectionsPage.vue'),
+      meta: { title: '实时连接' },
+    },
+    {
+      path: '/nodes/:id',
+      name: 'node-detail',
+      component: () => import('@/pages/NodeDetailPage.vue'),
+      meta: { title: '节点详情', parentTitle: '节点', parentPath: '/nodes' },
+    },
+    {
       path: '/login',
       name: 'login',
       component: () => import('@/pages/LoginPage.vue'),

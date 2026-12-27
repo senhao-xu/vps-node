@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfigStatus from '@/components/ConfigStatus.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -263,7 +264,16 @@ let unmounted = false
 
 function onVisibilityChange() {
   clearTimeout(updateTimer)
-  if (!document.hidden && !loading.value && (awaitingUpdateList || updatingCount.value)) void load()
+  if (!document.hidden && !loading.value) void load()
+}
+
+function scheduleRefresh() {
+  if (document.hidden || unmounted) return
+  if (awaitingUpdateList || updatingCount.value) {
+    updateTimer = setTimeout(load, 5000)
+  } else if (items.value.some(s => s.activity || s.config_status === 'pending' || (s.status === 'disabled' && !s.agent_stopped))) {
+    updateTimer = setTimeout(load, 10000)
+  }
 }
 
 async function load() {
@@ -286,9 +296,7 @@ async function load() {
   } finally {
     if (seq === loadSeq) {
       loading.value = false
-      if (!document.hidden && (awaitingUpdateList || updatingCount.value)) {
-        updateTimer = setTimeout(load, 5000)
-      }
+      scheduleRefresh()
     }
   }
 }
@@ -521,6 +529,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <ConfigStatus :server="srv" />
           <AgentUpdateStatus
             :server="srv"
             @update="requestUpdate([srv])"
@@ -559,6 +568,13 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div
+            v-if="srv.activity?.network"
+            class="gauge-l num"
+          >
+            <span>↑ {{ formatBytes(srv.activity.network.tx) }}/s</span>
+            <span>↓ {{ formatBytes(srv.activity.network.rx) }}/s</span>
+          </div>
           <div class="srv-traffic">
             <div class="gauge-l">
               <span>本月流量 · {{ accountingLabel(srv) }}</span>
@@ -651,7 +667,7 @@ onBeforeUnmount(() => {
         :columns="columns"
         :rows="filteredItems"
         :row-key="(row) => row.id"
-        :loading="loading"
+        :loading="loading && !items.length"
         :total-count="totalCount"
         draggable
         clickable
@@ -700,6 +716,7 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <template #cell-agent="{ row }">
+          <ConfigStatus :server="row" />
           <AgentUpdateStatus
             :server="row"
             @update="requestUpdate([row])"
@@ -784,6 +801,10 @@ onBeforeUnmount(() => {
             <small class="num text-secondary">
               {{ formatBytes(row.monthly_used_bytes) }} / {{ row.traffic_limit_bytes ? formatBytes(row.traffic_limit_bytes) : '不限' }}
             </small>
+            <small
+              v-if="row.activity?.network"
+              class="num"
+            >↑ {{ formatBytes(row.activity.network.tx) }}/s ↓ {{ formatBytes(row.activity.network.rx) }}/s</small>
           </div>
         </template>
         <template #cell-nodes="{ row }">

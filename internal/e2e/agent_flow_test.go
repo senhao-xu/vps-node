@@ -210,4 +210,20 @@ func TestAgentEndToEndFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("heartbeat with old token: %v", err)
 	}
+
+	for _, status := range []string{"disabled", "active"} {
+		env.do("PUT", "/api/servers/1", map[string]string{"status": status}, cookie)
+		loop.SyncOnce(t.Context())
+		if err := loop.HeartbeatOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		_, detail := env.do("GET", "/api/servers/1", nil, cookie)
+		if status == "disabled" {
+			if detail["agent_stopped"] != true || detail["config_status"] != "disabled" || detail["applied_revision"] != nil {
+				t.Fatalf("missing stop acknowledgement: %v", detail)
+			}
+		} else if detail["agent_stopped"] != false || detail["config_status"] != "applied" || detail["revision"] != detail["applied_revision"] || kernel.started != 2 {
+			t.Fatalf("failed to resume and confirm new revision: %v", detail)
+		}
+	}
 }

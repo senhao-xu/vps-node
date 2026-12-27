@@ -20,6 +20,13 @@ Browser ──▶ Panel (Web UI + REST API + SQLite)
 - **Telemetry & Billing** — Real-time CPU/memory/disk heartbeats, global/server/user traffic trend charts, online device tracking, per-connection visit logs with per-site traffic stats (top hosts by count or bytes), and server billing with monthly bandwidth accounting.
 - **Line Detections** — On-demand Agent probes for IP quality (4 geo/ASN sources), streaming & AI unlock (Netflix, Disney+, YouTube Premium, ChatGPT, Claude, Gemini), and carrier back-route analysis (mtr TCP probes + Team Cymru/DoH batch ASN resolution: CN2 GIA / CTGGIA / 163, 9929 / 4837 / 10099, CMIN2 / CMI Basic / CMI; invisible paths are marked as such).
 
+## Operations and monitoring
+
+- Upgrade the Agent to enable live connection management, link rates, speed tests and confirmed shutdown. Disabling a server stops its proxy while the Agent keeps sending heartbeats. Re-enabling it requests a full configuration.
+- Open `/connections` or a server, node or user detail page to inspect and disconnect sessions. Details cover the newest 1,000 connections per server. Totals include all tracked connections.
+- Server monitoring shows one hour, one day or seven days of history with heartbeat availability and outages. Node details support authorization, traffic history and manual or scheduled 4 MiB Cloudflare downloads through the node's routing policy. ICMP loss measures the server's direct path.
+- The public `/status` page defaults to off. Review server names and visibility before enabling it in Settings.
+
 ## Quick Start
 
 For a **new installation**, save the following as `compose.yaml`. You only need Docker and Docker Compose v2, not a repository checkout or an `.env` file.

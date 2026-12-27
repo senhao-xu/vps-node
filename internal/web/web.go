@@ -23,6 +23,7 @@ import (
 )
 
 const (
+	settingPublicStatus            = "local.public_status"
 	settingRetentionAggregate      = "retention.aggregate_days"
 	settingServerOfflineAfter      = "server.offline_after_seconds"
 	settingCollectionVisits        = "collection.visits"
@@ -119,6 +120,7 @@ type Handler struct {
 
 	publicIPRefresh    publicIPRefreshTracker
 	configReports      configReports
+	live               liveStore
 	agentUpdates       *agentUpdates
 	subCache           *subscriptionCache
 	customFetch        customFetchGroup
@@ -195,6 +197,7 @@ func New(o Options) (http.Handler, error) {
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/public/status", h.handlePublicStatus)
 	mux.HandleFunc("GET /api/setup/status", h.handleSetupStatus)
 	mux.Handle("POST /api/setup/initialize", adminauth.SameOrigin(http.HandlerFunc(h.handleInitialize)))
 	mux.HandleFunc("GET /install-agent.sh", handleAgentInstaller)
@@ -254,6 +257,7 @@ func intervalSeconds(d time.Duration, fallback int) int {
 }
 
 func (h *Handler) registerAgentRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/agent/live", h.requireAgent(h.handleLiveReport))
 	mux.HandleFunc("POST /api/agent/heartbeat", h.requireAgent(h.handleAgentHeartbeat))
 	mux.HandleFunc("GET /api/agent/config", h.requireAgent(h.handleAgentConfig))
 	mux.HandleFunc("POST /api/agent/traffic", h.requireAgent(h.handleAgentTraffic))
@@ -306,6 +310,13 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/visits", h.requireAdmin(h.handleVisitList))
 	mux.HandleFunc("GET /api/visits/top", h.requireAdmin(h.handleVisitTop))
 
+	mux.HandleFunc("GET /api/connections", h.requireAdmin(h.handleConnections))
+	mux.HandleFunc("POST /api/connections/close", h.requireAdmin(h.handleCloseConnections))
+	mux.HandleFunc("GET /api/servers/{id}/monitor", h.requireAdmin(h.handleMonitor))
+	mux.HandleFunc("GET /api/nodes/{id}/traffic", h.requireAdmin(h.handleNodeTraffic))
+	mux.HandleFunc("GET /api/nodes/{id}/speed", h.requireAdmin(h.handleSpeed))
+	mux.HandleFunc("POST /api/nodes/{id}/speed", h.requireAdmin(h.handleSpeed))
+	mux.HandleFunc("PUT /api/nodes/{id}/speed", h.requireAdmin(h.handleSpeed))
 	mux.HandleFunc("GET /api/nodes", h.requireAdmin(h.handleNodeList))
 	mux.HandleFunc("POST /api/nodes", h.requireAdmin(h.handleNodeCreate))
 	mux.HandleFunc("POST /api/nodes/reality-keypair", h.requireAdmin(h.handleRealityKeypairGenerate))
@@ -460,6 +471,7 @@ func settingsFromMap(raw map[string]string) settingsDTO {
 		RetentionAggregateDays:      settingInt(raw, settingRetentionAggregate, 90, 1),
 		RetentionVisitDays:          settingInt(raw, settingRetentionVisit, 30, 1),
 		RetentionVisitAggregateDays: settingInt(raw, settingRetentionVisitAggregate, 90, 1),
+		PublicStatus:                settingBool(raw, settingPublicStatus, false),
 		CollectionVisits:            settingBool(raw, settingCollectionVisits, true),
 		ServerOfflineAfterSeconds:   settingInt(raw, settingServerOfflineAfter, 60, 1),
 		OfflineNotificationChannel:  offlineChannel(raw[settingOfflineDestination]),

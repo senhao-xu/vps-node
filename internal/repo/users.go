@@ -31,6 +31,13 @@ type User struct {
 	TrafficSource    string
 }
 
+func (u User) EffectiveStatus(now time.Time) string {
+	if u.Status == UserStatusActive && u.ExpiresAt != nil && !u.ExpiresAt.After(now) {
+		return UserStatusExpired
+	}
+	return u.Status
+}
+
 func (u User) UsedBytes() int64 {
 	return u.U + u.D
 }
@@ -159,7 +166,14 @@ func (r *Repo) ListUsers(ctx context.Context, f UserFilter) ([]User, int64, erro
 		where = append(where, "(uuid = ? OR token_hash = ? OR username = ?)")
 		args = append(args, f.Query, tokenHash, f.Query)
 	}
-	if f.Status != "" {
+	if f.Status == UserStatusExpired {
+		where = append(where, "(status = 'expired' OR (status = 'active' AND expires_at <= ?))")
+		args = append(args, r.CurrentTime().Unix())
+	} else if f.Status != "" {
+		if f.Status == UserStatusActive {
+			where = append(where, "(expires_at IS NULL OR expires_at > ?)")
+			args = append(args, r.CurrentTime().Unix())
+		}
 		where = append(where, "status = ?")
 		args = append(args, f.Status)
 	}

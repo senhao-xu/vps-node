@@ -464,6 +464,7 @@ func (handler *Handler) replaceBusinessData(ctx context.Context, snapshot *backu
 	handler.publicIPRefresh = publicIPRefreshTracker{}
 	handler.agentUpdates.reset()
 	handler.hopping.clear()
+	handler.live.reset()
 	handler.subCache = newSubscriptionCache(handler.subCache.now)
 	repo.BumpContentEpoch()
 	return path, nil

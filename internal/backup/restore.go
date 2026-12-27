@@ -98,6 +98,10 @@ func finalize(ctx context.Context, transaction *sql.Tx, appKey []byte, manifest 
 	if previous >= math.MaxInt64-1 {
 		return ErrInvalid
 	}
+	// A restore can bring in servers whose visibility was set on a different panel.
+	if _, err := transaction.ExecContext(ctx, `DELETE FROM settings WHERE key='local.public_status'`); err != nil {
+		return err
+	}
 	// Older agents only compare numeric revisions. Move them past ordinary
 	// edits made on the source panel since the snapshot was taken.
 	revisionFloor := max(previous+1, time.Now().UnixMicro())

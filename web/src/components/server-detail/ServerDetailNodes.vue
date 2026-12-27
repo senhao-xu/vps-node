@@ -60,7 +60,9 @@ function routingLabel(row: NodeBrief): string {
     >
       <template #cell-name="{ row }">
         <div class="node-name-col">
-          <strong>{{ row.name }}</strong>
+          <RouterLink :to="`/nodes/${row.id}`">
+            <strong>{{ row.name }}</strong>
+          </RouterLink>
           <span
             v-if="routingLabel(row)"
             class="chain-meta"

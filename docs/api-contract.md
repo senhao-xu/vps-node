@@ -6,20 +6,20 @@ Single source of truth for Panel Admin API, Panel Agent API, and the Vue fronten
 
 - Base URL: Panel origin, e.g. `https://panel.example.com`.
 - All request and response bodies are JSON (`Content-Type: application/json`).
-- All timestamps are RFC3339 UTC strings, e.g. `2026-09-20T10:00:00Z`.
+- Timestamps use RFC3339 UTC strings such as `2026-09-20T10:00:00Z` unless a field specifies Unix seconds.
 - All byte counters are non-negative integers (bytes).
 - Unknown fields are ignored; unknown enum values are rejected with `invalid_request`.
-- IDs are 64-bit integers serialized as JSON numbers. User, server and node IDs are never reused after deletion; their sequences must account for both live IDs and retained historical IDs.
+- Resource IDs are 64-bit integers serialized as JSON numbers. Live connection IDs and speed task IDs are opaque strings. User, server and node IDs are never reused after deletion; their sequences must account for both live IDs and retained historical IDs.
 
 ## Auth Scopes
 
 | Scope  | Mechanism                                              | Applies to      |
 | ------ | ------------------------------------------------------ | --------------- |
-| admin  | HttpOnly session cookie `panel_session`, SameSite=Lax  | `/api/admin/*`, `/api/users/*`, `/api/groups/*`, `/api/servers/*`, `/api/nodes/*`, `/api/custom-nodes/*`, `/api/visits`, `/api/dashboard`, `/api/events`, `/api/settings` |
+| admin  | HttpOnly session cookie `panel_session`, SameSite=Lax  | `/api/admin/*`, `/api/users/*`, `/api/groups/*`, `/api/servers/*`, `/api/nodes/*`, `/api/custom-nodes/*`, `/api/connections`, `/api/connections/close`, `/api/visits`, `/api/dashboard`, `/api/events`, `/api/settings` |
 | agent  | `Authorization: Bearer <agent_key>`                    | `/api/agent/*`  |
 
 - Admin and Agent APIs share no middleware and no token space.
-- Protected requests without credentials return `401` with error code `unauthorized`. Login and the two first-run endpoints below require no session.
+- Protected requests without credentials return `401` with error code `unauthorized`. Login, first-run setup and the optional public status page allow anonymous requests.
 - Admin sessions expire and are refreshed by activity; logout invalidates the session. The `panel_session` cookie is persistent (`Max-Age` = session TTL) and is re-issued on every authenticated response, so it survives browser restarts and slides with the server-side expiry.
 
 ## Error Envelope
@@ -60,6 +60,10 @@ List endpoints accept `?page=` (default 1) and `?page_size=` (default 20, max 10
 A user is **eligible** for a node iff `status = active` AND `expires_at > now` AND (`transfer_enable = 0` OR (`u` + `d`) < `transfer_enable`). Only eligible users authorized on the node's server are included in agent payloads.
 
 ---
+
+## GET /api/public/status
+
+The public `/status` page reads this endpoint without a session. It returns `404` while `public_status` is off. When enabled it returns `{at, items}` with the panel's Unix time in seconds and visible, enabled servers only. Each item exposes `name`, `region`, `status`, `uptime` in seconds, `availability` as a 24-hour percentage and `latency_ms` from the latest successful HTTPS probe of an active node in the last day. Availability and latency can be null. The response uses `Cache-Control: no-store`.
 
 # Admin API
 
@@ -141,6 +145,8 @@ Response `200`: paginated list of:
   "created_at": "2026-01-01T00:00:00Z"
 }
 ```
+
+User responses and `status` filters treat active users whose `expires_at` has passed as expired. Disabled accounts retain their disabled status. Extending an expired account's validity restores access subject to its other limits.
 
 `username` is required, globally unique, 1–64 chars from `[A-Za-z0-9_.-]`. `token` is never listed. `transfer_enable = 0` means unlimited. `used_bytes` is a derived convenience equal to `u + d`. `speed_limit` is in Mbps (`0` = unlimited). `device_limit` bounds distinct concurrent source IPs per user (`0` = unlimited). `online_count` reflects the current distinct source IPs reported by agents; `last_online_at` is the most recent report time. `node_count` is the count of effective authorized nodes (`direct ∪ group`). `group_ids` lists the permission group IDs the user belongs to (at most one).
 
@@ -334,7 +340,7 @@ Response `200`:
 { "items": [ { "node_id": 1, "server_id": 1, "ip": "1.2.3.4", "online": 3, "last_seen_at": "..." } ] }
 ```
 
-Rows are the current source IPs a user is connected from per `(user, node)`, as last reported by agents. `online` on each row is the live connection count the agent reported for that `(user, node)` (it is identical across the IP rows of the same pair). `online_count` on the user DTO equals the number of **distinct** source IPs across these rows, so one client IP connected through several nodes counts once.
+Rows are the current source IPs a user is connected from per `(user, node)`, as last reported by agents. Updated Agents report `online` separately for each `(user, node, IP)`. Older Agents report one count per user/node pair, repeated across its IPs. `online_count` on the user DTO equals the number of **distinct** source IPs across these rows, so one client IP connected through several nodes counts once.
 
 ### GET /api/users/:id/traffic
 
@@ -411,6 +417,16 @@ Rows whose `dest_host` is an IP inside a built-in service range (see the Visit D
 
 The merge is approximate: it only combines the top 200 aggregated rows (the repository limit) before `limit` is applied, so an IP of the service that ranks below that cut-off is not folded into the merged row. This endpoint does not filter by `service`: a known key has no effect on the ranking, and an unknown key → `400 invalid_request`.
 
+## Live connections
+
+### GET /api/connections
+
+Optional positive `server_id`, `node_id` and `user_id` filters restrict the response. Reading starts or renews a 15-second request for detail on the relevant online servers. The response contains `items` plus counts of servers `waiting` for a snapshot, `unavailable` for live reporting and `truncated` at 1,000 entries. Sessions include `id`, `server_id`, `server`, `node_id`, `node`, `user_id`, `username`, `ip`, `network`, `host`, `port`, `started`, `active`, `upload`, `download` and `closing`. Times are Unix seconds and byte counters are cumulative for that connection. The host and port are hidden when visit collection is disabled.
+
+### POST /api/connections/close
+
+Send `{"items":[{"server_id":1,"id":"<session ID>"}]}` with 1–10,000 selections. The panel queues only IDs in a recent snapshot from that server. The `202` response contains `queued`. Each command expires after 15 seconds. Clients may reconnect with new IDs.
+
 ## Servers
 
 ### GET /api/servers
@@ -456,6 +472,8 @@ Response `200`: paginated list of:
 }
 ```
 
+Server DTOs include `revision`, nullable `applied_revision`, `config_generation_mismatch`, `last_sync_at` (Unix seconds or zero), `last_sync_error`, `agent_stopped` and `config_status`. States are `unknown`, `offline`, `pending`, `applied`, `sync_error`, `apply_error` and `disabled`. A disabled server with `agent_stopped: true` has acknowledged the stop. Recent live reports add `activity` with `tcp`, `udp` and optional `network` carrying `tx` and `rx` in bytes/s and one-minute `load`.
+
 `panel_version` is the serving panel's build version (injected at build time); `"dev"` or an empty string means the version is unknown. It is present on every server DTO (list, detail, create, update).
 
 `agent_outdated` is true when the server's Agent runs other Agent code than this panel build. Both binaries embed a digest of the Agent code (`deploy/agent-digest.sh`: everything compiled into panel-agent plus `go.mod`/`go.sum`) and the Agent reports it as heartbeat `digest`; the panel compares the two instead of the version strings, so an Agent image that was not rebuilt for a panel-only release is not outdated although its `agent_version` differs from `panel_version`. Agents that do not report a digest are compared by build version, as before. The flag is `false` for a panel with an unknown build version (`"dev"`/empty) and until the Agent's first heartbeat in the current panel process.
@@ -474,7 +492,7 @@ Admin only. `{ "ids": [1, 2], "target_version": "v1.2.3" }` confirms the panel b
 
 Server creation and updates accept `hy2_backend` with values `auto` (default), `nftables`, `iptables`, or `manual`. Changing it bumps the server revision. Manual mode leaves forwarding to the administrator for all nodes on this server. Server responses and the server reference in node details include the backend and optional `hy2_status` from the latest heartbeat. Server details also return the expected `hy2_rules` when present.
 
-All inventory fields are optional. Empty IP, IPv6 and region mean unspecified; zero traffic limit means unlimited; empty expiry means no expiry. Price is stored in minor currency units. `billing_cycle` is one of `monthly`, `quarterly`, `semiannual`, `yearly`, or `one_time`. `traffic_accounting` is `max` or `sum`, and `traffic_reset_day` is `1..31` with short months clamped to their last day. `traffic_used_bytes` is a read-only lifetime counter. Monthly fields are computed from durable daily totals in the active UTC billing window. Detailed traffic retention and row caps do not reduce these totals. Upgrade backfills available history; traffic already purged before the upgrade cannot be recovered. Lists are ordered by `sort_order`, then id. `public_visible` and `offline_notify` persist preferences for future public-page and notification integrations. `last_apply_error` is the most recent config-apply failure message reported by the agent's heartbeat; empty string means the last apply succeeded.
+All inventory fields are optional. Empty IP, IPv6 and region mean unspecified; zero traffic limit means unlimited; empty expiry means no expiry. Price is stored in minor currency units. `billing_cycle` is one of `monthly`, `quarterly`, `semiannual`, `yearly`, or `one_time`. `traffic_accounting` is `max` or `sum`, and `traffic_reset_day` is `1..31` with short months clamped to their last day. `traffic_used_bytes` is a read-only lifetime counter. Monthly fields are computed from durable daily totals in the active UTC billing window. Detailed traffic retention and row caps do not reduce these totals. Upgrade backfills available history; traffic already purged before the upgrade cannot be recovered. Lists are ordered by `sort_order`, then id. `public_visible` controls inclusion on the public page and `offline_notify` opts the server into configured offline notifications. `last_apply_error` is the most recent config-apply failure message reported by the agent's heartbeat; empty string means the last apply succeeded.
 
 Response `201`: server DTO plus `agent_key`, the plaintext Agent Key issued automatically on creation. `status` starts as `active`. The key uses the same mechanism as `POST /api/servers/:id/agent-key` and can be read back via `GET /api/servers/:id/agent-key`. No server revision is bumped (identity is not runtime config).
 
@@ -487,6 +505,12 @@ Body: `{ "ids": [2, 1, 3] }`, containing every current server id exactly once in
 Response `200`: server DTO plus `revision`, `agent: { id, version, last_seen_at, connected_at }`, `nodes: [node DTO]` and `public_ip_refreshed_at`. The DTO also carries `panel_version` (see [GET /api/servers](#get-apiservers)).
 
 `public_ip_refreshed_at` is an RFC3339 UTC timestamp with nanosecond precision (e.g. `2026-09-20T10:00:00.123456789Z`), or `null` until the agent reports a completed on-demand refresh (see [POST /api/servers/:id/public-ip/refresh](#post-apiserversidpublic-iprefresh)) in the current panel process. It is kept in panel memory and returns to `null` after a panel restart. Detail only: the list endpoint does not include it.
+
+The Agent's `connected_at` records the first observed heartbeat in its current continuous session. A process change or gap exceeding the offline threshold starts a new session. The value is null before the first sample.
+
+### GET /api/servers/:id/monitor
+
+`range` accepts `1h`, `24h` (default) and `7d`, using 1-minute, 10-minute and hourly averages respectively. Returns `from`, `to`, `points`, `availability` and `outages`. A point includes `at`, `cpu`, `memory`, `disk`, `load`, `tx`, `rx`, `tcp` and `udp`. Optional metrics may be null. A heartbeat covers the following offline threshold. Availability is the covered percentage of the observed window and is null before any measurable interval. Outages use `start` and `end` in Unix seconds. Local samples have seven-day retention.
 
 ### GET /api/servers/:id/visits
 
@@ -502,7 +526,7 @@ Traffic totals and bucketed series for one server (same shape and query as [GET 
 { "name": "HK-01", "status": "active" }
 ```
 
-Response `200`: server DTO. Setting `status: "disabled"` stops config sync for that server.
+Response `200`: server DTO. Setting `status: "disabled"` makes the config endpoint return `403 forbidden`. Updated Agents stop the proxy, clear managed forwarding and continue heartbeats. Re-enabling the server triggers a full config poll.
 
 `PUT /api/servers/:id` also accepts partial updates to `notes`, `public_visible`, `offline_notify`, `ip`, `ipv6`, `region`, `traffic_accounting`, `traffic_reset_day`, `price_cents`, `price_currency`, `billing_cycle`, `traffic_limit_bytes`, and `expires_at` (RFC3339; empty string clears it). Inventory changes are persisted with the server and returned in list/detail responses.
 
@@ -626,6 +650,16 @@ Submit the private key through `POST /api/nodes` when creating a VLESS Reality n
 ### GET /api/nodes/:id
 
 Response `200`: node DTO plus `user_count`, `online_users`, `server: { id, name }`, and `settings` — the node's public `protocol_settings` object (`{}` when unset). `settings` echoes only public configuration; secret material (vless `private_key`, TLS `certificate`/`private_key`, server `password`) is encrypted at rest and never echoed. Note that hysteria2 `obfs.password` is a public setting and is included. List endpoints (`GET /api/nodes`, user-scoped node lists) never include `settings`.
+
+### GET /api/nodes/:id/traffic
+
+Accepts the same time and bucket parameters as `GET /api/dashboard/traffic` and returns the traffic series for this node across all users.
+
+### GET, POST, PUT /api/nodes/:id/speed
+
+GET reads the current test. POST queues an immediate test on an enabled node with a live Agent. Duplicate requests return `409`. PUT saves `{"interval_hours":6}`. Valid values are 0 (manual only) through 168. All return `state` (`idle`, `queued`, `running`, `timeout` or `done`), `interval_hours`, `next_at`, `started_at`, `finished_at` in Unix seconds (zero when unset) and the optional latest `result`. A manual request expires after five minutes in the queue. A claimed task expires after 60 seconds.
+
+The result contains `id`, average `latency_ms` for successful HTTPS probes, `failures` out of five, `bytes_per_second` for a 4 MiB download and optional `error`. HTTPS uses the live inbound's routing policy to reach Cloudflare. Optional `icmp_lost` counts lost replies out of five direct IPv4 ICMP probes to 1.1.1.1. The Agent omits this field if it cannot send the probes.
 
 ### PUT /api/nodes/:id
 
@@ -939,13 +973,15 @@ Response `200`:
   "servers_total": 18,
   "servers_online": 17,
   "nodes_total": 64,
+  "nodes_online": 60,
+  "connections_current": 345,
   "groups_total": 5,
   "traffic_today_bytes": 98765432100,
   "devices_current": 456
 }
 ```
 
-`users_online` = distinct users with a current device report. `devices_current` = online devices, counted as distinct `(user_id, source IP)` pairs so one client IP connected through several of a user's nodes counts once (the same basis as each user's `online_count`). `servers_online` = servers with heartbeat within the offline threshold. Heartbeat is the only liveness source; traffic/device reports never mark a server online.
+`nodes_online` counts enabled nodes on online servers with an empty `last_apply_error`. `connections_current` sums TCP and UDP counts from live reports received within 15 seconds. `users_online` = distinct users with a current device report. `devices_current` = online devices, counted as distinct `(user_id, source IP)` pairs so one client IP connected through several of a user's nodes counts once (the same basis as each user's `online_count`). `servers_online` = servers with heartbeat within the offline threshold. Heartbeat is the only liveness source; traffic/device reports never mark a server online.
 
 ### GET /api/events (SSE)
 
@@ -1018,6 +1054,7 @@ Response `200`:
   "retention_visit_days": 30,
   "retention_visit_aggregate_days": 90,
   "collection_visits": true,
+  "public_status": false,
   "server_offline_after_seconds": 60
 }
 ```
@@ -1025,6 +1062,8 @@ Response `200`:
 ### PUT /api/settings
 
 Partial update of the same fields. Response `200`: settings DTO.
+
+`public_status` controls anonymous access to `/api/public/status`. Restoring a backup resets it to false and clears local monitoring samples, test schedules and results.
 
 `collection_visits` is the global visited-sites collection switch (default `true`); when
 disabled the panel stops storing new visits and answers agent visit reports with
@@ -1195,6 +1234,14 @@ Panel stores `last_seen_at`, metrics and version, and marks the server online. A
 
 Optional Docker heartbeat request extensions: `update_arch` (`amd64`/`arm64`) and `update_status: {task_id,state}`. Old clients omit them. Only the matching authenticated server and current task can advance the status. A response can include `update: {task_id,manifest:{version,arch,size,sha256,signature}}`. The ID is 32 hex characters. Redelivery before download is idempotent. The Agent verifies the signed target against `panel_version` and its own architecture; the standalone version field is never a command. It reports `success` only after a successful heartbeat and startup configuration apply (for revision zero with no configuration, an authenticated `current` response suffices). Failed downloads report `failed`; failed trials report `rolled_back` from the restored program.
 
+Additional heartbeat fields include a per-process `instance`, `stopped`, `activity`, `applied_revision`, `applied_generation`, `last_sync_at` and `last_sync_error`. The response provides `disabled`, `generation` and `live`. A disabled server keeps the heartbeat channel open.
+
+## POST /api/agent/live
+
+When `live` is true the Agent sends `generation`, `tcp`, `udp`, optional `network`, `busy` and optional test `result` every four seconds. A generation mismatch returns `409`. The response includes `watch`, `targets`, optional `close` IDs and optionally one `test` with `id` and inbound `tag`. Only the assigned server can complete the task. The Agent uses fixed measurement destinations.
+
+While `watch` is true, include `connections` with the newest 1,000 sessions, or an empty array to clear a snapshot. Each entry uses the fields of `GET /api/connections` except the names, `server_id` and `closing`, which the panel supplies. Include destinations only when both `targets` and local visit collection are enabled. Activity totals cover all sessions.
+
 ## GET /api/agent/update/{taskID}
 
 Agent bearer required. Only the current assigned task in its download phase can retrieve `200 application/gzip` (no HTTP content encoding); disabled/inactive server → `403`, missing or foreign task → `404`. The body is a single gzip member, not an archive. The expanded executable size and SHA-256 must match the Ed25519-signed manifest. Both compressed and expanded data are bounded at 128 MiB. Never follow redirects or accept server-supplied commands, filesystem paths or download URLs.
@@ -1283,7 +1330,8 @@ Idempotent device snapshot report for the agent's server. Body:
   "batch_seq": 17,
   "recorded_at": "2026-09-20T10:20:00Z",
   "devices": [
-    { "user_id": 1001, "node_id": 1, "ips": ["1.2.3.4", "5.6.7.8"], "online": 3 }
+    { "user_id": 1001, "node_id": 1, "ips": ["1.2.3.4"], "online": 2 },
+    { "user_id": 1001, "node_id": 1, "ips": ["5.6.7.8"], "online": 1 }
   ]
 }
 ```
@@ -1294,7 +1342,7 @@ Response `200`:
 { "accepted": true, "batch_seq": 17, "devices": 2 }
 ```
 
-`devices` is the complete current set for the agent's server. Inside one transaction the panel upserts the reported rows and deletes that server's `online_devices` rows whose `last_seen_at` is older than `recorded_at`, then refreshes each affected user's `online_count`/`last_online_at`. A snapshot larger than the per-request cap may be split into several requests provided every request carries the same `recorded_at`; a batch with a later `recorded_at` prunes devices absent from the new snapshot. `user_id`/`node_id` must belong to the agent's server → otherwise `422 validation` and nothing is applied. `ips` is the list of distinct source IPs currently connected for that `(user, node)`; `online` is the live connection count for that `(user, node)`, stored on each of its IP rows and returned by `GET /api/users/:id/devices`. Duplicate `batch_seq` is a no-op returning the original count. `devices` in the response is the number of `(user, node, ip)` rows inserted or refreshed by that batch.
+`devices` is the complete current set for the agent's server. Inside one transaction the panel upserts the reported rows and deletes that server's `online_devices` rows whose `last_seen_at` is older than `recorded_at`, then refreshes each affected user's `online_count`/`last_online_at`. A snapshot larger than the per-request cap may be split into several requests provided every request carries the same `recorded_at`; a batch with a later `recorded_at` prunes devices absent from the new snapshot. `user_id`/`node_id` must belong to the agent's server → otherwise `422 validation` and nothing is applied. Updated Agents send one source address in `ips` per entry and its own connection count in `online`. Legacy multi-IP entries store their shared count on each IP row. Duplicate `batch_seq` is a no-op returning the original count. `devices` in the response is the number of `(user, node, ip)` rows inserted or refreshed by that batch.
 
 ## POST /api/agent/visits
 

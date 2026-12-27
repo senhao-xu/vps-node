@@ -28,7 +28,7 @@ const sections: Array<{ key: SectionKey; label: string; icon: LucideIcon }> = [
   { key: 'retention', label: '数据保留', icon: Database },
   { key: 'subscribe', label: '订阅分发', icon: Globe },
   { key: 'template', label: '订阅模板', icon: FileCode2 },
-  { key: 'freshness', label: '离线判定与通知', icon: Radio },
+  { key: 'freshness', label: '状态页与离线通知', icon: Radio },
   { key: 'warp', label: 'WARP 账户', icon: Shield },
   { key: 'backup', label: '数据备份', icon: DatabaseBackup },
   { key: 'account', label: '账号安全', icon: KeyRound },
@@ -41,6 +41,7 @@ const form = reactive<Settings>({
   retention_visit_days: 30,
   retention_visit_aggregate_days: 90,
   collection_visits: true,
+  public_status: false,
   server_offline_after_seconds: 60,
   offline_notification_channel: 'off',
   subscribe_urls: '',
@@ -229,6 +230,7 @@ async function save() {
       retention_visit_days: form.retention_visit_days,
       retention_visit_aggregate_days: form.retention_visit_aggregate_days,
       collection_visits: form.collection_visits,
+      public_status: form.public_status,
       server_offline_after_seconds: form.server_offline_after_seconds,
       subscribe_urls: form.subscribe_urls,
       subscribe_path: form.subscribe_path,
@@ -309,7 +311,7 @@ onMounted(() => {
             数据保留
           </h2>
           <p class="sec-desc">
-            超出保留期的数据会被每日清理任务自动删除
+            超出保留期的数据会被每日清理任务自动删除，服务器监控保留 7 天
           </p>
 
           <div class="row-3">
@@ -547,6 +549,26 @@ onMounted(() => {
             <p class="form-help">
               范围 10–86400 秒；建议设为 Agent 心跳间隔的 3–6 倍
             </p>
+          </div>
+
+          <div class="toggle-row">
+            <div>
+              <span class="toggle-row-label">公开状态页</span>
+              <p class="form-help">
+                开启后，任何人均可查看已勾选「公开显示」的服务器名称、地区、在线状态、运行时间、在线率和最近测速延迟。服务器默认勾选，请先核对名称和公开范围。
+                <RouterLink
+                  v-if="snapshot?.public_status"
+                  to="/status"
+                  target="_blank"
+                >
+                  查看状态页 ↗
+                </RouterLink>
+              </p>
+            </div>
+            <ToggleSwitch
+              v-model="form.public_status"
+              label="公开状态页"
+            />
           </div>
 
           <div class="sec-divider" />

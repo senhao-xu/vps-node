@@ -2,6 +2,7 @@ package agentruntime
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -66,6 +67,11 @@ type Loop struct {
 	detections *DetectorRegistry
 
 	mu                 sync.Mutex
+	instance           string
+	stopped            bool
+	liveEnabled        bool
+	liveGeneration     string
+	activity           *agentstate.Activity
 	lastSeen           map[kernelsingbox.Pair]kernelsingbox.Traffic
 	pending            map[kernelsingbox.Pair]kernelsingbox.Traffic
 	pairRejects        map[kernelsingbox.Pair]int
@@ -129,6 +135,7 @@ func NewLoop(o LoopOptions) *Loop {
 		o.State = &agentstate.State{}
 	}
 	return &Loop{
+		instance:    rand.Text(),
 		hops:        hopManager{sync: syncHops},
 		cfg:         o.Config,
 		client:      o.Client,
@@ -215,6 +222,7 @@ func (l *Loop) Run(ctx context.Context) error {
 	// before stopping the kernel or flushing the last batches.
 	var worker sync.WaitGroup
 	worker.Go(func() { l.runSyncAndTelemetry(ctx, syncNow) })
+	worker.Go(func() { l.runLive(ctx) })
 	err := l.runHeartbeats(ctx, hbNow, nudge)
 	cancel()
 	worker.Wait()
@@ -406,6 +414,9 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		UptimeSeconds: m.UptimeSeconds,
 	}
 	l.mu.Lock()
+	req.Stopped = l.stopped
+	req.Instance = l.instance
+	req.Activity = l.activity
 	req.LastApplyError = l.lastApplyError
 	req.LastSyncError = l.lastSyncError
 	req.HopStatus = l.hops.status
@@ -456,6 +467,11 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		}
 	}
 	l.mu.Lock()
+	l.liveEnabled = resp.Live && !resp.Disabled
+	if !l.liveEnabled {
+		l.activity = nil
+	}
+	l.liveGeneration = resp.Generation
 	l.publicIPRefreshAckPending = false
 	if l.failedAttempts > 0 && resp.ServerRevision != l.lastFailedRevision {
 		l.lastFailedRevision = 0
@@ -463,7 +479,8 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		l.retryFailedAfter = time.Time{}
 	}
 	inFailedBackoff := l.failedAttempts > 0 && resp.ServerRevision == l.lastFailedRevision && l.nowTime().Before(l.retryFailedAfter)
-	needsSync := resp.ServerRevision > l.state.AppliedRevision && !inFailedBackoff
+	needsConfig := resp.ServerRevision > l.state.AppliedRevision || (resp.Generation != "" && resp.ServerRevision > 0 && resp.Generation != l.state.AppliedGeneration)
+	needsSync := resp.Disabled != l.stopped || (!resp.Disabled && needsConfig && !inFailedBackoff)
 	l.mu.Unlock()
 	if needsSync && nudge != nil {
 		nudge()
@@ -575,6 +592,11 @@ func (l *Loop) syncPass(ctx context.Context) {
 		message := configPollError(err)
 		var apiErr *agentclient.APIError
 		rejected := errors.As(err, &apiErr) && (apiErr.Status == 401 || apiErr.Status == 403)
+		if rejected && apiErr.Status == 403 && apiErr.Code == "forbidden" {
+			l.stopDisabled()
+			l.clearHops(!force || l.hops.desired == nil)
+			return
+		}
 		l.mu.Lock()
 		l.lastSyncError = message
 		if rejected {
@@ -598,6 +620,9 @@ func (l *Loop) syncPass(ctx context.Context) {
 				l.state.AppliedGeneration = resp.Generation
 			}
 			l.state.AppliedRevision = resp.Revision
+			if resp.Revision == 0 {
+				l.stopped = false
+			}
 			l.lastSyncAt = l.nowTime()
 			l.lastSyncError = ""
 		} else {
@@ -677,6 +702,8 @@ func (l *Loop) syncPass(ctx context.Context) {
 	l.mu.Lock()
 	l.lastSeen = map[kernelsingbox.Pair]kernelsingbox.Traffic{}
 	l.lastApplyError = ""
+	resumed := l.stopped
+	l.stopped = false
 	l.forceApply = false
 	l.lastFailedRevision = 0
 	l.failedAttempts = 0
@@ -686,6 +713,9 @@ func (l *Loop) syncPass(ctx context.Context) {
 	l.lastSyncAt = l.nowTime()
 	l.mu.Unlock()
 	l.applyHops(ctx, resp)
+	if resumed && l.nudgeHeartbeat != nil {
+		l.nudgeHeartbeat()
+	}
 	if l.updates != nil && l.updates.Applied(resp.Revision) && l.nudgeHeartbeat != nil {
 		l.nudgeHeartbeat()
 	}
@@ -967,7 +997,10 @@ func buildDeviceBatches(devices []kernelsingbox.Device, base int64, now time.Tim
 		if reports[i].UserID != reports[j].UserID {
 			return reports[i].UserID < reports[j].UserID
 		}
-		return reports[i].NodeID < reports[j].NodeID
+		if reports[i].NodeID != reports[j].NodeID {
+			return reports[i].NodeID < reports[j].NodeID
+		}
+		return strings.Join(reports[i].IPs, ",") < strings.Join(reports[j].IPs, ",")
 	})
 
 	batches := make([]agentclient.DeviceBatch, 0, (len(reports)+maxBatchRecords-1)/maxBatchRecords)

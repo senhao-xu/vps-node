@@ -16,6 +16,9 @@ const SchemaVersion = 35
 //go:embed migrations/0035_baseline.sql
 var baselineSQL string
 
+//go:embed migrations/monitor.sql
+var monitorSQL string
+
 func (database *DB) Migrate(ctx context.Context) error {
 	transaction, err := database.BeginTx(ctx, nil)
 	if err != nil {
@@ -28,7 +31,7 @@ func (database *DB) Migrate(ctx context.Context) error {
 		return fmt.Errorf("read schema: %w", err)
 	}
 	if len(actual) == 0 {
-		if _, err := transaction.ExecContext(ctx, baselineSQL); err != nil {
+		if _, err := transaction.ExecContext(ctx, baselineSQL+monitorSQL); err != nil {
 			return fmt.Errorf("initialize panel database: %w", err)
 		}
 		if _, err := transaction.ExecContext(ctx, `INSERT INTO main.schema_migrations (version, applied_at) VALUES (?, unixepoch())`, SchemaVersion); err != nil {
@@ -40,8 +43,15 @@ func (database *DB) Migrate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load panel baseline: %w", err)
 	}
-	if !maps.Equal(actual, expected) {
-		return fmt.Errorf("unsupported or incomplete panel database: expected schema %04d", SchemaVersion)
+	// Only the exact, unmodified v35 database is eligible for this extension.
+	upgrade := !maps.Equal(actual, expected)
+	if upgrade {
+		legacy := maps.Clone(expected)
+		delete(legacy, "table:server_samples")
+		delete(legacy, "table:node_tests")
+		if !maps.Equal(actual, legacy) {
+			return fmt.Errorf("unsupported or incomplete panel database: expected schema %04d", SchemaVersion)
+		}
 	}
 	var version int64
 	if err := transaction.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM main.schema_migrations`).Scan(&version); err != nil {
@@ -49,6 +59,11 @@ func (database *DB) Migrate(ctx context.Context) error {
 	}
 	if version != SchemaVersion {
 		return fmt.Errorf("unsupported panel database version %d: expected %04d", version, SchemaVersion)
+	}
+	if upgrade {
+		if _, err := transaction.ExecContext(ctx, monitorSQL); err != nil {
+			return fmt.Errorf("add monitoring tables: %w", err)
+		}
 	}
 	return transaction.Commit()
 }
@@ -59,7 +74,7 @@ var baselineSchema = sync.OnceValues(func() (map[string]string, error) {
 		return nil, err
 	}
 	defer reference.Close()
-	if _, err := reference.Exec(baselineSQL); err != nil {
+	if _, err := reference.Exec(baselineSQL + monitorSQL); err != nil {
 		return nil, err
 	}
 	return readSchema(context.Background(), reference)

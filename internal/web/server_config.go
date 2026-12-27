@@ -16,6 +16,7 @@ type configReports struct {
 }
 
 type configReport struct {
+	stopped            bool
 	appliedRevision    *int64
 	generationMismatch bool
 	lastSyncAt         int64
@@ -33,6 +34,7 @@ func (h *Handler) configGeneration(ctx context.Context) (string, error) {
 	reports.mu.Lock()
 	if reports.generation != generation {
 		reports.byServer = nil
+		h.live.reset()
 		reports.generation = generation
 	}
 	reports.mu.Unlock()
@@ -41,6 +43,7 @@ func (h *Handler) configGeneration(ctx context.Context) (string, error) {
 
 func (reports *configReports) record(id int64, generation string, req heartbeatRequest) {
 	report := configReport{
+		stopped:            req.Stopped,
 		appliedRevision:    req.AppliedRevision,
 		generationMismatch: req.AppliedRevision != nil && req.AppliedGeneration != generation,
 		lastSyncAt:         req.LastSyncAt,
@@ -62,18 +65,17 @@ func (reports *configReports) forget(id int64) {
 }
 
 func (reports *configReports) describe(dto *serverDTO) {
-	if dto.Status == repo.ServerStatusDisabled {
-		dto.ConfigStatus = "disabled"
-		return
-	}
 	reports.mu.RLock()
 	report, reported := reports.byServer[dto.ID]
 	reports.mu.RUnlock()
+	dto.AgentStopped = report.stopped
 	dto.AppliedRevision = report.appliedRevision
 	dto.ConfigGenerationMismatch = dto.Revision != 0 && report.generationMismatch
 	dto.LastSyncAt = report.lastSyncAt
 	dto.LastSyncError = report.lastSyncError
 	switch {
+	case dto.Status == repo.ServerStatusDisabled:
+		dto.ConfigStatus = "disabled"
 	case dto.LastSeenAt == nil:
 		dto.ConfigStatus = "unknown"
 	case dto.Status == repo.ServerStatusOffline:
@@ -84,6 +86,8 @@ func (reports *configReports) describe(dto *serverDTO) {
 		dto.ConfigStatus = "apply_error"
 	case dto.LastSyncError != "":
 		dto.ConfigStatus = "sync_error"
+	case report.stopped:
+		dto.ConfigStatus = "pending"
 	case dto.AppliedRevision == nil:
 		dto.ConfigStatus = "unknown"
 	case dto.ConfigGenerationMismatch || *dto.AppliedRevision != dto.Revision:

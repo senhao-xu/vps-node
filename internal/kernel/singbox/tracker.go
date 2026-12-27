@@ -2,6 +2,7 @@ package singbox
 
 import (
 	"context"
+	"crypto/rand"
 	"io"
 	"net"
 	"strconv"
@@ -101,6 +102,9 @@ func waitRateLimit(ctx context.Context, limiter *rate.Limiter, n int64) {
 
 type connEntry struct {
 	id          uint64
+	key         string
+	closeConn   func() error
+	lastActive  atomic.Int64
 	userID      int64
 	nodeID      int64
 	ip          string
@@ -119,12 +123,14 @@ type connEntry struct {
 }
 
 func (e *connEntry) addUpload(n int64) {
+	e.lastActive.Store(time.Now().Unix())
 	e.upload.Add(n)
 	e.pairUp.Add(n)
 	waitRateLimit(e.ctx, e.upLimit, n)
 }
 
 func (e *connEntry) addDownload(n int64) {
+	e.lastActive.Store(time.Now().Unix())
 	e.download.Add(n)
 	e.pairDown.Add(n)
 	waitRateLimit(e.ctx, e.downLimit, n)
@@ -249,6 +255,7 @@ func (t *ConnTracker) entry(metadata adapter.InboundContext) (*connEntry, admiss
 	}
 	e := &connEntry{
 		id:          t.nextID,
+		key:         rand.Text(),
 		userID:      userID,
 		nodeID:      nodeID,
 		ip:          ip,
@@ -413,11 +420,13 @@ func (t *ConnTracker) RoutedConnection(_ context.Context, conn net.Conn, metadat
 	if status != admissionTracked {
 		return conn
 	}
-	return &trackedConn{
+	tracked := &trackedConn{
 		ExtendedConn: singbufio.NewExtendedConn(conn),
 		entry:        e,
 		tracker:      t,
 	}
+	t.attach(e, tracked.Close)
+	return tracked
 }
 
 func (t *ConnTracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
@@ -429,7 +438,9 @@ func (t *ConnTracker) RoutedPacketConnection(_ context.Context, conn N.PacketCon
 	if status != admissionTracked {
 		return conn
 	}
-	return &trackedPacketConn{PacketConn: conn, entry: e, tracker: t}
+	tracked := &trackedPacketConn{PacketConn: conn, entry: e, tracker: t}
+	t.attach(e, tracked.Close)
+	return tracked
 }
 
 func (t *ConnTracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) tun.FlowTracker {
@@ -450,37 +461,20 @@ func (t *ConnTracker) Snapshot() Snapshot {
 		}
 	}
 
-	type aggregate struct {
-		ips    map[string]bool
-		online int
+	type deviceKey struct {
+		Pair
+		ip string
 	}
-	byPair := map[Pair]*aggregate{}
-	order := []Pair{}
+	byIP := make(map[deviceKey]int)
 	for _, e := range t.live {
-		pair := Pair{UserID: e.userID, NodeID: e.nodeID}
-		agg := byPair[pair]
-		if agg == nil {
-			agg = &aggregate{ips: map[string]bool{}}
-			byPair[pair] = agg
-			order = append(order, pair)
-		}
-		agg.online++
-		if e.ip != "" {
-			agg.ips[e.ip] = true
-		}
+		byIP[deviceKey{Pair{e.userID, e.nodeID}, e.ip}]++
 	}
-	for _, pair := range order {
-		agg := byPair[pair]
-		ips := make([]string, 0, len(agg.ips))
-		for ip := range agg.ips {
-			ips = append(ips, ip)
+	for key, count := range byIP {
+		device := Device{UserID: key.UserID, NodeID: key.NodeID, Online: count}
+		if key.ip != "" {
+			device.IPs = []string{key.ip}
 		}
-		snap.Devices = append(snap.Devices, Device{
-			UserID: pair.UserID,
-			NodeID: pair.NodeID,
-			IPs:    ips,
-			Online: agg.online,
-		})
+		snap.Devices = append(snap.Devices, device)
 	}
 	return snap
 }
@@ -527,9 +521,12 @@ func (c *trackedConn) WriteBuffer(buffer *buf.Buffer) error {
 }
 
 func (c *trackedConn) Close() error {
-	c.entry.cancel()
-	err := c.ExtendedConn.Close()
-	c.once.Do(func() { c.tracker.release(c.entry) })
+	var err error
+	c.once.Do(func() {
+		c.entry.cancel()
+		err = c.ExtendedConn.Close()
+		c.tracker.release(c.entry)
+	})
 	return err
 }
 
@@ -571,9 +568,12 @@ func (c *trackedPacketConn) WritePacket(buffer *buf.Buffer, destination M.Socksa
 }
 
 func (c *trackedPacketConn) Close() error {
-	c.entry.cancel()
-	err := c.PacketConn.Close()
-	c.once.Do(func() { c.tracker.release(c.entry) })
+	var err error
+	c.once.Do(func() {
+		c.entry.cancel()
+		err = c.PacketConn.Close()
+		c.tracker.release(c.entry)
+	})
 	return err
 }
 

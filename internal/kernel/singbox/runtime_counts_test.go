@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"testing"
 	"time"
 )
@@ -155,5 +156,46 @@ func TestRuntimeCountsRealTrafficPerUser(t *testing.T) {
 	if !hasIP(device, "127.0.0.1") {
 		t.Fatalf("expected source ip to be tracked, got %+v", snapshot.Devices)
 	}
-	_ = tunnel.Close()
+	report := runtime.Activity(true, true)
+	if report.TCP != 1 || len(report.Connections) != 1 || report.Connections[0].Port != echoPort {
+		t.Fatalf("live snapshot: %+v", report)
+	}
+	session := report.Connections[0]
+	if runtime.Activity(true, false).Connections[0].Host != "" || runtime.Activity(false, true).Connections != nil {
+		t.Fatal("unexpected target or unsolicited detail")
+	}
+
+	// Exercise the actual route used by the speed test against a local target.
+	probe, err := runtime.DialProbe(t.Context(), "http-7", fmt.Sprintf("127.0.0.1:%d", echoPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	_ = probe.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err = probe.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	echo := make([]byte, len(payload))
+	if _, err = io.ReadFull(probe, echo); err != nil || string(echo) != string(payload) {
+		t.Fatalf("probe echo: %q, %v", echo, err)
+	}
+	if runtime.Activity(false, false).TCP != 1 || runtime.Snapshot().Traffic[pair].Upload != want {
+		t.Fatal("probe attributed to subscriber")
+	}
+
+	other := httpProxyTunnel(t, proxyPort, echoPort, "u-1", "p1", payload)
+	defer other.Close()
+	runtime.Disconnect([]string{session.ID})
+	runtime.Disconnect([]string{session.ID})
+	_ = tunnel.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := tunnel.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+		t.Fatalf("selected tunnel did not close: %v", err)
+	}
+	report = runtime.Activity(true, false)
+	if report.TCP != 1 || len(report.Connections) != 1 || report.Connections[0].ID == session.ID {
+		t.Fatalf("unrelated connection should survive: %+v", report)
+	}
+	if got := runtime.Snapshot().Traffic[pair]; got.Upload != 2*want || got.Download != 2*want {
+		t.Fatalf("traffic after disconnect: %+v", got)
+	}
 }

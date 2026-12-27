@@ -68,6 +68,9 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 	}
 	now := time.Now()
 	aggCutoff := now.AddDate(0, 0, -aggDays)
+	if _, err := j.repo.DB.ExecContext(ctx, `DELETE FROM server_samples WHERE at < ?`, now.Add(-7*24*time.Hour).Unix()); err != nil {
+		return err
+	}
 
 	trafficDeleted, err := j.drain(ctx, func(limit int64) (int64, error) {
 		return j.repo.DeleteTrafficRecordsBatch(ctx, aggCutoff, limit)

@@ -3601,6 +3601,56 @@ test('template and guard regression invariants stay intact', () => {
   assert.doesNotMatch(warp, /\.probe-cell \{[^}]*min-width/)
 })
 
+test('online users aggregate visible connections and close only the confirmed selection', async t => {
+  const session = { user_id: 7, username: 'alice', node_id: 2, node: 'node', server: 'server',
+    host: 'example.com', network: 'tcp', upload: 10, download: 15, started: 30, active: 40 }
+  const data = ref({ items: [
+    { ...session, id: 'first', server_id: 3, ip: '192.0.2.1' },
+    { ...session, id: 'second', server_id: 4, ip: '192.0.2.2', started: 10, active: 60 },
+    { ...session, id: 'third', server_id: 5, ip: '192.0.2.3', user_id: 8, username: 'bob' },
+  ] })
+  const posts = []
+  const ui = component(t, 'LiveConnections', {}, {
+    useSnapshot: () => ({ data, load: async () => {} }),
+    usePolling() {},
+    useToastStore: () => ({ show() {} }),
+    request: async (url, options) => {
+      posts.push([url, options.body.items])
+      return { queued: 2 }
+    },
+  }, ['mode', 'query', 'rows', 'pending', 'disconnect'])
+  ui.mode.value = 'users'
+  assert.equal(ui.rows.value.length, 2)
+  const user = ui.rows.value[0]
+  assert.deepEqual([user.upload, user.download, user.started, user.active], [20, 30, 10, 60])
+  ui.pending.value = user.list
+  data.value.items.push({ ...session, id: 'new', ip: '192.0.2.4', server_id: 6 })
+  await ui.disconnect()
+  assert.deepEqual(posts, [['/api/connections/close', [
+    { id: 'first', server_id: 3 }, { id: 'second', server_id: 4 },
+  ]]])
+  ui.query.value = '192.0.2.2'
+  assert.equal(ui.rows.value[0].list.length, 1)
+})
+
+test('a late speed poll cannot replace a newly queued measurement', async t => {
+  const stale = deferred()
+  const ui = component(t, 'NodeSpeed', { nodeId: 17, enabled: true }, {
+    usePolling() {},
+    useToastStore: () => ({ show() {} }),
+    request(url, options) {
+      assert.equal(url, '/api/nodes/17/speed')
+      return options.method === 'GET' ? stale.promise : Promise.resolve({ state: 'queued' })
+    },
+  }, ['update', 'running', 'data'])
+  const poll = ui.update('GET')
+  await ui.update('POST')
+  stale.resolve({ state: 'idle' })
+  await poll
+  assert.equal(ui.data.value.state, 'queued')
+  assert.equal(ui.running.value, true)
+})
+
 function serverDetailKeyPage(t, { getServer, getAgentKey, generateAgentKey }) {
   const { useServerDetailData } = loadModule('composables/useServerDetailData', {
     vue: { ref, onUnmounted: () => {} },
@@ -3614,6 +3664,7 @@ function serverDetailKeyPage(t, { getServer, getAgentKey, generateAgentKey }) {
     useRouter: () => ({}),
     useToastStore: () => ({ show: () => {} }),
     onMounted: () => {},
+    onUnmounted: () => {},
     generateAgentKey,
   }, [
     'server', 'agentKey', 'agentKeyError', 'agentKeyLoading', 'loadAgentKey', 'load',

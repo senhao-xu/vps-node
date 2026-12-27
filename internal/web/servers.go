@@ -153,6 +153,9 @@ func (h *Handler) handleServerCreate(w http.ResponseWriter, r *http.Request) {
 // and whether the server's Agent runs other Agent code than this build.
 func (h *Handler) applyPanelBuild(dto *serverDTO) {
 	dto.HopStatus = h.hopping.get(dto.ID)
+	if dto.Status == repo.ServerStatusActive {
+		dto.Activity = h.live.activity(dto.ID)
+	}
 	dto.PanelVersion = h.panelVersion
 	dto.AgentOutdated = h.agentUpdates.outdated(*dto)
 }
@@ -184,11 +187,16 @@ func (h *Handler) handleServerGet(w http.ResponseWriter, r *http.Request) {
 	var agent *agentInfoDTO
 	if a, err := h.repo.GetAgentByServerID(r.Context(), id); err == nil {
 		agent = &agentInfoDTO{
-			ID:          a.ID,
-			Version:     a.Version,
-			LastSeenAt:  rfc3339Ptr(a.LastSeenAt),
-			ConnectedAt: rfc3339(a.CreatedAt),
+			ID:         a.ID,
+			Version:    a.Version,
+			LastSeenAt: rfc3339Ptr(a.LastSeenAt),
 		}
+		connected, err := h.repo.ConnectedAt(r.Context(), id)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		agent.ConnectedAt = rfc3339Ptr(connected)
 	} else if err != repo.ErrNotFound {
 		writeErr(w, err)
 		return
@@ -212,7 +220,6 @@ func (h *Handler) handleServerGet(w http.ResponseWriter, r *http.Request) {
 		Agent:     agent,
 		Nodes:     h.toNodeDTOs(r.Context(), nodes),
 	}
-	h.applyPanelBuild(&dto.serverDTO)
 	if at, ok := h.publicIPRefresh.refreshedAt(id); ok {
 		refreshedAt := at.UTC().Format(time.RFC3339Nano)
 		dto.PublicIPRefreshedAt = &refreshedAt
@@ -227,6 +234,7 @@ func (h *Handler) handleServerGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	h.applyPanelBuild(&dto.serverDTO)
 	dto.AgentUpdate = h.agentUpdates.describe(dto.serverDTO)
 	httpx.WriteJSON(w, http.StatusOK, dto)
 }
@@ -409,10 +417,13 @@ func (h *Handler) handleServerUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if s.Status != current.Status {
+		h.configReports.forget(id)
+	}
 	if s.Status == repo.ServerStatusDisabled {
 		h.agentUpdates.forget(id)
 		h.hopping.set(id, nil)
-		h.configReports.forget(id)
+		h.live.forget(id)
 	}
 	nodeCounts, err := h.repo.CountNodesByServerIDs(r.Context(), []int64{id})
 	if err != nil {
@@ -452,6 +463,7 @@ func (h *Handler) handleServerDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	h.publicIPRefresh.forget(id)
 	h.configReports.forget(id)
+	h.live.forget(id)
 	h.agentUpdates.forget(id)
 	h.hopping.set(id, nil)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{})
@@ -509,6 +521,7 @@ func (h *Handler) handleServerAgentKeyGenerate(w http.ResponseWriter, r *http.Re
 		return
 	}
 	h.configReports.forget(id)
+	h.live.forget(id)
 	h.agentUpdates.forget(id)
 	h.hopping.set(id, nil)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"agent_key": key})

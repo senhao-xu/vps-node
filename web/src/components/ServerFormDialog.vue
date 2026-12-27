@@ -332,7 +332,7 @@ async function submit() {
         <div class="toggle-row">
           <div class="toggle-row-text">
             <span class="toggle-row-label">公开显示</span>
-            <span class="toggle-row-desc">在公开状态页中展示该服务器</span>
+            <span class="toggle-row-desc">在设置中开启公开状态页后展示该服务器</span>
           </div>
           <ToggleSwitch
             v-model="publicVisible"
@@ -355,7 +355,7 @@ async function submit() {
         >
           <div class="toggle-row-text">
             <span class="toggle-row-label">启用状态</span>
-            <span class="toggle-row-desc">禁用后停止向该服务器同步配置</span>
+            <span class="toggle-row-desc">禁用后 Agent 将停止代理服务，现有连接会中断。请在服务器详情确认停用结果。</span>
           </div>
           <ToggleSwitch
             :model-value="status === 'active'"

@@ -274,8 +274,9 @@ async function toggleStatus(user: User) {
   const next: UserStatus = user.status === 'active' ? 'disabled' : 'active'
   error.value = ''
   try {
-    await updateUser(user.id, { status: next })
-    toast.show(`${user.username} 已${next === 'active' ? '启用' : '禁用'}`)
+    const updated = await updateUser(user.id, { status: next })
+    if (updated.status === 'expired') toast.show('用户已过期，请在用户详情中延长有效期')
+    else toast.show(`${user.username} 已${next === 'active' ? '启用' : '禁用'}`)
     await load()
   } catch (err) {
     error.value = errorMessage(err)

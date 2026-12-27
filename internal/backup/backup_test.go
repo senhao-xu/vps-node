@@ -73,7 +73,7 @@ func TestSnapshotTableCoverage(test *testing.T) {
 		test.Fatal(err)
 	}
 	defer rows.Close()
-	excluded := []string{"admins", "admin_sessions", "schema_migrations", "online_devices"}
+	excluded := []string{"admins", "admin_sessions", "schema_migrations", "online_devices", "server_samples", "node_tests"}
 	for rows.Next() {
 		var name, statement string
 		if err := rows.Scan(&name, &statement); err != nil {
@@ -125,6 +125,10 @@ func TestSnapshotRoundTripAndReExport(test *testing.T) {
 		key := bytes.Repeat([]byte{byte(21 + iteration)}, 32)
 		execute(test, destination, `INSERT INTO settings VALUES('app_key','target',1),('setup_completed','true',1),('subscribe_name','stale',2),('hy2_backend.1','iptables',2);
 			INSERT INTO servers(id,name,created_at,updated_at) VALUES(1,'old',1,1);
+			INSERT INTO settings VALUES('local.public_status','true',1);
+			INSERT INTO server_samples(server_id,at,connected_at,instance,cpu,memory,disk) VALUES(1,2,2,'old',0,0,0);
+			INSERT INTO nodes(id,server_id,name,protocol,port,created_at,updated_at) VALUES(1,1,'old','http',443,1,1);
+			INSERT INTO node_tests(node_id,interval_hours) VALUES(1,24);
 			INSERT INTO server_revisions(server_id,revision,updated_at) VALUES(1,18,1);`)
 		identity, err := Restore(ctx, destination, key, bytes.NewReader(archive), testPassword)
 		if err != nil || !bytes.Equal(identity, initialKey) {
@@ -133,6 +137,9 @@ func TestSnapshotRoundTripAndReExport(test *testing.T) {
 		if _, err := LoadIdentity(ctx, destination, initialKey); !errors.Is(err, secrets.ErrCiphertext) {
 			test.Fatalf("wrong storage key accepted: %v", err)
 		}
+		assertQuery(test, destination, `SELECT COUNT(*) FROM settings WHERE key='local.public_status'`, int64(0))
+		assertQuery(test, destination, `SELECT COUNT(*) FROM server_samples`, int64(0))
+		assertQuery(test, destination, `SELECT COUNT(*) FROM node_tests`, int64(0))
 		assertQuery(test, destination, `SELECT value FROM settings WHERE key='app_key'`, "target")
 		assertQuery(test, destination, `SELECT value FROM settings WHERE key='subscribe_path'`, "test-subscription")
 		assertQuery(test, destination, `SELECT value FROM settings WHERE key='hy2_backend.1'`, "manual")

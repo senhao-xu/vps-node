@@ -67,6 +67,7 @@ const nodeRankItems = computed<RankListItem[]>(() => {
   const topMax = sorted[0]?.[1].total ?? 1
   return sorted.map(([nodeId, entry]) => ({
     key: nodeId,
+    to: `/nodes/${nodeId}`,
     name: entry.name,
     sub: entry.server,
     value: formatBytes(entry.total),

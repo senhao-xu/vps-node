@@ -1,5 +1,6 @@
 import {
   Globe2,
+  Activity,
   Layers,
   LayoutDashboard,
   Link2,
@@ -30,6 +31,7 @@ export const navigationItems: NavigationItem[] = [
   },
   { to: '/servers', label: '服务器', keywords: 'servers fuwuqi', icon: Server },
   { to: '/nodes', label: '节点', keywords: 'nodes jiedian', icon: Waypoints },
+  { to: '/connections', label: '实时连接', keywords: 'connections sessions online 在线用户 会话', icon: Activity },
   { to: '/users', label: '用户', keywords: 'users yonghu', icon: Users },
   {
     to: '/groups',
