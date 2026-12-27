@@ -1096,7 +1096,7 @@ test('TopHostsRank handles zero-byte historical hosts without NaN', t => {
   const ui = component(
     t,
     'TopHostsRank',
-    { items: [zeroHost], metric: 'traffic', rangeDays: 7, layout: 'grid' },
+    { items: [zeroHost], metric: 'traffic', rangeLabel: '近 7 天', layout: 'grid' },
     { exports: {}, formatBytes: v => `${v} B` },
     ['totals', 'barPercent', 'uploadRatio', 'hostShare', 'gridRows'],
   )
@@ -1315,7 +1315,7 @@ test('TopHostsRank labels merged service rows and keeps the placeholder key for 
   const ui = component(
     t,
     'TopHostsRank',
-    { items: [merged, plain], metric: 'traffic', rangeDays: 1, layout: 'list' },
+    { items: [merged, plain], metric: 'traffic', rangeLabel: '当天', layout: 'list' },
     { exports: {}, formatBytes: v => `${v} B` },
     ['displayName', 'memberCount', 'memberTitle', 'hostTooltip', 'isActive'],
   )
@@ -3169,8 +3169,8 @@ test('BackupSection ignores a pre-delete refresh that returns after deletion', a
 test('BackupSection clears only the matching restore notice after successful deletion', async context => {
   const page = component(context, '../pages/SettingsPage', {}, {
     reactive, onMounted() {}, useToastStore: () => ({}), useOverviewStore: () => ({}),
-    DefaultClashMetaTemplate: '',
-    Database: {}, DatabaseBackup: {}, FileCode2: {}, Globe: {}, Radio: {}, Shield: {},
+    DefaultClashMetaTemplate: '', DefaultSingBoxTemplate: '',
+    Database: {}, DatabaseBackup: {}, FileCode2: {}, Globe: {}, KeyRound: {}, Radio: {}, Send: {}, Shield: {},
   }, ['safetyBackup', 'onSafetyDeleted'])
   const name = 'before-restore-ABC.vnbak'
   const path = `/data/backups/${name}`
@@ -3535,7 +3535,8 @@ test('template and guard regression invariants stay intact', () => {
   assert.match(settings, /v-else-if="activeSection === 'freshness'"/)
   assert.match(settings, /<BackupSection\s+v-else-if="activeSection === 'backup'"/)
   assert.match(settings, /@safety-deleted="onSafetyDeleted"/)
-  assert.match(settings, /v-if="activeSection !== 'warp' && activeSection !== 'backup'"/)
+  assert.match(settings, /<AdminPasswordSection\s+v-else-if="activeSection === 'account'"/)
+  assert.match(settings, /v-if="activeSection !== 'warp' && activeSection !== 'backup' && activeSection !== 'account'"/)
   const backup = readFileSync(new URL('../src/components/BackupSection.vue', import.meta.url), 'utf8')
   assert.match(backup, /<ConfirmDialog\s+:open="confirming"[\s\S]*@confirm="restore"[\s\S]*@cancel="!busy && \(confirming = false\)"/)
 
@@ -3660,4 +3661,132 @@ test('a failed Agent Key rotation keeps the last HY2 report', async t => {
   await ui.rotateAgentKey('reset')
   assert.equal(ui.server.value.hy2_status.ipv4, true)
   assert.match(ui.agentKeyError.value, /rotation failed/)
+})
+
+test('UserDetailBasic sing-box deep link explicitly requests flag=sing-box', async t => {
+  const ui = component(t, 'user/UserDetailBasic', {
+    user: { id: 1, username: 'alice', uuid: 'u-1', status: 'active', created_at: '2026-01-01T00:00:00Z' },
+  }, {
+    getUserSubscription: async () => ({ configured: true, url: 'https://panel.example.com/s/tok123' }),
+    createUserSubscription: async () => ({ configured: true, url: null }),
+    rotateUserSubscription: async () => ({ configured: true, url: null }),
+    resetUserToken: async () => ({ token: '' }),
+    updateUser: async () => ({}),
+    toDataURL: async () => 'data:image/png;base64,ok',
+    useCopyFeedback: () => ({ copied: ref(false), copy: async () => {} }),
+    displayUserStatus: () => ({ label: '正常', tone: 'success' }),
+    formatDateTime: s => s,
+  }, ['singBoxSubscriptionUrl', 'singBoxLink'])
+  await tick()
+  assert.equal(ui.singBoxSubscriptionUrl.value, 'https://panel.example.com/s/tok123?flag=sing-box')
+  assert.equal(
+    ui.singBoxLink.value,
+    'sing-box://import-remote-profile?url=https%3A%2F%2Fpanel.example.com%2Fs%2Ftok123%3Fflag%3Dsing-box#alice',
+  )
+})
+
+test('AdminPasswordSection validates inputs, rotates password, clears fields and reconnects SSE', async t => {
+  const calls = []
+  let reconnected = 0
+  const toasts = []
+  const ui = component(t, 'AdminPasswordSection', {}, {
+    changeAdminPassword: async (cur, next) => { calls.push({ cur, next }) },
+    useAuthStore: () => ({ username: 'root' }),
+    useOverviewStore: () => ({ reconnectEvents: () => { reconnected++ } }),
+    useToastStore: () => ({ show: msg => toasts.push(msg) }),
+  }, ['currentPassword', 'newPassword', 'confirmPassword', 'error', 'submit'])
+
+  ui.currentPassword.value = 'old-password-1'
+  ui.newPassword.value = 'short'
+  ui.confirmPassword.value = 'short'
+  await ui.submit()
+  assert.match(ui.error.value, /至少需要 8/)
+  assert.equal(calls.length, 0)
+
+  ui.newPassword.value = 'new-strong-password-1'
+  ui.confirmPassword.value = 'mismatch-password-2'
+  await ui.submit()
+  assert.match(ui.error.value, /不一致/)
+  assert.equal(calls.length, 0)
+
+  ui.confirmPassword.value = 'new-strong-password-1'
+  await ui.submit()
+  assert.equal(ui.error.value, '')
+  assert.deepEqual(calls, [{ cur: 'old-password-1', next: 'new-strong-password-1' }])
+  assert.equal(ui.currentPassword.value, '')
+  assert.equal(ui.newPassword.value, '')
+  assert.equal(ui.confirmPassword.value, '')
+  assert.equal(reconnected, 1)
+  assert.equal(toasts.length, 1)
+})
+
+test('SettingsPage preserves saved offline notification on unrelated edits and gates test button', async t => {
+  const saved = []
+  let tested = 0
+  const baseSettings = {
+    retention_aggregate_days: 90,
+    retention_visit_days: 30,
+    retention_visit_aggregate_days: 90,
+    collection_visits: true,
+    server_offline_after_seconds: 60,
+    offline_notification_channel: 'telegram',
+    subscribe_urls: '',
+    subscribe_path: 's',
+    subscribe_name: '',
+    clash_meta_template: 'mode: rule',
+    sing_box_template: '{"outbounds":[{"type":"direct","tag":"direct"}]}',
+  }
+  const ui = component(t, '../pages/SettingsPage', {}, {
+    reactive, onMounted() {},
+    useToastStore: () => ({ show() {} }),
+    useOverviewStore: () => ({ reconnectEvents() {}, refresh: async () => {} }),
+    getSettings: async () => ({ ...baseSettings }),
+    updateSettings: async payload => {
+      saved.push(payload)
+      const nextChannel = payload.offline_notification ? payload.offline_notification.channel : baseSettings.offline_notification_channel
+      return { ...baseSettings, ...payload, offline_notification_channel: nextChannel }
+    },
+    testOfflineNotification: async () => { tested++; return { ok: true } },
+    DefaultClashMetaTemplate: '', DefaultSingBoxTemplate: '',
+    Database: {}, DatabaseBackup: {}, FileCode2: {}, Globe: {}, KeyRound: {}, Radio: {}, Send: {}, Shield: {},
+  }, [
+    'load', 'save', 'form', 'notifyChannel', 'notifyBotToken', 'notifyChatId',
+    'notificationDirty', 'canTestNotification', 'sendTestNotification', 'error',
+  ])
+
+  await ui.load()
+  assert.equal(ui.notifyChannel.value, 'telegram')
+  assert.equal(ui.notificationDirty.value, false)
+  assert.equal(ui.canTestNotification.value, true)
+
+  // Saving unrelated fields omits offline_notification so saved credentials stay untouched.
+  ui.form.server_offline_after_seconds = 120
+  await ui.save()
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].offline_notification, undefined)
+  assert.equal(saved[0].server_offline_after_seconds, 120)
+
+  // Test button invokes POST endpoint when clean and enabled.
+  await ui.sendTestNotification()
+  assert.equal(tested, 1)
+
+  // Partial Telegram credential edit disables test button and fails validation.
+  ui.notifyBotToken.value = '123456:TOKEN'
+  assert.equal(ui.notificationDirty.value, true)
+  assert.equal(ui.canTestNotification.value, false)
+  await ui.save()
+  assert.match(ui.error.value, /Bot Token 和 Chat ID/)
+  assert.equal(saved.length, 1)
+
+  // Complete Telegram edit submits offline_notification and clears draft secrets.
+  ui.notifyChatId.value = '-100123'
+  await ui.save()
+  assert.equal(saved.length, 2)
+  assert.deepEqual(saved[1].offline_notification, {
+    channel: 'telegram',
+    bot_token: '123456:TOKEN',
+    chat_id: '-100123',
+  })
+  assert.equal(ui.notifyBotToken.value, '')
+  assert.equal(ui.notifyChatId.value, '')
 })

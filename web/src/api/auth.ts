@@ -39,3 +39,10 @@ export async function getAdminMe(): Promise<Admin> {
   const res = await request<AdminEnvelope>('/api/admin/me', { authRedirect: false })
   return res.admin
 }
+
+export async function changeAdminPassword(currentPassword: string, newPassword: string): Promise<void> {
+  await request<{ ok: boolean }>('/api/admin/password', {
+    method: 'PUT',
+    body: { current_password: currentPassword, new_password: newPassword },
+  })
+}

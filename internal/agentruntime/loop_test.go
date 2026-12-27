@@ -1896,3 +1896,18 @@ func TestShutdownFlushReplaysInflightThenSendsFinalTrafficAndVisits(t *testing.T
 		t.Fatalf("unexpected replay or final traffic: %+v", traffic)
 	}
 }
+
+func TestToUserRefsPreservesSpeedAndDeviceLimits(t *testing.T) {
+	refs := toUserRefs([]agentclient.User{{
+		ID:          42,
+		SpeedLimit:  100,
+		DeviceLimit: 3,
+		Nodes:       []agentclient.UserNode{{ID: 7, Protocol: "vless", Port: 443}},
+	}})
+	if len(refs) != 1 {
+		t.Fatalf("expected 1 user ref, got %d", len(refs))
+	}
+	if refs[0].ID != 42 || refs[0].SpeedLimit != 100 || refs[0].DeviceLimit != 3 {
+		t.Fatalf("unexpected user ref: %+v", refs[0])
+	}
+}

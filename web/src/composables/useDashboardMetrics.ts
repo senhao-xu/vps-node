@@ -48,7 +48,10 @@ export function useDashboardMetrics() {
 
   const metrics = computed<MetricStripItem[]>(() => {
     const stats = overview.stats
-    const offlineCount = stats ? Math.max(0, stats.servers_total - stats.servers_online) : 0
+    const serverHints: string[] = []
+    if (stats?.servers_offline) serverHints.push(`${stats.servers_offline} 台离线`)
+    if (stats?.servers_pending) serverHints.push(`${stats.servers_pending} 台未连接`)
+    if (stats?.servers_disabled) serverHints.push(`${stats.servers_disabled} 台已禁用`)
     const todayParts = stats ? splitBytesParts(stats.traffic_today_bytes) : null
     const activeRatio = stats && stats.users_total > 0 ? Math.round((stats.users_online / stats.users_total) * 100) : 0
 
@@ -73,9 +76,9 @@ export function useDashboardMetrics() {
         label: '服务器',
         value: stats?.servers_online ?? '—',
         subValue: stats ? `/ ${stats.servers_total}` : undefined,
-        hint: stats ? (offlineCount > 0 ? `${offlineCount} 台离线` : '全部在线') : undefined,
+        hint: stats ? serverHints.join(' · ') || (stats.servers_total ? '全部在线' : '暂无服务器') : undefined,
         icon: Server,
-        tone: offlineCount > 0 ? 'danger' : 'default',
+        tone: stats?.servers_offline ? 'danger' : 'default',
       },
       {
         key: 'nodes',

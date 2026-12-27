@@ -347,6 +347,85 @@ func TestSubscriptionIPv6EntryRendering(t *testing.T) {
 	}
 }
 
+func TestSubscriptionSingBoxFormatNegotiationAndTemplate(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+
+	server := e.seedServer(t, "sb-srv")
+	certPEM, keyPEM := testTLSMaterial(t, "naive.example.com", time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	resp, body := e.do(t, "POST", "/api/nodes", map[string]any{
+		"server_id": server,
+		"address":   "naive.example.com",
+		"name":      "Naive-Node",
+		"protocol":  "naive",
+		"port":      443,
+		"settings": map[string]any{
+			"network":     "tcp",
+			"tls":         map[string]any{"server_name": "naive.example.com"},
+			"certificate": certPEM,
+			"private_key": keyPEM,
+		},
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create naive node: %d %s", resp.StatusCode, body)
+	}
+	nodeID := int64(jsonMap(t, body)["id"].(float64))
+
+	user := e.seedUser(t, "sb-user")
+	if err := e.repo.AuthorizeUserNode(ctx, user, nodeID); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = e.do(t, "POST", "/api/users/"+formatID(user)+"/subscription", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal(body)
+	}
+	link := extractPath(subscriptionURL(t, body))
+
+	// Explicit flag=sing-box returns JSON containing the NaiveProxy outbound.
+	resp, body = e.do(t, "GET", link+"?flag=sing-box", nil, nil)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json; charset=utf-8" {
+		t.Fatalf("sing-box subscription: status=%d ct=%q body=%s", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	if !strings.Contains(body, `"Naive-Node"`) || !strings.Contains(body, `"type": "naive"`) {
+		t.Fatalf("expected NaiveProxy node in sing-box JSON: %s", body)
+	}
+
+	// UA negotiation for official sing-box clients (SFA/SFI/SFM/sing-box).
+	for _, ua := range []string{"SFA/1.12.0 (sing-box 1.12.0)", "SFI/1.12.0", "SFM/1.12.0", "sing-box/1.12.0"} {
+		resp, body = e.doWithHeader(t, "GET", link, nil, "User-Agent", ua)
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json; charset=utf-8" {
+			t.Fatalf("UA %q: expected sing-box json, got status=%d ct=%q", ua, resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
+	}
+
+	// Safari UA must NOT falsely match SFA and must still get general base64 links.
+	resp, body = e.doWithHeader(t, "GET", link, nil, "User-Agent", "Mozilla/5.0 Safari/605.1.15")
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("Safari UA: expected general text/plain, got status=%d ct=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+
+	// Custom sing_box_template validation and live update via PUT /api/settings.
+	resp, body = e.do(t, "PUT", "/api/settings", map[string]any{
+		"sing_box_template": `{"outbounds":[{"type":"direct","tag":"direct"}],"experimental":{"clash_api":{"external_controller":"0.0.0.0:9090"}}}`,
+	}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("forbidden clash_api template must fail 422, got %d %s", resp.StatusCode, body)
+	}
+
+	customTmpl := `{"outbounds":[{"type":"selector","tag":"CustomSelect","outbounds":["__NAIVE_PROXIES__","direct"]},{"type":"direct","tag":"direct"}]}`
+	resp, body = e.do(t, "PUT", "/api/settings", map[string]any{
+		"sing_box_template": customTmpl,
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("save custom sing_box_template: %d %s", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "GET", link+"?flag=sing-box", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"CustomSelect"`) || !strings.Contains(body, `"Naive-Node"`) {
+		t.Fatalf("custom sing_box_template not applied: status=%d body=%s", resp.StatusCode, body)
+	}
+}
+
 func formatID(id int64) string { return strconv.FormatInt(id, 10) }
 
 func extractPath(raw string) string {

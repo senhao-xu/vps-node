@@ -29,15 +29,17 @@ func validateSubscribeURLs(raw string) error {
 }
 
 type settingsUpdateRequest struct {
-	RetentionAggregateDays      optInt64 `json:"retention_aggregate_days"`
-	RetentionVisitDays          optInt64 `json:"retention_visit_days"`
-	RetentionVisitAggregateDays optInt64 `json:"retention_visit_aggregate_days"`
-	CollectionVisits            *bool    `json:"collection_visits"`
-	ServerOfflineAfterSeconds   optInt64 `json:"server_offline_after_seconds"`
-	SubscribeURLs               *string  `json:"subscribe_urls"`
-	SubscribePath               *string  `json:"subscribe_path"`
-	SubscribeName               *string  `json:"subscribe_name"`
-	ClashMetaTemplate           *string  `json:"clash_meta_template"`
+	RetentionAggregateDays      optInt64            `json:"retention_aggregate_days"`
+	RetentionVisitDays          optInt64            `json:"retention_visit_days"`
+	RetentionVisitAggregateDays optInt64            `json:"retention_visit_aggregate_days"`
+	CollectionVisits            *bool               `json:"collection_visits"`
+	ServerOfflineAfterSeconds   optInt64            `json:"server_offline_after_seconds"`
+	OfflineNotification         *offlineDestination `json:"offline_notification"`
+	SubscribeURLs               *string             `json:"subscribe_urls"`
+	SubscribePath               *string             `json:"subscribe_path"`
+	SubscribeName               *string             `json:"subscribe_name"`
+	ClashMetaTemplate           *string             `json:"clash_meta_template"`
+	SingBoxTemplate             *string             `json:"sing_box_template"`
 }
 
 var settingsRanges = map[string]struct {
@@ -102,6 +104,15 @@ func (h *Handler) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if req.OfflineNotification != nil {
+		value, err := req.OfflineNotification.encode(h.appKey)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		updates[settingOfflineDestination] = value
+		updates[settingOfflineDelivered] = ""
+	}
 	if req.CollectionVisits != nil {
 		updates[settingCollectionVisits] = strconv.FormatBool(*req.CollectionVisits)
 	}
@@ -133,6 +144,13 @@ func (h *Handler) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		updates[settingClashTemplate] = *req.ClashMetaTemplate
+	}
+	if req.SingBoxTemplate != nil {
+		if err := subscription.ValidateSingBoxTemplate(*req.SingBoxTemplate); err != nil {
+			writeErr(w, errValidation(err.Error()))
+			return
+		}
+		updates[settingSingBoxTemplate] = *req.SingBoxTemplate
 	}
 
 	if err := h.repo.SetSettings(r.Context(), updates); err != nil {

@@ -120,3 +120,52 @@ func (r *Repo) UpdateAdminPassword(ctx context.Context, id int64, passwordHash s
 		passwordHash, nowUnix(), id)
 	return mapErr(err)
 }
+
+// UpdateAdminPasswordAndRotateSessions updates the admin's password hash,
+// removes all existing sessions for that admin, and creates a replacement
+// session inside one transaction. It returns the token hashes of every
+// invalidated session so callers can disconnect active streams immediately.
+func (r *Repo) UpdateAdminPasswordAndRotateSessions(ctx context.Context, id int64, passwordHash string, startSession func(*sql.Tx) error) ([]string, error) {
+	var revoked []string
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx,
+			`SELECT token_hash FROM admin_sessions WHERE admin_id = ?`, id)
+		if err != nil {
+			return mapErr(err)
+		}
+		for rows.Next() {
+			var hash string
+			if err := rows.Scan(&hash); err != nil {
+				rows.Close()
+				return mapErr(err)
+			}
+			revoked = append(revoked, hash)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return mapErr(err)
+		}
+		rows.Close()
+
+		res, err := tx.ExecContext(ctx,
+			`UPDATE admins SET password_hash = ?, updated_at = ? WHERE id = ?`,
+			passwordHash, nowUnix(), id)
+		if err != nil {
+			return mapErr(err)
+		}
+		if rowsAffected(res) == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM admin_sessions WHERE admin_id = ?`, id); err != nil {
+			return mapErr(err)
+		}
+		if startSession != nil {
+			return startSession(tx)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return revoked, nil
+}

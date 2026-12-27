@@ -4,6 +4,7 @@ import type {
   DetectionType,
   NodeStatus,
   Protocol,
+  Server,
   ServerStatus,
   SNIDetectionResult,
   TrafficResetMode,
@@ -42,12 +43,18 @@ export function displayUserStatus(user: Pick<User, 'status' | 'expires_at'>): St
   return userStatusInfo(user.status)
 }
 
-export function serverStatusInfo(status: ServerStatus): StatusInfo {
+export function serverDisplayStatus(server: Pick<Server, 'status' | 'last_seen_at'>): ServerStatus | 'pending' {
+  return server.status === 'offline' && !server.last_seen_at ? 'pending' : server.status
+}
+
+export function serverStatusInfo(status: ServerStatus | 'pending'): StatusInfo {
   switch (status) {
     case 'active':
       return { label: '在线', tone: 'success' }
     case 'offline':
       return { label: '离线', tone: 'muted' }
+    case 'pending':
+      return { label: '未连接', tone: 'muted' }
     case 'disabled':
       return { label: '已禁用', tone: 'warning' }
     default:

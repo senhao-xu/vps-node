@@ -337,6 +337,9 @@ export type Dashboard = {
   users_online: number
   servers_total: number
   servers_online: number
+  servers_offline: number
+  servers_disabled: number
+  servers_pending: number
   nodes_total: number
   groups_total: number
   traffic_today_bytes: number
@@ -391,16 +394,29 @@ export type SafetyBackupItem = {
   created_at: string
 }
 
+export type OfflineNotificationChannel = 'off' | 'webhook' | 'telegram'
+
+export type OfflineNotificationInput =
+  | { channel: 'off' }
+  | { channel: 'webhook'; webhook_url: string }
+  | { channel: 'telegram'; bot_token: string; chat_id: string }
+
 export type Settings = {
   retention_aggregate_days: number
   retention_visit_days: number
   retention_visit_aggregate_days: number
   collection_visits: boolean
   server_offline_after_seconds: number
+  offline_notification_channel: OfflineNotificationChannel
   subscribe_urls: string
   subscribe_path: string
   subscribe_name: string
   clash_meta_template: string
+  sing_box_template: string
+}
+
+export type SettingsUpdateInput = Partial<Omit<Settings, 'offline_notification_channel'>> & {
+  offline_notification?: OfflineNotificationInput
 }
 
 export type Subscription = { configured: boolean; url: string | null }

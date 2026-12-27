@@ -1,20 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Database, DatabaseBackup, FileCode2, Globe, Radio, Shield, type LucideIcon } from 'lucide-vue-next'
-import { getSettings, updateSettings } from '@/api/settings'
+import { Database, DatabaseBackup, FileCode2, Globe, KeyRound, Radio, Send, Shield, type LucideIcon } from 'lucide-vue-next'
+import { getSettings, testOfflineNotification, updateSettings } from '@/api/settings'
 import { errorMessage } from '@/api/http'
-import type { Settings } from '@/api/types'
+import type { OfflineNotificationChannel, OfflineNotificationInput, Settings, SettingsUpdateInput } from '@/api/types'
+import AdminPasswordSection from '@/components/AdminPasswordSection.vue'
 import ErrorBanner from '@/components/ErrorBanner.vue'
+import StatusBadge from '@/components/StatusBadge.vue'
 import LoadingSpinner from '@/components/ui/LoadingSpinner.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import BackupSection from '@/components/BackupSection.vue'
 import WarpAccountsSection from '@/components/WarpAccountsSection.vue'
 import { useOverviewStore } from '@/stores/overview'
 import { useToastStore } from '@/stores/toast'
-import { DefaultClashMetaTemplate } from '@/utils/defaults'
+import { DefaultClashMetaTemplate, DefaultSingBoxTemplate } from '@/utils/defaults'
 
-type SectionKey = 'retention' | 'subscribe' | 'template' | 'freshness' | 'warp' | 'backup'
+type SectionKey = 'retention' | 'subscribe' | 'template' | 'freshness' | 'warp' | 'backup' | 'account'
 
 const toast = useToastStore()
 const overview = useOverviewStore()
@@ -24,10 +27,11 @@ const safetyBackup = ref('')
 const sections: Array<{ key: SectionKey; label: string; icon: LucideIcon }> = [
   { key: 'retention', label: '数据保留', icon: Database },
   { key: 'subscribe', label: '订阅分发', icon: Globe },
-  { key: 'template', label: 'Clash Meta 模板', icon: FileCode2 },
-  { key: 'freshness', label: '离线判定', icon: Radio },
+  { key: 'template', label: '订阅模板', icon: FileCode2 },
+  { key: 'freshness', label: '离线判定与通知', icon: Radio },
   { key: 'warp', label: 'WARP 账户', icon: Shield },
   { key: 'backup', label: '数据备份', icon: DatabaseBackup },
+  { key: 'account', label: '账号安全', icon: KeyRound },
 ]
 
 const activeSection = ref<SectionKey>('retention')
@@ -38,11 +42,32 @@ const form = reactive<Settings>({
   retention_visit_aggregate_days: 90,
   collection_visits: true,
   server_offline_after_seconds: 60,
+  offline_notification_channel: 'off',
   subscribe_urls: '',
   subscribe_path: 's',
   subscribe_name: '',
   clash_meta_template: DefaultClashMetaTemplate,
+  sing_box_template: DefaultSingBoxTemplate,
 })
+
+type TemplateTab = 'clash-meta' | 'sing-box'
+const templateTabs: Array<{ value: TemplateTab; label: string }> = [
+  { value: 'clash-meta', label: 'Clash Meta (YAML)' },
+  { value: 'sing-box', label: 'Sing-box (JSON)' },
+]
+const activeTemplateTab = ref<TemplateTab>('clash-meta')
+
+const notifyChannelOptions: Array<{ value: OfflineNotificationChannel; label: string }> = [
+  { value: 'off', label: '关闭' },
+  { value: 'telegram', label: 'Telegram' },
+  { value: 'webhook', label: 'Webhook' },
+]
+
+const notifyChannel = ref<OfflineNotificationChannel>('off')
+const notifyWebhookUrl = ref('')
+const notifyBotToken = ref('')
+const notifyChatId = ref('')
+const testingNotify = ref(false)
 
 const snapshot = ref<Settings | null>(null)
 const loading = ref(false)
@@ -50,6 +75,46 @@ const loaded = ref(false)
 const saving = ref(false)
 const error = ref('')
 const defaultClashTemplate = DefaultClashMetaTemplate
+const defaultSingBoxTemplate = DefaultSingBoxTemplate
+
+const savedNotifyBadge = computed(() => {
+  switch (form.offline_notification_channel) {
+    case 'telegram':
+      return { label: '已配置 Telegram', tone: 'success' as const }
+    case 'webhook':
+      return { label: '已配置 Webhook', tone: 'success' as const }
+    default:
+      return { label: '未开启', tone: 'muted' as const }
+  }
+})
+
+const hasNotificationDraft = computed(() => {
+  if (notifyChannel.value === 'webhook') return notifyWebhookUrl.value.trim() !== ''
+  if (notifyChannel.value === 'telegram') {
+    return notifyBotToken.value.trim() !== '' || notifyChatId.value.trim() !== ''
+  }
+  return false
+})
+
+const notificationDirty = computed(
+  () => notifyChannel.value !== form.offline_notification_channel || hasNotificationDraft.value,
+)
+
+const canTestNotification = computed(
+  () =>
+    loaded.value &&
+    form.offline_notification_channel !== 'off' &&
+    !notificationDirty.value &&
+    !saving.value &&
+    !testingNotify.value,
+)
+
+function resetNotificationDraft(channel: OfflineNotificationChannel) {
+  notifyChannel.value = channel
+  notifyWebhookUrl.value = ''
+  notifyBotToken.value = ''
+  notifyChatId.value = ''
+}
 
 const subscribePreviewUrl = computed(() => {
   const firstOrigin =
@@ -69,6 +134,7 @@ async function load() {
     const data = await getSettings()
     Object.assign(form, data)
     snapshot.value = { ...data }
+    resetNotificationDraft(data.offline_notification_channel)
     loaded.value = true
   } catch (err) {
     error.value = errorMessage(err)
@@ -80,8 +146,23 @@ async function load() {
 function restoreSnapshot() {
   if (!snapshot.value) return
   Object.assign(form, snapshot.value)
+  resetNotificationDraft(snapshot.value.offline_notification_channel)
   error.value = ''
   toast.show('已还原未保存的更改')
+}
+
+async function sendTestNotification() {
+  if (!canTestNotification.value) return
+  testingNotify.value = true
+  error.value = ''
+  try {
+    await testOfflineNotification()
+    toast.show('测试通知已发送', 'success')
+  } catch (err) {
+    error.value = errorMessage(err)
+  } finally {
+    testingNotify.value = false
+  }
 }
 
 function onSafetyDeleted(name: string) {
@@ -95,6 +176,24 @@ function onRestored(path: string) {
   void load()
   overview.reconnectEvents()
   void overview.refresh().catch(() => undefined)
+}
+
+function buildNotificationPayload(): { input?: OfflineNotificationInput; error?: string } {
+  if (!notificationDirty.value) return {}
+  if (notifyChannel.value === 'off') {
+    return { input: { channel: 'off' } }
+  }
+  if (notifyChannel.value === 'webhook') {
+    const url = notifyWebhookUrl.value.trim()
+    if (!url) return { error: '请填写有效的公网 HTTPS Webhook 地址' }
+    return { input: { channel: 'webhook', webhook_url: url } }
+  }
+  const botToken = notifyBotToken.value.trim()
+  const chatId = notifyChatId.value.trim()
+  if (!botToken || !chatId) {
+    return { error: '请同时填写 Telegram Bot Token 和 Chat ID' }
+  }
+  return { input: { channel: 'telegram', bot_token: botToken, chat_id: chatId } }
 }
 
 async function save() {
@@ -118,9 +217,14 @@ async function save() {
       return
     }
   }
+  const notifyPayload = buildNotificationPayload()
+  if (notifyPayload.error) {
+    error.value = notifyPayload.error
+    return
+  }
   saving.value = true
   try {
-    const data = await updateSettings({
+    const payload: SettingsUpdateInput = {
       retention_aggregate_days: form.retention_aggregate_days,
       retention_visit_days: form.retention_visit_days,
       retention_visit_aggregate_days: form.retention_visit_aggregate_days,
@@ -130,9 +234,15 @@ async function save() {
       subscribe_path: form.subscribe_path,
       subscribe_name: form.subscribe_name,
       clash_meta_template: form.clash_meta_template,
-    })
+      sing_box_template: form.sing_box_template,
+    }
+    if (notifyPayload.input) {
+      payload.offline_notification = notifyPayload.input
+    }
+    const data = await updateSettings(payload)
     Object.assign(form, data)
     snapshot.value = { ...data }
+    resetNotificationDraft(data.offline_notification_channel)
     toast.show('设置已保存', 'success')
   } catch (err) {
     error.value = errorMessage(err)
@@ -150,7 +260,7 @@ onMounted(() => {
   <section class="page">
     <PageHeader
       title="设置"
-      subtitle="数据保留、订阅分发、离线判定、WARP 账户与数据备份"
+      subtitle="数据保留、订阅分发、离线通知、WARP 账户、数据备份与账号安全"
     />
 
     <ErrorBanner
@@ -342,23 +452,43 @@ onMounted(() => {
           <div class="sec-head-row">
             <div>
               <h2 class="sec-title">
-                Clash Meta 模板
+                订阅模板
               </h2>
               <p class="sec-desc">
-                受限 YAML，代理组通过占位符注入动态节点
+                {{
+                  activeTemplateTab === 'clash-meta'
+                    ? '受限 Clash Meta YAML，代理组通过占位符注入动态节点'
+                    : '受限 Sing-box JSON（兼容 1.12+），策略组通过占位符注入动态出站'
+                }}
               </p>
             </div>
             <button
               type="button"
               class="btn secondary small"
-              @click="form.clash_meta_template = defaultClashTemplate"
+              @click="
+                activeTemplateTab === 'clash-meta'
+                  ? (form.clash_meta_template = defaultClashTemplate)
+                  : (form.sing_box_template = defaultSingBoxTemplate)
+              "
             >
               恢复默认模板
             </button>
           </div>
 
-          <div class="field">
-            <label for="clash-template">YAML 配置</label>
+          <div>
+            <SegmentedControl
+              v-model="activeTemplateTab"
+              :items="templateTabs"
+              aria-label="订阅模板类型"
+              :disabled="saving"
+            />
+          </div>
+
+          <div
+            v-if="activeTemplateTab === 'clash-meta'"
+            class="field"
+          >
+            <label for="clash-template">Clash Meta YAML 配置</label>
             <textarea
               id="clash-template"
               v-model="form.clash_meta_template"
@@ -370,18 +500,37 @@ onMounted(() => {
               支持占位符：__ALL_PROXIES__、__SHADOWSOCKS_PROXIES__、__VLESS_PROXIES__、__TROJAN_PROXIES__、__VMESS_PROXIES__、__HYSTERIA2_PROXIES__、__ANYTLS_PROXIES__、__SOCKS_PROXIES__、__HTTP_PROXIES__、__SNELL_PROXIES__。不得添加 proxies、proxy-providers、监听器或控制接口。
             </p>
           </div>
+
+          <div
+            v-else
+            class="field"
+          >
+            <label for="singbox-template">Sing-box JSON 配置</label>
+            <textarea
+              id="singbox-template"
+              v-model="form.sing_box_template"
+              class="mono yaml-area"
+              rows="16"
+              spellcheck="false"
+            />
+            <p class="form-help">
+              支持占位符：__ALL_PROXIES__、__SHADOWSOCKS_PROXIES__、__VLESS_PROXIES__、__TROJAN_PROXIES__、__VMESS_PROXIES__、__NAIVE_PROXIES__、__HYSTERIA2_PROXIES__、__ANYTLS_PROXIES__、__SOCKS_PROXIES__、__HTTP_PROXIES__、__SNELL_PROXIES__。包含 NaiveProxy 节点；不得在 experimental 中开启 clash_api / v2ray_api。
+            </p>
+          </div>
         </div>
 
         <div
           v-else-if="activeSection === 'freshness'"
           class="sec-body"
         >
-          <h2 class="sec-title">
-            离线判定
-          </h2>
-          <p class="sec-desc">
-            超过该阈值未收到 Agent 心跳时，服务器将被标记为离线
-          </p>
+          <div>
+            <h2 class="sec-title">
+              离线判定
+            </h2>
+            <p class="sec-desc">
+              超过该阈值未收到 Agent 心跳时，服务器将被标记为离线
+            </p>
+          </div>
           <div class="field narrow-field">
             <label for="offline-after">离线判定阈值</label>
             <div class="input-group">
@@ -399,6 +548,111 @@ onMounted(() => {
               范围 10–86400 秒；建议设为 Agent 心跳间隔的 3–6 倍
             </p>
           </div>
+
+          <div class="sec-divider" />
+
+          <div class="sec-head-row">
+            <div>
+              <div class="notify-title-row">
+                <h2 class="sec-title">
+                  离线通知渠道
+                </h2>
+                <StatusBadge v-bind="savedNotifyBadge" />
+              </div>
+              <p class="sec-desc">
+                对已开启「离线通知」的服务器，在离线与恢复在线时推送告警
+              </p>
+            </div>
+            <button
+              type="button"
+              class="btn secondary small"
+              :disabled="!canTestNotification"
+              :title="notificationDirty ? '请先保存通知配置后再测试' : undefined"
+              @click="sendTestNotification"
+            >
+              <LoadingSpinner
+                v-if="testingNotify"
+                size="sm"
+              />
+              <Send
+                v-else
+                :size="13"
+              />
+              {{ testingNotify ? '发送中…' : '发送测试通知' }}
+            </button>
+          </div>
+
+          <div class="field">
+            <label>推送渠道</label>
+            <div>
+              <SegmentedControl
+                v-model="notifyChannel"
+                :items="notifyChannelOptions"
+                aria-label="离线通知渠道"
+                :disabled="saving"
+              />
+            </div>
+          </div>
+
+          <div
+            v-if="notifyChannel === 'webhook'"
+            class="field"
+          >
+            <label for="notify-webhook-url">Webhook 地址</label>
+            <input
+              id="notify-webhook-url"
+              v-model="notifyWebhookUrl"
+              class="mono"
+              type="url"
+              autocomplete="off"
+              :placeholder="form.offline_notification_channel === 'webhook' ? '已保存，留空保持不变；输入新地址可替换' : 'https://hooks.example.com/vps-node'"
+            >
+            <p class="form-help">
+              仅支持公网 HTTPS 地址，事件以 JSON POST 推送（不跟随重定向）。
+            </p>
+          </div>
+
+          <div
+            v-else-if="notifyChannel === 'telegram'"
+            class="row-2"
+          >
+            <div class="field">
+              <label for="notify-bot-token">Bot Token</label>
+              <input
+                id="notify-bot-token"
+                v-model="notifyBotToken"
+                class="mono"
+                type="password"
+                autocomplete="off"
+                :placeholder="form.offline_notification_channel === 'telegram' ? '已保存，留空保持不变' : '123456789:AAH...'"
+              >
+              <p class="form-help">
+                从 @BotFather 获取的令牌
+              </p>
+            </div>
+
+            <div class="field">
+              <label for="notify-chat-id">Chat ID</label>
+              <input
+                id="notify-chat-id"
+                v-model="notifyChatId"
+                class="mono"
+                type="text"
+                autocomplete="off"
+                :placeholder="form.offline_notification_channel === 'telegram' ? '已保存，留空保持不变' : '例如 -1001234567890'"
+              >
+              <p class="form-help">
+                接收告警的个人或群组 Chat ID
+              </p>
+            </div>
+          </div>
+
+          <p class="form-help">
+            凭据仅在本机加密保存、不会在界面回显，也不会随业务备份恢复覆盖；更换配置时需重新填写完整凭据并点击保存。
+            <span v-if="notificationDirty && form.offline_notification_channel !== 'off'">
+              当前通知配置有未保存更改，保存后可发送测试通知。
+            </span>
+          </p>
         </div>
 
         <WarpAccountsSection
@@ -411,9 +665,12 @@ onMounted(() => {
           @restored="onRestored"
           @safety-deleted="onSafetyDeleted"
         />
+        <AdminPasswordSection
+          v-else-if="activeSection === 'account'"
+        />
 
         <div
-          v-if="activeSection !== 'warp' && activeSection !== 'backup'"
+          v-if="activeSection !== 'warp' && activeSection !== 'backup' && activeSection !== 'account'"
           class="settings-foot"
         >
           <button
@@ -521,6 +778,23 @@ onMounted(() => {
   margin: 0;
   font-size: 12.5px;
   color: var(--color-text-secondary);
+}
+
+.sec-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--color-border);
+}
+
+.notify-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.notify-title-row .sec-title {
+  margin: 0;
 }
 
 .row-3 {

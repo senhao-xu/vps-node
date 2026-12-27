@@ -23,10 +23,21 @@ func (r *Repo) CountOnlineDevices(ctx context.Context) (int64, error) {
 	return n, mapErr(err)
 }
 
-func (r *Repo) CountServersTotal(ctx context.Context) (int64, error) {
-	var n int64
-	err := r.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM servers`).Scan(&n)
-	return n, mapErr(err)
+type ServerCounts struct {
+	Total, Online, Offline, Disabled, Pending int64
+}
+
+func (r *Repo) CountServerStates(ctx context.Context, cutoff time.Time) (ServerCounts, error) {
+	var counts ServerCounts
+	err := r.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*),
+		       COUNT(*) FILTER (WHERE status != 'disabled' AND last_seen_at >= ?),
+		       COUNT(*) FILTER (WHERE status != 'disabled' AND last_seen_at < ?),
+		       COUNT(*) FILTER (WHERE status = 'disabled'),
+		       COUNT(*) FILTER (WHERE status != 'disabled' AND last_seen_at IS NULL)
+		FROM servers`, cutoff.Unix(), cutoff.Unix()).
+		Scan(&counts.Total, &counts.Online, &counts.Offline, &counts.Disabled, &counts.Pending)
+	return counts, mapErr(err)
 }
 
 func (r *Repo) CountNodesTotal(ctx context.Context) (int64, error) {
@@ -38,14 +49,6 @@ func (r *Repo) CountNodesTotal(ctx context.Context) (int64, error) {
 func (r *Repo) CountGroupsTotal(ctx context.Context) (int64, error) {
 	var n int64
 	err := r.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM permission_groups`).Scan(&n)
-	return n, mapErr(err)
-}
-
-func (r *Repo) CountServersHealthy(ctx context.Context, within time.Time) (int64, error) {
-	var n int64
-	err := r.DB.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM servers WHERE status = 'active' AND last_seen_at IS NOT NULL AND last_seen_at >= ?`,
-		within.Unix()).Scan(&n)
 	return n, mapErr(err)
 }
 

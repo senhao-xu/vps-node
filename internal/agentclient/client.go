@@ -107,8 +107,13 @@ type HeartbeatRequest struct {
 	DiskPercent    float64 `json:"disk_percent"`
 	UptimeSeconds  int64   `json:"uptime_seconds"`
 	LastApplyError string  `json:"last_apply_error,omitempty"`
-	PublicIP       string  `json:"public_ip,omitempty"`
-	PublicIPv6     string  `json:"public_ipv6,omitempty"`
+	// A nil revision means this process has yet to confirm the running config.
+	AppliedRevision   *int64 `json:"applied_revision,omitempty"`
+	AppliedGeneration string `json:"applied_generation,omitempty"`
+	LastSyncAt        int64  `json:"last_sync_at,omitempty"`
+	LastSyncError     string `json:"last_sync_error,omitempty"`
+	PublicIP          string `json:"public_ip,omitempty"`
+	PublicIPv6        string `json:"public_ipv6,omitempty"`
 	// PublicIPv6ProbeFailed marks an inconclusive IPv6 lookup: the host has an
 	// IPv6 route but the probe could not confirm an address. It must not be
 	// read as "no IPv6".

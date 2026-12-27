@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"time"
 )
@@ -206,6 +207,15 @@ func (r *Repo) VisitBatchCount(ctx context.Context, agentID, seq int64) (int64, 
 	return count, true, nil
 }
 
+// Stored timestamps are whole seconds. Rounding both bounds up preserves
+// [from, to) when a caller supplies fractional RFC3339 timestamps.
+func visitBound(t time.Time) int64 {
+	if t.Nanosecond() != 0 {
+		return t.Unix() + 1
+	}
+	return t.Unix()
+}
+
 func visitWhere(f VisitFilter) (string, []any) {
 	where := []string{"1 = 1"}
 	args := []any{}
@@ -231,11 +241,11 @@ func visitWhere(f VisitFilter) (string, []any) {
 	}
 	if f.From != nil {
 		where = append(where, "vr.created_at >= ?")
-		args = append(args, f.From.Unix())
+		args = append(args, visitBound(*f.From))
 	}
 	if f.To != nil {
 		where = append(where, "vr.created_at < ?")
-		args = append(args, f.To.Unix())
+		args = append(args, visitBound(*f.To))
 	}
 	if f.Hosts != nil {
 		if len(f.Hosts) == 0 {
@@ -307,7 +317,58 @@ func (r *Repo) ListDistinctVisitHosts(ctx context.Context, f VisitFilter) ([]str
 	return hosts, rows.Err()
 }
 
-// TopVisitHosts aggregates per-host hits and bytes over the daily table.
+// visitTopSource returns disjoint rows for a single aggregation. A daily
+// rollup is usable only when the entire UTC day falls inside the range.
+func visitTopSource(f VisitFilter, sinceDay int64) (string, []any) {
+	const daily = `SELECT dest_host, hits, upload, download FROM visit_daily_domains vr WHERE `
+	const records = `SELECT dest_host, 1 AS hits, upload, download FROM visit_records vr WHERE `
+
+	if f.From == nil && f.To == nil {
+		// Legacy days queries use the daily table and its original filters.
+		f.ClientIP = ""
+		where, args := visitWhere(f)
+		return daily + where + " AND vr.day >= ?", append(args, sinceDay)
+	}
+
+	from, to := int64(math.MinInt64), int64(math.MaxInt64)
+	fullFrom, fullTo := from, to
+	if f.From != nil {
+		from = visitBound(*f.From)
+		fullFrom = visitDay(time.Unix(from, 0))
+		if fullFrom < from {
+			fullFrom += 86400
+		}
+	}
+	if f.To != nil {
+		to = visitBound(*f.To)
+		fullTo = visitDay(time.Unix(to, 0))
+	}
+	if fullFrom >= fullTo || f.ClientIP != "" {
+		where, args := visitWhere(f)
+		return records + where, args
+	}
+
+	f.From, f.To = nil, nil
+	where, scope := visitWhere(f)
+	// Daily retention may be shorter than record retention. Include raw
+	// records up to the first retained full day, or fullTo if none remain.
+	source := daily + where + ` AND vr.day >= ? AND vr.day < ?
+		UNION ALL ` + records + where + ` AND vr.created_at >= ? AND vr.created_at < (
+			SELECT COALESCE(MIN(day), ?) FROM visit_daily_domains WHERE day >= ? AND day < ?
+		)`
+	args := append([]any{}, scope...)
+	args = append(args, fullFrom, fullTo)
+	args = append(args, scope...)
+	args = append(args, from, fullTo, fullFrom, fullTo)
+	if fullTo < to {
+		source += " UNION ALL " + records + where + " AND vr.created_at >= ? AND vr.created_at < ?"
+		args = append(args, scope...)
+		args = append(args, fullTo, to)
+	}
+	return source, args
+}
+
+// TopVisitHosts aggregates per-host hits and bytes before applying the limit.
 // metric selects the ranking column (hits by default, upload+download for
 // traffic); both sums are always returned so callers can display either.
 func (r *Repo) TopVisitHosts(ctx context.Context, f VisitFilter, sinceDay int64, limit int, metric VisitTopMetric) ([]TopHost, error) {
@@ -317,24 +378,7 @@ func (r *Repo) TopVisitHosts(ctx context.Context, f VisitFilter, sinceDay int64,
 	if limit > 200 {
 		limit = 200
 	}
-	where := []string{"day >= ?"}
-	args := []any{sinceDay}
-	if f.UserID != 0 {
-		where = append(where, "user_id = ?")
-		args = append(args, f.UserID)
-	}
-	if f.ServerID != 0 {
-		where = append(where, "server_id = ?")
-		args = append(args, f.ServerID)
-	}
-	if f.NodeID != 0 {
-		where = append(where, "node_id = ?")
-		args = append(args, f.NodeID)
-	}
-	if f.Host != "" {
-		where = append(where, `dest_host LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+escapeLike(strings.ToLower(f.Host))+"%")
-	}
+	source, args := visitTopSource(f, sinceDay)
 
 	orderBy := "SUM(hits)"
 	if metric == TopMetricTraffic {
@@ -343,8 +387,7 @@ func (r *Repo) TopVisitHosts(ctx context.Context, f VisitFilter, sinceDay int64,
 
 	rows, err := r.DB.QueryContext(ctx,
 		`SELECT dest_host, COALESCE(SUM(hits), 0), COALESCE(SUM(upload), 0), COALESCE(SUM(download), 0)
-		 FROM visit_daily_domains
-		 WHERE `+strings.Join(where, " AND ")+`
+		 FROM (`+source+`)
 		 GROUP BY dest_host ORDER BY `+orderBy+` DESC, dest_host ASC LIMIT ?`,
 		append(args, limit)...)
 	if err != nil {

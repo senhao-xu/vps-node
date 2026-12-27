@@ -1,11 +1,38 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { ChevronRight } from 'lucide-vue-next'
 import type { AttentionEntry } from '@/composables/useServerFleet'
+import type { SnapshotStatus } from '@/composables/useSnapshot'
 
-defineProps<{
+const props = defineProps<{
   items: AttentionEntry[]
-  loading: boolean
+  serversStatus: SnapshotStatus
+  usersStatus: SnapshotStatus
 }>()
+
+const emit = defineEmits<{ (e: 'retry'): void }>()
+
+const statusText = {
+  loading: '加载中',
+  refreshing: '刷新中，显示上次数据',
+  unavailable: '加载失败',
+  stale: '刷新失败，显示上次数据',
+  ready: '',
+}
+const sources = computed(() => [
+  { label: '服务器', status: props.serversStatus },
+  { label: '用户', status: props.usersStatus },
+])
+const complete = computed(() => sources.value.every(source => source.status === 'ready'))
+const loading = computed(() => sources.value.some(source => source.status === 'loading' || source.status === 'refreshing'))
+const canRetry = computed(() => sources.value.some(source => source.status === 'unavailable' || source.status === 'stale'))
+const notices = computed(() => sources.value
+  .filter(source => source.status !== 'ready')
+  .map(source => source.label + statusText[source.status]))
+const badgeTone = computed(() => {
+  if (!props.items.length) return 'ok'
+  return props.items.some(item => item.tone !== 'info') ? 'alert' : 'info'
+})
 </script>
 
 <template>
@@ -21,14 +48,38 @@ defineProps<{
         需要关注
       </h2>
       <span
+        v-if="complete || items.length"
         class="attention-badge mono"
-        :class="items.length > 0 ? 'alert' : 'ok'"
+        :class="badgeTone"
       >{{ items.length }}</span>
-      <span class="attention-sub">自动汇总</span>
+      <span class="attention-sub">{{ canRetry ? '数据不完整' : loading ? '正在汇总' : '自动汇总' }}</span>
     </div>
 
     <div
-      v-if="loading"
+      v-if="!complete"
+      class="attention-status"
+      :class="{ warning: canRetry }"
+      role="status"
+    >
+      <div>
+        <div
+          v-for="notice in notices"
+          :key="notice"
+        >
+          {{ notice }}
+        </div>
+      </div>
+      <button
+        v-if="canRetry"
+        class="btn secondary small"
+        type="button"
+        @click="emit('retry')"
+      >
+        重试
+      </button>
+    </div>
+    <div
+      v-if="loading && !items.length"
       class="attention-loading"
     >
       <span
@@ -38,13 +89,13 @@ defineProps<{
       />
     </div>
     <div
-      v-else-if="items.length === 0"
+      v-else-if="complete && items.length === 0"
       class="attention-empty"
     >
       一切正常 ✓
     </div>
     <div
-      v-else
+      v-else-if="items.length"
       class="attention-list"
     >
       <RouterLink
@@ -114,6 +165,26 @@ defineProps<{
 .attention-badge.ok {
   background: var(--color-success-soft);
   color: var(--color-success);
+}
+
+.attention-badge.info {
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+
+.attention-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.attention-status.warning {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
 }
 
 .attention-sub {

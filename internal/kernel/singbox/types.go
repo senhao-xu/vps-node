@@ -10,6 +10,7 @@ type NodeRef struct {
 
 type UserRef struct {
 	ID          int64
+	SpeedLimit  int64 // Mbps; 0 means unlimited
 	DeviceLimit int64
 	Nodes       []NodeRef
 }

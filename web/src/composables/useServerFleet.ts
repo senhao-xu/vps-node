@@ -1,11 +1,12 @@
-import { computed, onUnmounted, ref } from 'vue'
-import { Clock, Cpu, Database, ServerOff, Users } from 'lucide-vue-next'
-import { errorMessage } from '@/api/http'
+import { computed } from 'vue'
+import { Clock, Cpu, Database, Server, ServerOff, Users } from 'lucide-vue-next'
 import { fetchAllPages } from '@/api/pagination'
 import { listServers } from '@/api/servers'
 import { listUsers } from '@/api/users'
-import type { Server as ServerItem, User as UserItem } from '@/api/types'
+import type { Paged } from '@/api/types'
+import { useSnapshot } from '@/composables/useSnapshot'
 import { formatBytes, formatRelative } from '@/utils/format'
+import { serverDisplayStatus } from '@/utils/labels'
 
 export type AttentionEntry = {
   id: string
@@ -17,40 +18,52 @@ export type AttentionEntry = {
   severity: number
 }
 
-/**
- * Dashboard server fleet data: full server listing (paged past the backend
- * page cap), an active-user snapshot, and the derived "needs attention"
- * entries. The request id drops responses from superseded loads, and unmount
- * invalidates every in-flight one.
- */
-export function useServerFleet() {
-  const servers = ref<ServerItem[]>([])
-  const serversLoading = ref(false)
-  const serversError = ref('')
-  const serversLoaded = ref(false)
-  let serversRequestId = 0
+async function loadAll<T>(fetchPage: (page: number) => Promise<Paged<T>>) {
+  const { items, total } = await fetchAllPages(fetchPage)
+  // An early empty page or the pagination limit can leave the snapshot incomplete.
+  if (items.length < total) throw new Error('分页数据不完整，请重试')
+  return items
+}
 
-  const usersSnapshot = ref<UserItem[]>([])
+export function useServerFleet() {
+  const fleet = useSnapshot(() => loadAll(page => listServers({ page, pageSize: 100 })))
+  const users = useSnapshot(() => loadAll(page => listUsers({ status: 'active', page, pageSize: 100 })))
+  const servers = computed(() => fleet.data.value ?? [])
+  const usersSnapshot = computed(() => users.data.value ?? [])
 
   const attentionItems = computed<AttentionEntry[]>(() => {
     const result: AttentionEntry[] = []
     const now = Date.now()
 
     for (const s of servers.value) {
-      if (s.status === 'offline') {
+      const status = serverDisplayStatus(s)
+      if (status === 'pending') {
+        result.push({
+          id: `srv-pending-${s.id}`,
+          tone: 'info',
+          icon: Server,
+          title: `${s.name} 未连接`,
+          detail: '尚未收到 Agent 心跳，请检查安装和连接状态',
+          to: `/servers/${s.id}?tab=agent`,
+          severity: 70,
+        })
+        continue
+      }
+
+      if (status === 'offline') {
         result.push({
           id: `srv-off-${s.id}`,
           tone: 'danger',
           icon: ServerOff,
           title: `${s.name} 离线`,
-          detail: `最后心跳${s.last_seen_at ? '于 ' + formatRelative(s.last_seen_at) : '从未上报'} · 影响 ${s.node_count} 个节点`,
+          detail: `最后心跳于 ${formatRelative(s.last_seen_at)} · 影响 ${s.node_count} 个节点`,
           to: `/servers/${s.id}`,
           severity: 300,
         })
         continue
       }
 
-      if (s.status === 'active') {
+      if (status === 'active') {
         const peak = Math.max(s.cpu_percent, s.memory_percent, s.disk_percent)
         if (peak >= 80) {
           const highParts = [
@@ -140,55 +153,16 @@ export function useServerFleet() {
     return result.sort((a, b) => b.severity - a.severity).slice(0, 8)
   })
 
-  async function loadServers() {
-    const requestId = ++serversRequestId
-    serversLoading.value = true
-    serversError.value = ''
-    const loaded: ServerItem[] = []
-    try {
-      // Page through everything: the attention panel and fleet grid both assume
-      // the full server set (offline alerts, expiry warnings) must not be
-      // silently truncated at the backend's 100-item page cap.
-      const result = await fetchAllPages((page) => listServers({ page, pageSize: 100 }))
-      loaded.push(...result.items)
-      if (requestId !== serversRequestId) return
-      servers.value = loaded
-      serversLoaded.value = true
-    } catch (cause) {
-      if (requestId !== serversRequestId) return
-      if (loaded.length > 0) servers.value = loaded
-      serversError.value = errorMessage(cause)
-    } finally {
-      if (requestId === serversRequestId) serversLoading.value = false
-    }
-  }
-
-  let usersRequestId = 0
-  async function loadUsersSnapshot() {
-    const requestId = ++usersRequestId
-    try {
-      // Feeds the "7 天内到期" and "流量超过 90%" attention entries — the whole
-      // active population, not just the first page.
-      const res = await fetchAllPages((page) => listUsers({ status: 'active', page, pageSize: 100 }))
-      if (requestId !== usersRequestId) return
-      usersSnapshot.value = res.items
-    } catch {
-      // Non-critical enrichment for attention panel
-    }
-  }
-
-  onUnmounted(() => {
-    serversRequestId += 1
-    usersRequestId += 1
-  })
-
   return {
     servers,
-    serversLoading,
-    serversError,
-    serversLoaded,
+    serversLoading: fleet.loading,
+    serversError: fleet.error,
+    serversLoaded: computed(() => fleet.data.value !== null),
+    serversStatus: fleet.status,
+    usersError: users.error,
+    usersStatus: users.status,
     attentionItems,
-    loadServers,
-    loadUsersSnapshot,
+    loadServers: fleet.load,
+    loadUsersSnapshot: users.load,
   }
 }

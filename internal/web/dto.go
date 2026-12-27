@@ -258,6 +258,13 @@ type serverDTO struct {
 	SortOrder         int64   `json:"sort_order"`
 
 	AgentUpdate *agentUpdateDTO `json:"agent_update,omitempty"`
+
+	Revision                 int64  `json:"revision"`
+	AppliedRevision          *int64 `json:"applied_revision"`
+	ConfigGenerationMismatch bool   `json:"config_generation_mismatch"`
+	LastSyncAt               int64  `json:"last_sync_at"`
+	LastSyncError            string `json:"last_sync_error"`
+	ConfigStatus             string `json:"config_status"`
 }
 
 type serverCreateDTO struct {
@@ -268,9 +275,8 @@ type serverCreateDTO struct {
 type serverDetailDTO struct {
 	HopRules []agentclient.HopRule `json:"hy2_rules,omitempty"`
 	serverDTO
-	Revision int64         `json:"revision"`
-	Agent    *agentInfoDTO `json:"agent"`
-	Nodes    []nodeDTO     `json:"nodes"`
+	Agent *agentInfoDTO `json:"agent"`
+	Nodes []nodeDTO     `json:"nodes"`
 	// PublicIPRefreshedAt is when the agent last reported a completed
 	// on-demand public IP refresh in this panel process; nil until then.
 	PublicIPRefreshedAt *string `json:"public_ip_refreshed_at"`
@@ -347,6 +353,9 @@ type dashboardDTO struct {
 	UsersOnline       int64 `json:"users_online"`
 	ServersTotal      int64 `json:"servers_total"`
 	ServersOnline     int64 `json:"servers_online"`
+	ServersOffline    int64 `json:"servers_offline"`
+	ServersDisabled   int64 `json:"servers_disabled"`
+	ServersPending    int64 `json:"servers_pending"`
 	NodesTotal        int64 `json:"nodes_total"`
 	GroupsTotal       int64 `json:"groups_total"`
 	TrafficTodayBytes int64 `json:"traffic_today_bytes"`
@@ -438,10 +447,12 @@ type settingsDTO struct {
 	RetentionVisitAggregateDays int    `json:"retention_visit_aggregate_days"`
 	CollectionVisits            bool   `json:"collection_visits"`
 	ServerOfflineAfterSeconds   int    `json:"server_offline_after_seconds"`
+	OfflineNotificationChannel  string `json:"offline_notification_channel"`
 	SubscribeURLs               string `json:"subscribe_urls"`
 	SubscribePath               string `json:"subscribe_path"`
 	SubscribeName               string `json:"subscribe_name"`
 	ClashMetaTemplate           string `json:"clash_meta_template"`
+	SingBoxTemplate             string `json:"sing_box_template"`
 }
 
 type detectionRunDTO struct {

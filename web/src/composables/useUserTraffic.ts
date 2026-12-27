@@ -1,9 +1,8 @@
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { getDashboardUserTraffic } from '@/api/dashboard'
-import { errorMessage } from '@/api/http'
+import { useSnapshot } from '@/composables/useSnapshot'
 import type {
   DashboardUserNodeTraffic,
-  DashboardUserTraffic,
   DashboardUserTrafficItem,
   DashboardUserTrafficRange,
 } from '@/api/types'
@@ -22,15 +21,18 @@ export type NodeBreakdownEntry = {
  * instead of overwriting fresher state.
  */
 export function useUserTraffic() {
-  const traffic = ref<DashboardUserTraffic | null>(null)
   const trafficRange = ref<DashboardUserTrafficRange>('today')
-  const trafficLoading = ref(false)
-  const trafficError = ref('')
+  const {
+    data: traffic,
+    loading: trafficLoading,
+    error: trafficError,
+    status: trafficStatus,
+    load: loadTraffic,
+  } = useSnapshot(() => getDashboardUserTraffic(trafficRange.value))
   const trafficQuery = ref('')
   const trafficSortKey = ref<TrafficSortKey>('total_bytes')
   const trafficSortDir = ref<'asc' | 'desc'>('desc')
   const expandedUsers = ref<Set<number>>(new Set())
-  let trafficRequestId = 0
 
   const trafficInitialLoading = computed(() => trafficLoading.value && traffic.value === null)
   const trafficItems = computed<DashboardUserTrafficItem[]>(() => traffic.value?.items ?? [])
@@ -100,23 +102,10 @@ export function useUserTraffic() {
       filteredTraffic.value.every((item) => expandedUsers.value.has(item.user_id)),
   )
 
-  async function loadTraffic() {
-    const requestId = ++trafficRequestId
-    trafficLoading.value = true
-    trafficError.value = ''
-    try {
-      const result = await getDashboardUserTraffic(trafficRange.value)
-      if (requestId === trafficRequestId) traffic.value = result
-    } catch (cause) {
-      if (requestId === trafficRequestId) trafficError.value = errorMessage(cause)
-    } finally {
-      if (requestId === trafficRequestId) trafficLoading.value = false
-    }
-  }
-
   function setRange(range: DashboardUserTrafficRange) {
     if (range === trafficRange.value) return
     trafficRange.value = range
+    traffic.value = null
     expandedUsers.value = new Set()
     void loadTraffic()
   }
@@ -148,14 +137,11 @@ export function useUserTraffic() {
     expandedUsers.value = next
   }
 
-  onUnmounted(() => {
-    trafficRequestId += 1
-  })
-
   return {
     trafficRange,
     trafficLoading,
     trafficError,
+    trafficStatus,
     trafficQuery,
     trafficSortKey,
     trafficSortDir,

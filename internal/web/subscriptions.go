@@ -250,23 +250,31 @@ func (h *Handler) handlePublicSubscription(w http.ResponseWriter, r *http.Reques
 func subscriptionFormat(r *http.Request) string {
 	flag := r.URL.Query().Get("flag")
 	if flag == "" {
-		ua := strings.ToLower(r.UserAgent())
+		ua := strings.ToLower(strings.TrimSpace(r.UserAgent()))
+		if strings.Contains(ua, "sing-box") ||
+			strings.HasPrefix(ua, "sfa/") || strings.HasPrefix(ua, "sfi/") || strings.HasPrefix(ua, "sfm/") {
+			return "sing-box"
+		}
 		if strings.Contains(ua, "clash") || strings.Contains(ua, "mihomo") || strings.Contains(ua, "flclash") || strings.Contains(ua, "nekobox") {
 			return "clash-meta"
 		}
 		return "general"
 	}
-	if flag != "general" && flag != "clash-meta" {
+	if flag != "general" && flag != "clash-meta" && flag != "sing-box" {
 		return ""
 	}
 	return flag
 }
 
 func subscriptionContentType(flag string) string {
-	if flag == "clash-meta" {
+	switch flag {
+	case "clash-meta":
 		return "text/yaml; charset=utf-8"
+	case "sing-box":
+		return "application/json; charset=utf-8"
+	default:
+		return "text/plain; charset=utf-8"
 	}
-	return "text/plain; charset=utf-8"
 }
 
 type subscriptionSnapshot struct {
@@ -276,6 +284,7 @@ type subscriptionSnapshot struct {
 	whitelists        map[int64]map[string]struct{}
 	overridesBySource map[int64]map[string]repo.CustomNodeEntryOverride
 	clashTemplate     string
+	singBoxTemplate   string
 }
 
 func (h *Handler) loadSubscriptionSnapshot(ctx context.Context, userID int64, flag string) (subscriptionSnapshot, error) {
@@ -304,8 +313,15 @@ func (h *Handler) loadSubscriptionSnapshot(ctx context.Context, userID int64, fl
 		}
 	}
 	clashTemplate := ""
-	if flag != "general" {
+	singBoxTemplate := ""
+	switch flag {
+	case "clash-meta":
 		clashTemplate, err = h.repo.GetSettingOr(ctx, settingClashTemplate, subscription.DefaultClashMetaTemplate)
+		if err != nil {
+			return subscriptionSnapshot{}, err
+		}
+	case "sing-box":
+		singBoxTemplate, err = h.repo.GetSettingOr(ctx, settingSingBoxTemplate, subscription.DefaultSingBoxTemplate)
 		if err != nil {
 			return subscriptionSnapshot{}, err
 		}
@@ -317,6 +333,7 @@ func (h *Handler) loadSubscriptionSnapshot(ctx context.Context, userID int64, fl
 		whitelists:        whitelists,
 		overridesBySource: overridesBySource,
 		clashTemplate:     clashTemplate,
+		singBoxTemplate:   singBoxTemplate,
 	}, nil
 }
 
@@ -343,10 +360,14 @@ func (h *Handler) renderSubscriptionFromSnapshot(ctx context.Context, u repo.Use
 		h.logger.Warn("skipping unrenderable custom node entry in subscription", "user_id", u.ID, "custom_node_id", sourceID, "error", err)
 	}
 	user := subscription.User{ID: u.ID, UUID: u.UUID}
-	if flag == "general" {
+	switch flag {
+	case "general":
 		return []byte(subscription.RenderGeneralLinksMerged(snap.identityKey, user, nodes, customSources, skipNode, skipCustom)), nil
+	case "sing-box":
+		return subscription.RenderSingBoxFilteredMerged(snap.identityKey, user, snap.singBoxTemplate, nodes, customSources, skipNode, skipCustom)
+	default:
+		return subscription.RenderClashFilteredMerged(snap.identityKey, user, snap.clashTemplate, nodes, customSources, skipNode, skipCustom)
 	}
-	return subscription.RenderClashFilteredMerged(snap.identityKey, user, snap.clashTemplate, nodes, customSources, skipNode, skipCustom)
 }
 
 // renderableSubscriptionNode converts a stored node into the subscription

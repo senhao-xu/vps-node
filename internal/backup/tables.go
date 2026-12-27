@@ -47,7 +47,7 @@ var omittedColumns = map[string][]string{
 var settings = []string{
 	"retention.aggregate_days", "retention.visit_days", "retention.visit_aggregate_days",
 	"server.offline_after_seconds", "collection.visits", "subscribe_urls", "subscribe_path",
-	"subscribe_name", "clash_meta_template", "warp_api_params",
+	"subscribe_name", "clash_meta_template", "sing_box_template", "warp_api_params",
 }
 
 var settingsFilter = ` WHERE key IN ('` + strings.Join(settings, `','`) + `') OR key GLOB 'hy2_backend.[1-9]*'`

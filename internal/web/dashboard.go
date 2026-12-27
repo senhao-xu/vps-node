@@ -34,11 +34,7 @@ func (h *Handler) dashboardSnapshot(ctx context.Context) (dashboardDTO, error) {
 	if err != nil {
 		return dashboardDTO{}, err
 	}
-	serversTotal, err := h.repo.CountServersTotal(ctx)
-	if err != nil {
-		return dashboardDTO{}, err
-	}
-	serversOnline, err := h.repo.CountServersHealthy(ctx, now.Add(-h.offlineAfter(ctx)))
+	servers, err := h.repo.CountServerStates(ctx, now.Add(-h.offlineAfter(ctx)))
 	if err != nil {
 		return dashboardDTO{}, err
 	}
@@ -59,8 +55,11 @@ func (h *Handler) dashboardSnapshot(ctx context.Context) (dashboardDTO, error) {
 	return dashboardDTO{
 		UsersTotal:        usersTotal,
 		UsersOnline:       usersOnline,
-		ServersTotal:      serversTotal,
-		ServersOnline:     serversOnline,
+		ServersTotal:      servers.Total,
+		ServersOnline:     servers.Online,
+		ServersOffline:    servers.Offline,
+		ServersDisabled:   servers.Disabled,
+		ServersPending:    servers.Pending,
 		NodesTotal:        nodesTotal,
 		GroupsTotal:       groupsTotal,
 		TrafficTodayBytes: up + down,

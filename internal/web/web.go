@@ -32,6 +32,7 @@ const (
 	settingSubscribePath           = "subscribe_path"
 	settingSubscribeName           = "subscribe_name"
 	settingClashTemplate           = "clash_meta_template"
+	settingSingBoxTemplate         = "sing_box_template"
 )
 
 var weakPasswords = map[string]bool{
@@ -91,17 +92,18 @@ type Options struct {
 }
 
 type Handler struct {
-	hopping      hopReports
-	db           *sql.DB
-	repo         *repo.Repo
-	sessions     *adminauth.Sessions
-	limiter      *adminauth.Limiter
-	ipLimiter    *adminauth.Limiter
-	setupLimiter *adminauth.Limiter
-	appKey       []byte
-	identityKey  []byte
-	backups      backupOperations
-	logger       *slog.Logger
+	hopping         hopReports
+	db              *sql.DB
+	repo            *repo.Repo
+	sessions        *adminauth.Sessions
+	limiter         *adminauth.Limiter
+	ipLimiter       *adminauth.Limiter
+	setupLimiter    *adminauth.Limiter
+	passwordLimiter *adminauth.Limiter
+	appKey          []byte
+	identityKey     []byte
+	backups         backupOperations
+	logger          *slog.Logger
 
 	// warpAPIURL overrides the Cloudflare registration API base (tests point
 	// it at a fake API); empty means the production URL. warpClientFactory
@@ -116,6 +118,7 @@ type Handler struct {
 	agentDigest                   string
 
 	publicIPRefresh    publicIPRefreshTracker
+	configReports      configReports
 	agentUpdates       *agentUpdates
 	subCache           *subscriptionCache
 	customFetch        customFetchGroup
@@ -139,9 +142,10 @@ func New(o Options) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	var ipLimiter, setupLimiter *adminauth.Limiter
+	var ipLimiter, setupLimiter, passwordLimiter *adminauth.Limiter
 	if o.Limiter != nil {
 		setupLimiter = adminauth.NewLimiter(o.Limiter.Max, o.Limiter.Window, o.Limiter.Lockout)
+		passwordLimiter = adminauth.NewLimiter(o.Limiter.Max, o.Limiter.Window, o.Limiter.Lockout)
 		ipMax := o.Limiter.Max * 5
 		if ipMax < 20 {
 			ipMax = 20
@@ -167,6 +171,7 @@ func New(o Options) (http.Handler, error) {
 		limiter:            o.Limiter,
 		ipLimiter:          ipLimiter,
 		setupLimiter:       setupLimiter,
+		passwordLimiter:    passwordLimiter,
 		appKey:             o.AppKey,
 		identityKey:        identityKey,
 		backups:            newBackupOperations(o.BackupDir),
@@ -262,6 +267,7 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/admin/login", adminauth.SameOrigin(http.HandlerFunc(h.handleLogin)).ServeHTTP)
 	mux.HandleFunc("POST /api/admin/logout", h.requireAdminNoRenew(h.handleLogout))
 	mux.HandleFunc("GET /api/admin/me", h.requireAdmin(h.handleMe))
+	mux.HandleFunc("PUT /api/admin/password", h.requireAdminNoRenew(h.handleChangePassword))
 
 	mux.HandleFunc("GET /api/users", h.requireAdmin(h.handleUserList))
 	mux.HandleFunc("POST /api/users", h.requireAdmin(h.handleUserCreate))
@@ -356,6 +362,7 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/dashboard/user-traffic", h.requireAdmin(h.handleDashboardUserTraffic))
 	mux.HandleFunc("GET /api/settings", h.requireAdmin(h.handleSettingsGet))
 	mux.HandleFunc("PUT /api/settings", h.requireAdmin(h.handleSettingsPut))
+	mux.HandleFunc("POST /api/settings/offline-notification/test", h.requireAdmin(h.handleOfflineTest))
 }
 
 func (h *Handler) ensureAdmin(ctx context.Context, username, password string) error {
@@ -455,10 +462,12 @@ func settingsFromMap(raw map[string]string) settingsDTO {
 		RetentionVisitAggregateDays: settingInt(raw, settingRetentionVisitAggregate, 90, 1),
 		CollectionVisits:            settingBool(raw, settingCollectionVisits, true),
 		ServerOfflineAfterSeconds:   settingInt(raw, settingServerOfflineAfter, 60, 1),
+		OfflineNotificationChannel:  offlineChannel(raw[settingOfflineDestination]),
 		SubscribeURLs:               raw[settingSubscribeURLs],
 		SubscribePath:               settingString(raw, settingSubscribePath, "s"),
 		SubscribeName:               raw[settingSubscribeName],
 		ClashMetaTemplate:           settingString(raw, settingClashTemplate, subscription.DefaultClashMetaTemplate),
+		SingBoxTemplate:             settingString(raw, settingSingBoxTemplate, subscription.DefaultSingBoxTemplate),
 	}
 }
 
@@ -505,7 +514,7 @@ func effectiveServerStatus(s repo.Server, offlineAfter time.Duration, now time.T
 	if s.Status == repo.ServerStatusDisabled {
 		return repo.ServerStatusDisabled
 	}
-	if s.LastSeenAt == nil || now.Sub(*s.LastSeenAt) > offlineAfter {
+	if s.LastSeenAt == nil || s.LastSeenAt.Unix() < now.Add(-offlineAfter).Unix() {
 		return repo.ServerStatusOffline
 	}
 	return repo.ServerStatusActive

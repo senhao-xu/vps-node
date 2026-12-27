@@ -347,7 +347,7 @@ onUnmounted(() => {
       <TopHostsRank
         :items="topHosts"
         :metric="topMetric"
-        :range-days="Number(topRange)"
+        :range-label="rangeLabel"
         :loading="topLoading"
         layout="grid"
         :active-key="activeKey"

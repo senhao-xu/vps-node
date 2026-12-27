@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, RefreshCw } from 'lucide-vue-next'
 import { getDashboardTraffic } from '@/api/dashboard'
+import { listNodes } from '@/api/nodes'
 import type { TrafficQueryParams } from '@/api/types'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import ServerFormDialog from '@/components/ServerFormDialog.vue'
@@ -16,6 +17,7 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import type { RankListItem } from '@/components/RankList.vue'
 import { useDashboardMetrics } from '@/composables/useDashboardMetrics'
 import { useServerFleet } from '@/composables/useServerFleet'
+import { useSnapshot } from '@/composables/useSnapshot'
 import { useUserTraffic } from '@/composables/useUserTraffic'
 import { useAuthStore } from '@/stores/auth'
 import { useOverviewStore } from '@/stores/overview'
@@ -30,6 +32,7 @@ const toast = useToastStore()
 const showCreateServer = ref(false)
 const refreshing = ref(false)
 const overviewErrorVisible = ref(true)
+let unmounted = false
 
 const trendCardRef = ref<InstanceType<typeof TrafficTrendCard> | null>(null)
 
@@ -37,6 +40,7 @@ const {
   trafficRange,
   trafficLoading,
   trafficError,
+  trafficStatus,
   trafficQuery,
   trafficSortKey,
   trafficSortDir,
@@ -59,13 +63,37 @@ const {
   servers,
   serversLoading,
   serversError,
-  serversLoaded,
+  serversStatus,
+  usersError,
+  usersStatus,
   attentionItems,
   loadServers,
   loadUsersSnapshot,
 } = useServerFleet()
 
-const { metrics, loadNodeCounts } = useDashboardMetrics()
+const { metrics: baseMetrics } = useDashboardMetrics()
+
+// The metrics loader keeps old counts on failure without reporting the outcome.
+// Load this pair once here so it participates in the dashboard refresh result.
+const { data: counts, status: countsStatus, load: loadNodeCounts } = useSnapshot(async () => {
+  const [active, all] = await Promise.all([
+    listNodes({ status: 'active', page: 1, pageSize: 1 }),
+    listNodes({ page: 1, pageSize: 1 }),
+  ])
+  return { active: active.total, total: all.total }
+})
+
+const metrics = computed(() => baseMetrics.value.map(item => {
+  if (item.key !== 'nodes') return item
+  const failed = countsStatus.value === 'stale' || countsStatus.value === 'unavailable'
+  return {
+    ...item,
+    value: counts.value?.active ?? (failed ? '—' : '…'),
+    subValue: counts.value ? `/ ${counts.value.total}` : undefined,
+    hint: failed ? (counts.value ? '刷新失败，显示上次数据' : '节点统计加载失败') : item.hint,
+    tone: failed ? 'warning' as const : item.tone,
+  }
+}))
 
 const greeting = computed(() => {
   const hr = new Date().getHours()
@@ -75,9 +103,14 @@ const greeting = computed(() => {
 
 const headerSubtitle = computed(() => {
   const stats = overview.stats
+  if (overview.unavailable) return '概览加载失败，请重试'
   if (!stats) return '正在汇总服务器、节点与流量状态…'
-  return `${stats.servers_online}/${stats.servers_total} 台服务器在线 · ${stats.users_online} 位用户在线 · 今日已转发 ${formatBytes(stats.traffic_today_bytes)}`
+  const prefix = overview.stale ? '概览刷新失败，显示上次数据 · ' : ''
+  return `${prefix}${stats.servers_online}/${stats.servers_total} 台服务器在线 · ${stats.users_online} 位用户在线 · 今日已转发 ${formatBytes(stats.traffic_today_bytes)}`
 })
+
+const retryNeeded = computed(() => overview.error || serversError.value || usersError.value ||
+  trafficError.value || countsStatus.value === 'stale' || countsStatus.value === 'unavailable')
 
 watch(
   () => overview.error,
@@ -90,19 +123,35 @@ function loadGlobalTraffic(params: TrafficQueryParams) {
   return getDashboardTraffic(params)
 }
 
+function retryAttention() {
+  if (serversError.value) void loadServers()
+  if (usersError.value) void loadUsersSnapshot()
+}
+
 async function refreshDashboard() {
   if (refreshing.value) return
   refreshing.value = true
+  overviewErrorVisible.value = true
   try {
-    await Promise.allSettled([
-      overview.refresh(),
-      loadTraffic(),
-      trendCardRef.value?.refresh(),
-      loadServers(),
-      loadNodeCounts(),
-      loadUsersSnapshot(),
-    ])
-    toast.show('已刷新数据')
+    const requests = {
+      概览: overview.refresh(),
+      用户流量: loadTraffic(),
+      流量趋势: trendCardRef.value?.refresh(),
+      服务器: loadServers(),
+      节点统计: loadNodeCounts(),
+      用户: loadUsersSnapshot(),
+    }
+    const results = await Promise.allSettled(Object.values(requests))
+    if (unmounted) return
+    const failed = Object.keys(requests).filter((_, index) => {
+      const result = results[index]
+      return result.status === 'rejected' || result.value === false
+    })
+    if (failed.length) {
+      toast.show(`${failed.join('、')}刷新失败，请重试`, 'danger')
+    } else if (results.every(result => result.status === 'fulfilled' && result.value !== undefined)) {
+      toast.show('已刷新数据')
+    }
   } finally {
     refreshing.value = false
   }
@@ -122,6 +171,10 @@ onMounted(() => {
   void loadServers()
   void loadNodeCounts()
   void loadUsersSnapshot()
+})
+
+onUnmounted(() => {
+  unmounted = true
 })
 </script>
 
@@ -143,7 +196,7 @@ onMounted(() => {
             :class="{ spin: refreshing }"
             aria-hidden="true"
           />
-          <span>{{ refreshing ? '刷新中' : '刷新' }}</span>
+          <span>{{ refreshing ? '刷新中' : retryNeeded ? '重试刷新' : '刷新' }}</span>
         </button>
         <button
           type="button"
@@ -157,7 +210,7 @@ onMounted(() => {
     </PageHeader>
 
     <ErrorBanner
-      v-if="overview.unavailable && overviewErrorVisible"
+      v-if="(overview.unavailable || overview.stale) && overviewErrorVisible"
       :message="overview.error"
       @dismiss="overviewErrorVisible = false"
     />
@@ -178,7 +231,9 @@ onMounted(() => {
 
       <DashboardAttentionPanel
         :items="attentionItems"
-        :loading="serversLoading && !serversLoaded"
+        :servers-status="serversStatus"
+        :users-status="usersStatus"
+        @retry="retryAttention"
       />
     </div>
 
@@ -186,13 +241,15 @@ onMounted(() => {
       <ServerFleetGrid
         :servers="servers"
         :loading="serversLoading"
+        :status="serversStatus"
         :error="serversError"
-        @dismiss-error="serversError = ''"
+        @retry="loadServers"
       />
 
       <TrafficRankCard
         :items="trafficItems"
         :loading="trafficInitialLoading"
+        :status="trafficStatus"
         @select="onRankSelect"
       />
     </div>
@@ -209,6 +266,7 @@ onMounted(() => {
         :sort-dir="trafficSortDir"
         :loading="trafficLoading"
         :initial-loading="trafficInitialLoading"
+        :status="trafficStatus"
         :error="trafficError"
         :expanded-users="expandedUsers"
         :all-visible-expanded="allVisibleExpanded"
@@ -216,7 +274,7 @@ onMounted(() => {
         @sort="onTrafficSort"
         @toggle-expand="toggleExpand"
         @toggle-all="toggleExpandAll"
-        @dismiss-error="trafficError = ''"
+        @retry="loadTraffic"
       />
     </div>
 

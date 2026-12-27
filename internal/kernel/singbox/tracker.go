@@ -17,11 +17,18 @@ import (
 	singbufio "github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	"golang.org/x/time/rate"
 )
 
 const (
 	maxVisits    = 10000
 	maxVisitHost = 253
+
+	// Speed limits are configured in Mbps (decimal megabits/s = 125,000 B/s).
+	bytesPerMbps   = int64(125_000)
+	maxBytesPerSec = int64(1 << 50)
+	minRateBurst   = int64(32 * 1024)
+	maxRateBurst   = int64(1 << 20)
 )
 
 type admission int
@@ -37,6 +44,61 @@ type pairCounters struct {
 	download atomic.Int64
 }
 
+type userRateLimiters struct {
+	up   *rate.Limiter
+	down *rate.Limiter
+}
+
+func newUserRateLimitersMbps(mbps int64) *userRateLimiters {
+	if mbps <= 0 {
+		return nil
+	}
+	var bps int64
+	if mbps >= maxBytesPerSec/bytesPerMbps {
+		bps = maxBytesPerSec
+	} else {
+		bps = mbps * bytesPerMbps
+	}
+	return newUserRateLimitersBPS(bps)
+}
+
+func newUserRateLimitersBPS(bytesPerSec int64) *userRateLimiters {
+	if bytesPerSec <= 0 {
+		return nil
+	}
+	burst := bytesPerSec / 4
+	if burst < minRateBurst {
+		burst = minRateBurst
+	}
+	if burst > maxRateBurst {
+		burst = maxRateBurst
+	}
+	if burst > bytesPerSec {
+		burst = bytesPerSec
+	}
+	return &userRateLimiters{
+		up:   rate.NewLimiter(rate.Limit(bytesPerSec), int(burst)),
+		down: rate.NewLimiter(rate.Limit(bytesPerSec), int(burst)),
+	}
+}
+
+func waitRateLimit(ctx context.Context, limiter *rate.Limiter, n int64) {
+	if limiter == nil || n <= 0 {
+		return
+	}
+	burst := int64(limiter.Burst())
+	if burst <= 0 {
+		return
+	}
+	for n > 0 {
+		step := int(min(n, burst))
+		if err := limiter.WaitN(ctx, step); err != nil {
+			return
+		}
+		n -= int64(step)
+	}
+}
+
 type connEntry struct {
 	id          uint64
 	userID      int64
@@ -46,6 +108,10 @@ type connEntry struct {
 	destPort    int
 	network     string
 	connectedAt time.Time
+	ctx         context.Context
+	cancel      context.CancelFunc
+	upLimit     *rate.Limiter
+	downLimit   *rate.Limiter
 	upload      atomic.Int64
 	download    atomic.Int64
 	pairUp      *atomic.Int64
@@ -55,36 +121,47 @@ type connEntry struct {
 func (e *connEntry) addUpload(n int64) {
 	e.upload.Add(n)
 	e.pairUp.Add(n)
+	waitRateLimit(e.ctx, e.upLimit, n)
 }
 
 func (e *connEntry) addDownload(n int64) {
 	e.download.Add(n)
 	e.pairDown.Add(n)
+	waitRateLimit(e.ctx, e.downLimit, n)
 }
 
 func (e *connEntry) countUp(n int64)   { e.addUpload(n) }
 func (e *connEntry) countDown(n int64) { e.addDownload(n) }
 
 type Table struct {
-	usersByName map[string]int64
-	nodesByTag  map[string]int64
-	limits      map[int64]int64
+	usersByName  map[string]int64
+	nodesByTag   map[string]int64
+	limits       map[int64]int64
+	rateLimiters map[int64]*userRateLimiters
 }
 
 func buildTable(users []UserRef) *Table {
 	t := &Table{
-		usersByName: map[string]int64{},
-		nodesByTag:  map[string]int64{},
-		limits:      map[int64]int64{},
+		usersByName:  map[string]int64{},
+		nodesByTag:   map[string]int64{},
+		limits:       map[int64]int64{},
+		rateLimiters: map[int64]*userRateLimiters{},
 	}
 	for _, u := range users {
 		t.usersByName[userName(u.ID)] = u.ID
 		t.limits[u.ID] = u.DeviceLimit
+		if rl := newUserRateLimitersMbps(u.SpeedLimit); rl != nil {
+			t.rateLimiters[u.ID] = rl
+		}
 		for _, n := range u.Nodes {
 			t.nodesByTag[inboundTag(n.Protocol, n.ID)] = n.ID
 		}
 	}
 	return t
+}
+
+func (t *Table) userRateLimiters(userID int64) *userRateLimiters {
+	return t.rateLimiters[userID]
 }
 
 func (t *Table) userID(name string) (int64, bool) {
@@ -165,6 +242,11 @@ func (t *ConnTracker) entry(metadata adapter.InboundContext) (*connEntry, admiss
 		t.pairs[pair] = counters
 	}
 	t.nextID++
+	connCtx, cancel := context.WithCancel(context.Background())
+	var upLimit, downLimit *rate.Limiter
+	if rl := t.table.userRateLimiters(userID); rl != nil {
+		upLimit, downLimit = rl.up, rl.down
+	}
 	e := &connEntry{
 		id:          t.nextID,
 		userID:      userID,
@@ -174,6 +256,10 @@ func (t *ConnTracker) entry(metadata adapter.InboundContext) (*connEntry, admiss
 		destPort:    int(metadata.Destination.Port),
 		network:     metadata.Network,
 		connectedAt: time.Now(),
+		ctx:         connCtx,
+		cancel:      cancel,
+		upLimit:     upLimit,
+		downLimit:   downLimit,
 		pairUp:      &counters.upload,
 		pairDown:    &counters.download,
 	}
@@ -284,6 +370,7 @@ func (t *ConnTracker) drainTraffic() map[Pair]Traffic {
 }
 
 func (t *ConnTracker) release(e *connEntry) {
+	e.cancel()
 	// Buffer the close-time visit before the entry leaves the live set: an
 	// empty live set then guarantees every release has finished recordVisit,
 	// which is what lets Runtime prune retired trackers without losing
@@ -292,6 +379,22 @@ func (t *ConnTracker) release(e *connEntry) {
 	t.mu.Lock()
 	delete(t.live, e.id)
 	t.mu.Unlock()
+}
+
+// cancelLive cancels the rate-limiter wait contexts of all currently active
+// connections without retiring the tracker itself, so teardown or config reload
+// never stalls waiting for token refills while still allowing rollback to reuse
+// this tracker for subsequent connections.
+func (t *ConnTracker) cancelLive() {
+	t.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(t.live))
+	for _, e := range t.live {
+		cancels = append(cancels, e.cancel)
+	}
+	t.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 // hasLive reports whether any tracked connection has not been released yet.
@@ -424,6 +527,7 @@ func (c *trackedConn) WriteBuffer(buffer *buf.Buffer) error {
 }
 
 func (c *trackedConn) Close() error {
+	c.entry.cancel()
 	err := c.ExtendedConn.Close()
 	c.once.Do(func() { c.tracker.release(c.entry) })
 	return err
@@ -467,6 +571,7 @@ func (c *trackedPacketConn) WritePacket(buffer *buf.Buffer, destination M.Socksa
 }
 
 func (c *trackedPacketConn) Close() error {
+	c.entry.cancel()
 	err := c.PacketConn.Close()
 	c.once.Do(func() { c.tracker.release(c.entry) })
 	return err

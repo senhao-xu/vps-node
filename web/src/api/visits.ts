@@ -1,40 +1,44 @@
 import { request } from './http'
 import type { Paged, TopHost, Visit } from './types'
 
-export interface VisitListParams {
+interface VisitScope {
   userId?: number
   serverId?: number
   nodeId?: number
   host?: string
-  /** Service range key; restricts the list to IP records inside that service's ranges. */
-  service?: string
   from?: string | null
   to?: string | null
+}
+
+export interface VisitListParams extends VisitScope {
+  /** Service range key; restricts the list to IP records inside that service's ranges. */
+  service?: string
   page?: number
   pageSize?: number
 }
 
-export interface TopHostParams {
-  userId?: number
-  serverId?: number
-  nodeId?: number
-  host?: string
-  from?: string | null
-  to?: string | null
+export interface TopHostParams extends VisitScope {
+  /** Legacy UTC calendar days, used only without an explicit range. */
   days?: number
   limit?: number
   metric?: 'hits' | 'traffic'
 }
 
-function listQuery(params: VisitListParams) {
+function scopeQuery(params: VisitScope) {
   return {
     user_id: params.userId,
     server_id: params.serverId,
     node_id: params.nodeId,
     host: params.host,
-    service: params.service,
     from: params.from,
     to: params.to,
+  }
+}
+
+function listQuery(params: VisitListParams) {
+  return {
+    ...scopeQuery(params),
+    service: params.service,
     page: params.page,
     page_size: params.pageSize,
   }
@@ -58,13 +62,8 @@ export function getServerVisits(
 export function getTopHosts(params: TopHostParams = {}): Promise<Paged<TopHost>> {
   return request<Paged<TopHost>>('/api/visits/top', {
     query: {
-      user_id: params.userId,
-      server_id: params.serverId,
-      node_id: params.nodeId,
-      host: params.host,
-      from: params.from,
-      to: params.to,
-      days: params.days,
+      ...scopeQuery(params),
+      days: params.from || params.to ? undefined : params.days,
       limit: params.limit,
       metric: params.metric,
     },

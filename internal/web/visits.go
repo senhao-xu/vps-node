@@ -103,17 +103,21 @@ func (h *Handler) handleVisitTop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	days := 7
-	if raw := r.URL.Query().Get("days"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 {
-			writeErr(w, errInvalid("invalid days"))
-			return
+	// A single explicit endpoint also selects the exact range. The other
+	// endpoint is open, as it is for the visit list.
+	var sinceDay int64
+	if filter.From == nil && filter.To == nil {
+		days := 7
+		if raw := r.URL.Query().Get("days"); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 1 {
+				writeErr(w, errInvalid("invalid days"))
+				return
+			}
+			days = min(n, 365)
 		}
-		days = n
-	}
-	if days > 365 {
-		days = 365
+		today := h.repo.CurrentTime().UTC().Truncate(24 * time.Hour)
+		sinceDay = today.AddDate(0, 0, 1-days).Unix()
 	}
 
 	limit := 20
@@ -129,8 +133,7 @@ func (h *Handler) handleVisitTop(w http.ResponseWriter, r *http.Request) {
 		limit = 200
 	}
 
-	since := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -(days - 1))
-	hosts, err := h.repo.TopVisitHosts(r.Context(), filter, since.Unix(), topMergeFetchLimit, metric)
+	hosts, err := h.repo.TopVisitHosts(r.Context(), filter, sinceDay, topMergeFetchLimit, metric)
 	if err != nil {
 		writeErr(w, err)
 		return

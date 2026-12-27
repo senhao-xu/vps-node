@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { errorMessage } from '@/api/http'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useSnapshot } from '@/composables/useSnapshot'
 import type { TrafficBucket, TrafficQueryParams, TrafficSeries } from '@/api/types'
 import ErrorBanner from '@/components/ErrorBanner.vue'
 import TrafficChart from '@/components/TrafficChart.vue'
@@ -31,10 +31,11 @@ const bucketByRange: Record<TrendRange, TrafficBucket> = {
 }
 
 const range = ref<TrendRange>('6h')
-const data = ref<TrafficSeries | null>(null)
-const loading = ref(false)
-const error = ref('')
-let requestId = 0
+const { data, loading, error, load: refresh } = useSnapshot(() =>
+  props.load({ ...rangeBounds(), bucket: bucketByRange[range.value] }),
+)
+const errorVisible = ref(true)
+watch(error, () => { errorVisible.value = true })
 
 const totalDownload = computed(() => {
   if (!data.value) return 0
@@ -63,23 +64,6 @@ function rangeBounds(): { from: string; to: string } {
   return { from: toRfc3339(from), to: toRfc3339(to) }
 }
 
-async function refresh() {
-  const id = ++requestId
-  loading.value = true
-  error.value = ''
-  try {
-    const bounds = rangeBounds()
-    const result = await props.load({ ...bounds, bucket: bucketByRange[range.value] })
-    if (id !== requestId) return
-    data.value = result
-  } catch (cause) {
-    if (id !== requestId) return
-    error.value = errorMessage(cause)
-  } finally {
-    if (id === requestId) loading.value = false
-  }
-}
-
 function setRange(next: TrendRange) {
   if (next === range.value) return
   range.value = next
@@ -89,10 +73,6 @@ function setRange(next: TrendRange) {
 
 onMounted(() => {
   void refresh()
-})
-
-onUnmounted(() => {
-  requestId += 1
 })
 
 defineExpose({ refresh })
@@ -109,6 +89,16 @@ defineExpose({ refresh })
           {{ props.title }}
         </h2>
         <span class="trend-sub">{{ props.subtitle }}</span>
+        <template v-if="error">
+          <span class="trend-sub">{{ data ? '刷新失败，显示上次数据' : '加载失败' }}</span>
+          <button
+            type="button"
+            class="btn link small"
+            @click="refresh"
+          >
+            重试
+          </button>
+        </template>
       </div>
       <div class="trend-right">
         <div
@@ -134,9 +124,9 @@ defineExpose({ refresh })
     </div>
 
     <ErrorBanner
-      v-if="error"
+      v-if="error && errorVisible"
       :message="error"
-      @dismiss="error = ''"
+      @dismiss="errorVisible = false"
     />
 
     <div

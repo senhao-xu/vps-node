@@ -149,7 +149,11 @@ func run() error {
 	resetter := janitor.NewTrafficResetter(store, time.Minute, logger)
 
 	var workers sync.WaitGroup
-	workers.Add(3)
+	workers.Add(4)
+	go func() {
+		defer workers.Done()
+		web.RunOfflineNotifications(ctx, store, cfg.AppKey(), logger)
+	}()
 	go func() {
 		defer workers.Done()
 		sweeper.Run(ctx)

@@ -12,7 +12,7 @@ const props = withDefaults(
   defineProps<{
     items: TopHost[]
     metric: TopHostMetric
-    rangeDays: number
+    rangeLabel: string
     loading?: boolean
     layout?: 'list' | 'grid'
     /** 当前生效的行键，与行的 dest_host 比较；合并的服务行是占位键 "service:<key>"。 */
@@ -65,9 +65,6 @@ const maxValue = computed(() => {
 })
 
 const gridRows = computed(() => Math.max(1, Math.ceil(props.items.length / 2)))
-
-// 1 天的窗口在文案上读作「当天」，其余范围保持「近 N 天」。
-const rangeLabel = computed(() => (props.rangeDays <= 1 ? '当天' : `近 ${props.rangeDays} 天`))
 
 function clamp(v: number): number {
   if (!Number.isFinite(v)) return 0
@@ -251,7 +248,7 @@ function isActive(host: TopHost): boolean {
             <span class="sum-unit">次</span>
           </div>
           <div class="sum-sub">
-            {{ rangeLabel }}
+            {{ props.rangeLabel }}
           </div>
         </div>
       </div>
@@ -266,7 +263,7 @@ function isActive(host: TopHost): boolean {
         >
           <div class="sum-head">
             <span class="sum-label">Top {{ props.items.length }} 流量合计</span>
-            <span class="sum-tag mono">{{ rangeLabel }}</span>
+            <span class="sum-tag mono">{{ props.rangeLabel }}</span>
           </div>
           <div class="sum-val mono">
             {{ formatBytes(totals.total) }}

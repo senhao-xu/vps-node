@@ -177,6 +177,9 @@ func (r *Runtime) stopLocked() error {
 	if r.inst == nil {
 		return nil
 	}
+	if r.tracker != nil {
+		r.tracker.cancelLive()
+	}
 	err := r.inst.Close()
 	r.inst = nil
 	r.tracker = nil

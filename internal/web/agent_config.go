@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"vps-node/internal/agentclient"
-	"vps-node/internal/backup"
 	"vps-node/internal/httpx"
 	"vps-node/internal/repo"
 	"vps-node/internal/secrets"
@@ -39,7 +38,7 @@ func (h *Handler) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errForbidden("config sync is disabled for this server"))
 		return
 	}
-	generation, err := h.repo.GetSettingOr(r.Context(), backup.ConfigGenerationSetting, "")
+	generation, err := h.configGeneration(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return

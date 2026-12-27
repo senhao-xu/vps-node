@@ -162,11 +162,21 @@ function toBase64(text: string): string {
   return btoa(binary)
 }
 
+function appendQueryParam(rawUrl: string, key: string, value: string): string {
+  if (!rawUrl) return ''
+  const hashIndex = rawUrl.indexOf('#')
+  const base = hashIndex >= 0 ? rawUrl.slice(0, hashIndex) : rawUrl
+  const hash = hashIndex >= 0 ? rawUrl.slice(hashIndex) : ''
+  const sep = base.includes('?') ? '&' : '?'
+  return `${base}${sep}${encodeURIComponent(key)}=${encodeURIComponent(value)}${hash}`
+}
+
 const clashLink = computed(() => `clash://install-config?url=${encodeURIComponent(subscriptionUrl.value)}`)
 const shadowrocketLink = computed(() => `shadowrocket://add/sub://${toBase64(subscriptionUrl.value)}`)
+const singBoxSubscriptionUrl = computed(() => appendQueryParam(subscriptionUrl.value, 'flag', 'sing-box'))
 const singBoxLink = computed(
   () =>
-    `sing-box://import-remote-profile?url=${encodeURIComponent(subscriptionUrl.value)}#${encodeURIComponent(props.user.username)}`,
+    `sing-box://import-remote-profile?url=${encodeURIComponent(singBoxSubscriptionUrl.value)}#${encodeURIComponent(props.user.username)}`,
 )
 
 function openDeepLink(link: string) {
@@ -374,7 +384,7 @@ async function resetToken() {
             </span>
             <div class="client-info">
               <span class="client-name">Sing-box</span>
-              <span class="client-desc">跨平台通用核心</span>
+              <span class="client-desc">原生 JSON 配置导入</span>
             </div>
             <button
               type="button"

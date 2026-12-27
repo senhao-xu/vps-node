@@ -215,3 +215,107 @@ func TestAdminAndAgentAuthScopesDoNotCross(t *testing.T) {
 		t.Fatalf("agent token must not grant admin me access, got %d %s", resp.StatusCode, body)
 	}
 }
+
+func TestChangePasswordSuccessAndSessionRotation(t *testing.T) {
+	e := newTestEnv(t)
+	cookieA := e.login(t)
+	cookieB := e.login(t)
+
+	const nextPass = "new-strong-password-2026!"
+	resp, body := e.do(t, "PUT", "/api/admin/password", map[string]string{
+		"current_password": testAdminPass,
+		"new_password":     nextPass,
+	}, cookieA)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("change password: %d %s", resp.StatusCode, body)
+	}
+
+	var rotated []*http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == adminauth.CookieName {
+			rotated = append(rotated, c)
+		}
+	}
+	if len(rotated) != 1 || rotated[0].Value == "" || rotated[0].Value == cookieA.Value {
+		t.Fatalf("expected exactly one rotated session cookie, got %+v", rotated)
+	}
+	freshCookie := rotated[0]
+
+	// New session works immediately.
+	resp, body = e.do(t, "GET", "/api/admin/me", nil, freshCookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("me with rotated cookie: %d %s", resp.StatusCode, body)
+	}
+
+	// Both the previous cookie and other device sessions must be invalidated.
+	for name, stale := range map[string]*http.Cookie{"old": cookieA, "other": cookieB} {
+		resp, body = e.do(t, "GET", "/api/admin/me", nil, stale)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s session must be revoked after password change, got %d %s", name, resp.StatusCode, body)
+		}
+	}
+
+	// Old password fails login, new password succeeds.
+	resp, _ = e.do(t, "POST", "/api/admin/login", map[string]string{"username": testAdminUser, "password": testAdminPass}, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old password must fail login, got %d", resp.StatusCode)
+	}
+	resp, body = e.do(t, "POST", "/api/admin/login", map[string]string{"username": testAdminUser, "password": nextPass}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("new password must succeed login, got %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestChangePasswordValidationAndRateLimit(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+
+	// Unauthenticated request rejected.
+	resp, _ := e.do(t, "PUT", "/api/admin/password", map[string]string{
+		"current_password": testAdminPass,
+		"new_password":     "valid-new-password-123",
+	}, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated change password must be 401, got %d", resp.StatusCode)
+	}
+
+	invalidCases := []struct {
+		name string
+		cur  string
+		next string
+	}{
+		{"missing current", "", "valid-new-password-123"},
+		{"short", testAdminPass, "short77"},
+		{"blank", testAdminPass, "        "},
+		{"weak", testAdminPass, "password"},
+		{"too long", testAdminPass, string(make([]byte, 73))},
+		{"same", testAdminPass, testAdminPass},
+	}
+	for _, tc := range invalidCases {
+		resp, body := e.do(t, "PUT", "/api/admin/password", map[string]string{
+			"current_password": tc.cur,
+			"new_password":     tc.next,
+		}, cookie)
+		if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+			t.Fatalf("%s: expected 422 validation, got %d %s", tc.name, resp.StatusCode, body)
+		}
+	}
+
+	// Wrong current password returns 403 and eventually triggers 429 rate_limited.
+	for i := 0; i < 3; i++ {
+		resp, body := e.do(t, "PUT", "/api/admin/password", map[string]string{
+			"current_password": "wrong-current-pass",
+			"new_password":     "valid-new-password-123",
+		}, cookie)
+		if resp.StatusCode != http.StatusForbidden || errorCode(t, body) != "forbidden" {
+			t.Fatalf("attempt %d: expected 403 forbidden, got %d %s", i+1, resp.StatusCode, body)
+		}
+	}
+	resp, body := e.do(t, "PUT", "/api/admin/password", map[string]string{
+		"current_password": testAdminPass,
+		"new_password":     "valid-new-password-123",
+	}, cookie)
+	if resp.StatusCode != http.StatusTooManyRequests || errorCode(t, body) != "rate_limited" {
+		t.Fatalf("expected 429 rate_limited after repeated failures, got %d %s", resp.StatusCode, body)
+	}
+}

@@ -70,11 +70,7 @@ const navSections = computed(() => {
   return sections
 })
 
-const offlineServers = computed(() => {
-  const stats = overview.stats
-  if (!stats) return 0
-  return Math.max(0, stats.servers_total - stats.servers_online)
-})
+const offlineServers = computed(() => overview.stats?.servers_offline ?? 0)
 
 const syncPulseTone = computed(() => {
   if (overview.unavailable) return 'danger'

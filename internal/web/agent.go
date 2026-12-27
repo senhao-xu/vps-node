@@ -86,6 +86,12 @@ type heartbeatRequest struct {
 	ReportedIP     string   `json:"public_ip"`
 	ReportedIPv6   string   `json:"public_ipv6"`
 	LastApplyError string   `json:"last_apply_error,omitempty"`
+
+	AppliedRevision   *int64 `json:"applied_revision"`
+	AppliedGeneration string `json:"applied_generation"`
+	LastSyncAt        int64  `json:"last_sync_at"`
+	LastSyncError     string `json:"last_sync_error"`
+
 	// ReportedIPv6ProbeFailed marks an inconclusive IPv6 lookup on the agent:
 	// an IPv6 route exists but the probe could not confirm an address.
 	ReportedIPv6ProbeFailed bool `json:"public_ipv6_probe_failed"`
@@ -136,7 +142,16 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errValidation("uptime_seconds must be non-negative"))
 		return
 	}
+	if (req.AppliedRevision != nil && *req.AppliedRevision < 0) || req.LastSyncAt < 0 {
+		writeErr(w, errValidation("applied_revision and last_sync_at must be non-negative"))
+		return
+	}
 
+	generation, err := h.configGeneration(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	seenAt := time.Now().UTC()
 	offlineAfter := h.offlineAfter(r.Context())
 	beforeStatus, afterStatus := "", ""
@@ -155,8 +170,10 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	if !serverDisabled {
 		h.hopping.set(serverID, req.HopStatus)
+		h.configReports.record(serverID, generation, req)
 	} else {
 		h.hopping.set(serverID, nil)
+		h.configReports.forget(serverID)
 	}
 	if serverStatusFlipped(beforeStatus, afterStatus) {
 		h.events.publish()

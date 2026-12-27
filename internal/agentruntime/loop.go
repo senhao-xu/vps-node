@@ -79,6 +79,8 @@ type Loop struct {
 	visitInflightIdx   int
 	pendingVisits      []kernelsingbox.Visit
 	lastApplyError     string
+	lastSyncAt         time.Time
+	lastSyncError      string
 	forceApply         bool
 	lastFailedRevision int64
 	failedAttempts     int
@@ -181,6 +183,8 @@ func (l *Loop) Run(ctx context.Context) error {
 	}
 	l.logger.Info("agent identity ready", "server_id", l.state.ServerID)
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	defer l.stopHops()
 	l.startDetectionWorker(ctx)
 
@@ -206,49 +210,69 @@ func (l *Loop) Run(ctx context.Context) error {
 	if _, err := l.heartbeatPass(ctx, nudge); err != nil {
 		return err
 	}
-	l.syncPass(ctx)
-	l.telemetryPass(ctx)
 
+	// A single worker owns kernel reloads, drains and batch replay. Join it
+	// before stopping the kernel or flushing the last batches.
+	var worker sync.WaitGroup
+	worker.Go(func() { l.runSyncAndTelemetry(ctx, syncNow) })
+	err := l.runHeartbeats(ctx, hbNow, nudge)
+	cancel()
+	worker.Wait()
+	if err != nil {
+		if l.kernel != nil {
+			_ = l.kernel.Stop()
+		}
+		return err
+	}
+	l.shutdownFlush()
+	l.logger.Info("agent stopped")
+	return nil
+}
+
+func (l *Loop) runHeartbeats(ctx context.Context, hbNow <-chan struct{}, nudge func()) error {
 	hbInterval := positiveDuration(l.cfg.HeartbeatInterval, 30*time.Second)
-	syncInterval := positiveDuration(l.cfg.SyncInterval, 30*time.Second)
-	trafficInterval := positiveDuration(l.cfg.TrafficInterval, 60*time.Second)
-
 	hbTicker := time.NewTicker(hbInterval)
 	defer hbTicker.Stop()
-	syncTicker := time.NewTicker(syncInterval)
-	defer syncTicker.Stop()
-	telemetryTicker := time.NewTicker(trafficInterval)
-	defer telemetryTicker.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
-			l.shutdownFlush()
-			l.logger.Info("agent stopped")
 			return nil
 		case <-hbTicker.C:
 			interval, err := l.heartbeatPass(ctx, nudge)
 			if err != nil {
-				if l.kernel != nil {
-					_ = l.kernel.Stop()
-				}
 				return err
 			}
-			if interval > 0 && interval != l.cfg.HeartbeatInterval {
-				l.cfg.HeartbeatInterval = interval
+			if interval > 0 && interval != hbInterval {
+				hbInterval = interval
 				hbTicker.Reset(interval)
 			}
+		case <-hbNow:
+			if _, err := l.heartbeatPass(ctx, nudge); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (l *Loop) runSyncAndTelemetry(ctx context.Context, syncNow <-chan struct{}) {
+	l.syncPass(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	l.telemetryPass(ctx)
+
+	syncTicker := time.NewTicker(positiveDuration(l.cfg.SyncInterval, 30*time.Second))
+	defer syncTicker.Stop()
+	telemetryTicker := time.NewTicker(positiveDuration(l.cfg.TrafficInterval, 60*time.Second))
+	defer telemetryTicker.Stop()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
 		case <-syncTicker.C:
 			l.syncPass(ctx)
 		case <-syncNow:
 			l.syncPass(ctx)
-		case <-hbNow:
-			if _, err := l.heartbeatPass(ctx, nudge); err != nil {
-				if l.kernel != nil {
-					_ = l.kernel.Stop()
-				}
-				return err
-			}
 		case <-telemetryTicker.C:
 			l.telemetryPass(ctx)
 		}
@@ -373,9 +397,25 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		m = collected
 	}
 	now := l.nowTime()
+	req := agentclient.HeartbeatRequest{
+		Version:       l.version,
+		Digest:        l.digest,
+		CPUPercent:    m.CPUPercent,
+		MemoryPercent: m.MemoryPercent,
+		DiskPercent:   m.DiskPercent,
+		UptimeSeconds: m.UptimeSeconds,
+	}
 	l.mu.Lock()
-	lastErr := l.lastApplyError
-	hopStatus := l.hops.status
+	req.LastApplyError = l.lastApplyError
+	req.LastSyncError = l.lastSyncError
+	req.HopStatus = l.hops.status
+	// A restored state alone cannot confirm what this process is running.
+	if !l.lastSyncAt.IsZero() {
+		revision := l.state.AppliedRevision
+		req.AppliedRevision = &revision
+		req.AppliedGeneration = l.state.AppliedGeneration
+		req.LastSyncAt = l.lastSyncAt.Unix()
+	}
 	probe := l.publicIPRefreshPending && now.Sub(l.lastPublicIPRefresh) >= publicIPRefreshMinInterval
 	if probe {
 		l.publicIPRefreshPending = false
@@ -385,16 +425,6 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	l.publicIPRefreshAckPending = refreshed
 	l.mu.Unlock()
 
-	req := agentclient.HeartbeatRequest{
-		Version:        l.version,
-		Digest:         l.digest,
-		CPUPercent:     m.CPUPercent,
-		MemoryPercent:  m.MemoryPercent,
-		DiskPercent:    m.DiskPercent,
-		UptimeSeconds:  m.UptimeSeconds,
-		LastApplyError: lastErr,
-		HopStatus:      hopStatus,
-	}
 	req.UpdateArch, req.UpdateStatus = l.updates.Report()
 	if probe && l.publicIP != nil {
 		l.publicIP.Invalidate()
@@ -418,7 +448,7 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 	l.observeDetectionEpoch(resp.DetectionEpoch)
 	l.observePanelBuild(resp.PanelVersion, resp.ExpectedAgentDigest)
 	if l.updates != nil && resp.OK {
-		if lastErr == "" && l.updates.Heartbeat(resp.ServerRevision) && l.nudgeHeartbeat != nil {
+		if req.LastApplyError == "" && l.updates.Heartbeat(resp.ServerRevision) && l.nudgeHeartbeat != nil {
 			l.nudgeHeartbeat()
 		}
 		if task := resp.Update; task != nil {
@@ -433,8 +463,9 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		l.retryFailedAfter = time.Time{}
 	}
 	inFailedBackoff := l.failedAttempts > 0 && resp.ServerRevision == l.lastFailedRevision && l.nowTime().Before(l.retryFailedAfter)
+	needsSync := resp.ServerRevision > l.state.AppliedRevision && !inFailedBackoff
 	l.mu.Unlock()
-	if resp.ServerRevision > l.state.AppliedRevision && !inFailedBackoff && nudge != nil {
+	if needsSync && nudge != nil {
 		nudge()
 	}
 	if resp.RefreshPublicIP {
@@ -512,30 +543,67 @@ func (l *Loop) reconcileSeq(resp *agentclient.HeartbeatResponse) {
 	l.awaitingHeartbeat = false
 }
 
+// Transport errors can include the full URL, and API errors include arbitrary
+// response text. Only expose a fixed category or the HTTP status.
+func configPollError(err error) string {
+	var apiErr *agentclient.APIError
+	switch {
+	case errors.As(err, &apiErr):
+		return fmt.Sprintf("config poll failed (HTTP %d)", apiErr.Status)
+	case errors.Is(err, context.DeadlineExceeded):
+		return "config poll timed out"
+	default:
+		return "config poll failed"
+	}
+}
+
 func (l *Loop) syncPass(ctx context.Context) {
 	l.mu.Lock()
 	force := l.forceApply
+	revision, generation := l.state.AppliedRevision, l.state.AppliedGeneration
 	l.mu.Unlock()
 
-	applied := l.state.AppliedRevision
+	applied := revision
 	if force {
 		applied = 0
 	}
-	resp, err := l.client.ConfigWithGeneration(ctx, applied, l.state.AppliedGeneration)
+	resp, err := l.client.ConfigWithGeneration(ctx, applied, generation)
 	if err != nil {
+		if ctx.Err() == context.Canceled {
+			return
+		}
+		message := configPollError(err)
 		var apiErr *agentclient.APIError
-		if errors.As(err, &apiErr) && (apiErr.Status == 401 || apiErr.Status == 403) {
-			l.clearHops(!force || l.hops.desired == nil)
-			l.mu.Lock()
+		rejected := errors.As(err, &apiErr) && (apiErr.Status == 401 || apiErr.Status == 403)
+		l.mu.Lock()
+		l.lastSyncError = message
+		if rejected {
 			l.forceApply = true
-			l.mu.Unlock()
+		}
+		l.mu.Unlock()
+		if rejected {
+			l.clearHops(!force || l.hops.desired == nil)
 		} else {
 			l.refreshHops(ctx, false)
 		}
-		l.logger.Warn("config poll failed; keeping last applied revision", "applied_revision", l.state.AppliedRevision, "error", err)
+		l.logger.Warn("config poll failed; keeping last applied revision", "applied_revision", revision, "error", message)
 		return
 	}
 	if resp.Config == nil || len(resp.Config.Singbox) == 0 {
+		l.mu.Lock()
+		if resp.Status == "current" && resp.Revision == applied {
+			// A versionless startup poll can confirm the empty revision.
+			// Older panels omit generation on subsequent current responses.
+			if l.lastSyncAt.IsZero() || resp.Generation != "" {
+				l.state.AppliedGeneration = resp.Generation
+			}
+			l.state.AppliedRevision = resp.Revision
+			l.lastSyncAt = l.nowTime()
+			l.lastSyncError = ""
+		} else {
+			l.lastSyncError = "invalid config response"
+		}
+		l.mu.Unlock()
 		if force && resp.Status == "current" && resp.Revision == 0 && resp.Hopping != nil {
 			l.hops.desired = &agentclient.HopConfig{Backend: resp.Hopping.Backend}
 		}
@@ -554,6 +622,7 @@ func (l *Loop) syncPass(ctx context.Context) {
 
 	now := l.nowTime()
 	l.mu.Lock()
+	l.lastSyncError = ""
 	if l.failedAttempts > 0 && resp.Revision != l.lastFailedRevision {
 		l.lastFailedRevision = 0
 		l.failedAttempts = 0
@@ -612,9 +681,10 @@ func (l *Loop) syncPass(ctx context.Context) {
 	l.lastFailedRevision = 0
 	l.failedAttempts = 0
 	l.retryFailedAfter = time.Time{}
-	l.mu.Unlock()
 	l.state.AppliedRevision = resp.Revision
 	l.state.AppliedGeneration = resp.Generation
+	l.lastSyncAt = l.nowTime()
+	l.mu.Unlock()
 	l.applyHops(ctx, resp)
 	if l.updates != nil && l.updates.Applied(resp.Revision) && l.nudgeHeartbeat != nil {
 		l.nudgeHeartbeat()
@@ -1112,7 +1182,7 @@ func buildVisitBatches(visits []kernelsingbox.Visit, base int64) []agentclient.V
 func toUserRefs(users []agentclient.User) []kernelsingbox.UserRef {
 	out := make([]kernelsingbox.UserRef, 0, len(users))
 	for _, u := range users {
-		ref := kernelsingbox.UserRef{ID: u.ID, DeviceLimit: u.DeviceLimit, Nodes: make([]kernelsingbox.NodeRef, 0, len(u.Nodes))}
+		ref := kernelsingbox.UserRef{ID: u.ID, SpeedLimit: u.SpeedLimit, DeviceLimit: u.DeviceLimit, Nodes: make([]kernelsingbox.NodeRef, 0, len(u.Nodes))}
 		for _, n := range u.Nodes {
 			ref.Nodes = append(ref.Nodes, kernelsingbox.NodeRef{
 				ID:       n.ID,

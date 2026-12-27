@@ -127,9 +127,9 @@ func isAlwaysBlockedIP(ip netip.Addr) bool {
 		ip.IsMulticast()
 }
 
-// isPrivateOrSpecialIP reports whether ip is non-public (always-blocked,
+// IsPrivateOrSpecialIP reports whether ip is non-public (always-blocked,
 // loopback, RFC1918, ULA fc00::/7, or CGNAT 100.64.0.0/10).
-func isPrivateOrSpecialIP(ip netip.Addr) bool {
+func IsPrivateOrSpecialIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if isAlwaysBlockedIP(ip) {
 		return true
@@ -139,7 +139,7 @@ func isPrivateOrSpecialIP(ip netip.Addr) bool {
 
 func anyPublicIP(ips []netip.Addr) bool {
 	for _, ip := range ips {
-		if !isPrivateOrSpecialIP(ip) {
+		if !IsPrivateOrSpecialIP(ip) {
 			return true
 		}
 	}
@@ -151,7 +151,7 @@ func validateTargetIPs(ips []netip.Addr, blockPrivate bool) error {
 		if isAlwaysBlockedIP(ip) {
 			return errBlockedIP
 		}
-		if blockPrivate && isPrivateOrSpecialIP(ip) {
+		if blockPrivate && IsPrivateOrSpecialIP(ip) {
 			return errRedirectToPrivateIP
 		}
 	}

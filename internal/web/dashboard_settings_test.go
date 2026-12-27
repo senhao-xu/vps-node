@@ -87,6 +87,10 @@ func TestDashboardCounts(t *testing.T) {
 	server1 := e.seedServer(t, "fresh")
 	e.seedServer(t, "no-heartbeat")
 	server3 := e.seedServer(t, "disabled")
+	server4 := e.seedServer(t, "stale")
+	if err := e.repo.UpdateServerMetrics(ctx, server4, 10, 20, 30, 999, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	node1 := e.seedNode(t, server1, "n1", 443)
 
 	if err := e.repo.UpdateServerMetrics(ctx, server1, 10, 20, 30, 999, time.Now()); err != nil {
@@ -133,11 +137,13 @@ func TestDashboardCounts(t *testing.T) {
 	if d["users_online"].(float64) != 1 {
 		t.Fatalf("users_online: %s", body)
 	}
-	if d["servers_total"].(float64) != 3 {
+	if d["servers_total"].(float64) != 4 {
 		t.Fatalf("servers_total: %s", body)
 	}
-	if d["servers_online"].(float64) != 1 {
-		t.Fatalf("servers_online must count only enabled servers with fresh heartbeat: %s", body)
+	for _, field := range []string{"servers_online", "servers_offline", "servers_disabled", "servers_pending"} {
+		if d[field] != float64(1) {
+			t.Fatalf("expected one %s: %s", field, body)
+		}
 	}
 	if d["nodes_total"].(float64) != 1 {
 		t.Fatalf("nodes_total: %s", body)

@@ -453,3 +453,162 @@ func (f *fakePacketConn) SetReadDeadline(time.Time) error  { return nil }
 func (f *fakePacketConn) SetWriteDeadline(time.Time) error { return nil }
 
 var _ N.PacketConn = (*fakePacketConn)(nil)
+
+func TestTrackerSpeedLimitConfiguration(t *testing.T) {
+	unlimited := NewConnTracker([]UserRef{{
+		ID:         1,
+		SpeedLimit: 0,
+		Nodes:      []NodeRef{{ID: 7, Protocol: "vless", Port: 443}},
+	}})
+	if unlimited.table.userRateLimiters(1) != nil {
+		t.Fatal("speed_limit=0 must not install rate limiters")
+	}
+
+	limited := NewConnTracker([]UserRef{{
+		ID:         1,
+		SpeedLimit: 10, // 10 Mbps = 1,250,000 B/s
+		Nodes:      []NodeRef{{ID: 7, Protocol: "vless", Port: 443}},
+	}})
+	rl := limited.table.userRateLimiters(1)
+	if rl == nil || rl.up == nil || rl.down == nil {
+		t.Fatal("speed_limit>0 must configure both upload and download limiters")
+	}
+	wantRate := float64(10 * bytesPerMbps)
+	if float64(rl.up.Limit()) != wantRate || float64(rl.down.Limit()) != wantRate {
+		t.Fatalf("unexpected rate limit: up=%v down=%v want=%v", rl.up.Limit(), rl.down.Limit(), wantRate)
+	}
+	if rl.up == rl.down {
+		t.Fatal("upload and download limiters must be independent")
+	}
+
+	// Overflow guard: huge speed limit must not wrap negative.
+	huge := NewConnTracker([]UserRef{{
+		ID:         2,
+		SpeedLimit: 1 << 60,
+		Nodes:      []NodeRef{{ID: 7, Protocol: "vless", Port: 443}},
+	}})
+	if hrl := huge.table.userRateLimiters(2); hrl == nil || hrl.up.Limit() <= 0 || hrl.up.Burst() <= 0 {
+		t.Fatalf("huge speed limit must stay positive, got %+v", hrl)
+	}
+}
+
+func TestTrackerEnforcesSpeedLimitAcrossConnectionsAndDirections(t *testing.T) {
+	tracker := NewConnTracker([]UserRef{{
+		ID:         1,
+		SpeedLimit: 1,
+		Nodes:      []NodeRef{{ID: 7, Protocol: "vless", Port: 443}},
+	}})
+	// Use a tight byte/s limiter so the test finishes quickly and deterministically:
+	// 10 KiB/s with 1 KiB burst -> sending 2.5 KiB requires ~150ms of pacing.
+	tracker.table.rateLimiters[1] = newUserRateLimitersBPS(10 * 1024)
+	tracker.table.rateLimiters[1].up.SetBurst(1024)
+	tracker.table.rateLimiters[1].down.SetBurst(1024)
+
+	c1, s1 := net.Pipe()
+	defer s1.Close()
+	c2, s2 := net.Pipe()
+	defer s2.Close()
+
+	t1 := tracker.RoutedConnection(context.Background(), c1, testMetadata("u-1", "vless-7", "10.0.0.1"), nil, nil).(*trackedConn)
+	t2 := tracker.RoutedConnection(context.Background(), c2, testMetadata("u-1", "vless-7", "10.0.0.1"), nil, nil).(*trackedConn)
+	defer t1.Close()
+	defer t2.Close()
+
+	chunk := make([]byte, 1280)
+	// Drain writes from server sides in background.
+	go func() { _, _ = io.Copy(io.Discard, s1) }()
+	go func() { _, _ = io.Copy(io.Discard, s2) }()
+
+	// Two connections share the user's download limiter: 2 * 1280 = 2560 B.
+	// First 1024 B comes from initial burst; remaining 1536 B takes ~150ms at 10 KiB/s.
+	start := time.Now()
+	errCh := make(chan error, 2)
+	go func() {
+		_, err := t1.Write(chunk)
+		errCh <- err
+	}()
+	go func() {
+		_, err := t2.Write(chunk)
+		errCh <- err
+	}()
+	for range 2 {
+		if err := <-errCh; err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
+		t.Fatalf("shared download rate limit did not throttle: elapsed=%v", elapsed)
+	}
+
+	// Unwrapped CountFunc path (used by sing/common/bufio CopyExtended & splice)
+	// must also enforce upload throttling independently of download.
+	_, upCounters := t1.UnwrapReader()
+	if len(upCounters) == 0 {
+		t.Fatal("UnwrapReader must expose upload count func")
+	}
+	upStart := time.Now()
+	upCounters[0](2560)
+	if elapsed := time.Since(upStart); elapsed < 100*time.Millisecond {
+		t.Fatalf("unwrapped upload count func did not throttle: elapsed=%v", elapsed)
+	}
+}
+
+func TestTrackerSpeedLimitUnblocksOnClose(t *testing.T) {
+	tracker := NewConnTracker([]UserRef{{
+		ID:         1,
+		SpeedLimit: 1,
+		Nodes:      []NodeRef{{ID: 7, Protocol: "vless", Port: 443}},
+	}})
+	// 100 bytes/s with 100-byte burst: a 5000-byte transfer would wait ~49s unless canceled.
+	tracker.table.rateLimiters[1] = newUserRateLimitersBPS(100)
+	tracker.table.rateLimiters[1].down.SetBurst(100)
+
+	client, server := net.Pipe()
+	defer server.Close()
+	go func() { _, _ = io.Copy(io.Discard, server) }()
+
+	tracked := tracker.RoutedConnection(context.Background(), client, testMetadata("u-1", "vless-7", "10.0.0.1"), nil, nil).(*trackedConn)
+
+	done := make(chan struct{})
+	go func() {
+		_, _ = tracked.Write(make([]byte, 5000))
+		close(done)
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	closeStart := time.Now()
+	_ = tracked.Close()
+
+	select {
+	case <-done:
+		if elapsed := time.Since(closeStart); elapsed > time.Second {
+			t.Fatalf("Close took too long to unblock rate-limited write: %v", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("rate-limited write did not unblock after Close")
+	}
+}
+
+func TestTrackerSpeedLimitPacketConn(t *testing.T) {
+	tracker := NewConnTracker([]UserRef{{
+		ID:         1,
+		SpeedLimit: 1,
+		Nodes:      []NodeRef{{ID: 7, Protocol: "hysteria2", Port: 443}},
+	}})
+	tracker.table.rateLimiters[1] = newUserRateLimitersBPS(10 * 1024)
+	tracker.table.rateLimiters[1].down.SetBurst(1024)
+
+	fake := &fakePacketConn{}
+	packet := tracker.RoutedPacketConnection(context.Background(), fake, testMetadata("u-1", "hysteria2-7", "10.0.0.1"), nil, nil).(*trackedPacketConn)
+	defer packet.Close()
+
+	start := time.Now()
+	for range 3 {
+		if err := packet.WritePacket(buf.As(make([]byte, 800)), M.Socksaddr{}); err != nil {
+			t.Fatalf("write packet: %v", err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed < 90*time.Millisecond {
+		t.Fatalf("packet download rate limit did not throttle: elapsed=%v", elapsed)
+	}
+}

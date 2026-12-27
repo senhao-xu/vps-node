@@ -5,7 +5,7 @@ import ErrorBanner from '@/components/ErrorBanner.vue'
 import ProgressBar from '@/components/ProgressBar.vue'
 import { regionCode } from '@/utils/avatar'
 import { formatBytes } from '@/utils/format'
-import { serverStatusInfo } from '@/utils/labels'
+import { serverDisplayStatus, serverStatusInfo } from '@/utils/labels'
 
 defineProps<{
   servers: ServerItem[]
@@ -85,8 +85,8 @@ function serverTrafficPercent(s: ServerItem): number {
           <span class="tile-name">{{ srv.name }}</span>
           <i
             class="status-dot"
-            :class="serverStatusInfo(srv.status).tone"
-            :title="serverStatusInfo(srv.status).label"
+            :class="serverStatusInfo(serverDisplayStatus(srv)).tone"
+            :title="serverStatusInfo(serverDisplayStatus(srv)).label"
           />
         </div>
         <div class="tile-metrics">
