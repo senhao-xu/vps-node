@@ -315,6 +315,11 @@ func TestDeleteServerRefreshesOnlineCountsAcrossServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, grant := range []struct{ user, node int64 }{{onlyA, nodeA}, {both, nodeA}, {both, nodeB}} {
+		if err := r.AuthorizeUserNode(ctx, grant.user, grant.node); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, _, err := r.IngestDeviceBatch(ctx, agentA, 1, a, []repo.NewOnlineDevice{
 		{UserID: onlyA, NodeID: nodeA, IP: "one", Online: 1},
 		{UserID: both, NodeID: nodeA, IP: "shared", Online: 1},

@@ -538,6 +538,9 @@ func TestIngestDeviceBatchPrunesStale(t *testing.T) {
 	userID := mustCreateUser(t, r, "uuid-s")
 	serverID := mustCreateServer(t, r, "s1")
 	nodeID := mustCreateNode(t, r, serverID, "n1", 443)
+	if err := r.AuthorizeUserNode(ctx, userID, nodeID); err != nil {
+		t.Fatalf("authorize user: %v", err)
+	}
 	agentID, err := r.CreateAgent(ctx, serverID, "agent-hash", "")
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
@@ -583,6 +586,9 @@ func TestDevicesAndTraffic(t *testing.T) {
 	userID := mustCreateUser(t, r, "uuid-t")
 	serverID := mustCreateServer(t, r, "s1")
 	nodeID := mustCreateNode(t, r, serverID, "n1", 443)
+	if err := r.AuthorizeUserNode(ctx, userID, nodeID); err != nil {
+		t.Fatalf("authorize user: %v", err)
+	}
 	agentID, err := r.CreateAgent(ctx, serverID, "agent-hash", "")
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
@@ -641,6 +647,11 @@ func TestIngestDeviceBatchChunkedSnapshot(t *testing.T) {
 	nodeID := mustCreateNode(t, r, serverID, "n1", 443)
 	userA := mustCreateUser(t, r, "uuid-a")
 	userB := mustCreateUser(t, r, "uuid-b")
+	for _, uid := range []int64{userA, userB} {
+		if err := r.AuthorizeUserNode(ctx, uid, nodeID); err != nil {
+			t.Fatalf("authorize user: %v", err)
+		}
+	}
 	agentID, err := r.CreateAgent(ctx, serverID, "agent-hash", "")
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
@@ -778,6 +789,11 @@ func TestOnlineCountCountsDistinctIPs(t *testing.T) {
 	node1 := mustCreateNode(t, r, serverID, "n1", 443)
 	node2 := mustCreateNode(t, r, serverID, "n2", 8443)
 	userID := mustCreateUser(t, r, "uuid-oc")
+	for _, nid := range []int64{node1, node2} {
+		if err := r.AuthorizeUserNode(ctx, userID, nid); err != nil {
+			t.Fatalf("authorize user: %v", err)
+		}
+	}
 	agentID, err := r.CreateAgent(ctx, serverID, "agent-hash", "")
 	if err != nil {
 		t.Fatalf("create agent: %v", err)

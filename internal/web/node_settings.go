@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"crypto/tls"
 	"crypto/x509"
@@ -138,12 +139,19 @@ func (h *Handler) buildNodeSettingsWithValidation(protocol string, raw json.RawM
 		return "", nil, errInvalid("invalid protocol")
 	}
 	plain := map[string]any{}
+	var currentPlainJSON []byte
 	if currentSettings != "" {
 		if err := json.Unmarshal([]byte(currentSettings), &plain); err != nil {
 			return "", nil, fmt.Errorf("decode current node settings: %w", err)
 		}
+		var err error
+		currentPlainJSON, err = json.Marshal(plain)
+		if err != nil {
+			return "", nil, fmt.Errorf("normalize current node settings: %w", err)
+		}
 	}
 	secretFields := map[string]any{}
+	var currentSecretJSON []byte
 	if len(currentSecret) > 0 {
 		secretJSON, err := secrets.Decrypt(h.appKey, currentSecret)
 		if err != nil {
@@ -151,6 +159,13 @@ func (h *Handler) buildNodeSettingsWithValidation(protocol string, raw json.RawM
 		}
 		if err := json.Unmarshal(secretJSON, &secretFields); err != nil {
 			return "", nil, fmt.Errorf("decode current node secrets: %w", err)
+		}
+		if secretFields == nil {
+			secretFields = map[string]any{}
+		}
+		currentSecretJSON, err = json.Marshal(secretFields)
+		if err != nil {
+			return "", nil, fmt.Errorf("normalize current node secrets: %w", err)
 		}
 	}
 
@@ -232,12 +247,21 @@ func (h *Handler) buildNodeSettingsWithValidation(protocol string, raw json.RawM
 	if err != nil {
 		return "", nil, err
 	}
+	if currentSettings != "" && len(currentPlainJSON) > 0 && bytes.Equal(currentPlainJSON, settingsBytes) {
+		settingsBytes = []byte(currentSettings)
+	}
 	if len(secretFields) == 0 {
 		return string(settingsBytes), nil, nil
 	}
 	secretBytes, err := json.Marshal(secretFields)
 	if err != nil {
 		return "", nil, err
+	}
+	if len(currentSecret) > 0 && len(currentSecretJSON) > 0 && bytes.Equal(currentSecretJSON, secretBytes) {
+		// Reuse the persisted ciphertext when the normalized secret plaintext is
+		// unchanged. Fresh nonces would otherwise trip reset_node_health on
+		// metadata-only updates and make hidden unhealthy nodes visible again.
+		return string(settingsBytes), append([]byte(nil), currentSecret...), nil
 	}
 	secretEnc, err := secrets.Encrypt(h.appKey, secretBytes)
 	if err != nil {

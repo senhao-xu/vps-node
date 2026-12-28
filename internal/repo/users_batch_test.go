@@ -229,3 +229,80 @@ func TestBatchDeleteAllMissingIsNoOp(t *testing.T) {
 		t.Fatalf("keeper must survive: %v", err)
 	}
 }
+
+func TestBatchSetUserStatusMixedStateMatchesPreview(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	sA := mustCreateServer(t, r, "mixed-a")
+	sB := mustCreateServer(t, r, "mixed-b")
+	nA := mustCreateNode(t, r, sA, "nA", 443)
+	nB := mustCreateNode(t, r, sB, "nB", 443)
+	activeUser := mustCreateUserWithNodes(t, r, "mixed-active", []int64{nA})
+	disabledUser := mustCreateUserWithNodes(t, r, "mixed-disabled", []int64{nB})
+	if err := r.SetUserStatus(ctx, disabledUser, repo.UserStatusDisabled); err != nil {
+		t.Fatal(err)
+	}
+	// Make unchanged updated_at visible if the already-active user is written.
+	if _, err := r.DB.Exec(`UPDATE users SET updated_at = 1 WHERE id IN (?, ?)`, activeUser, disabledUser); err != nil {
+		t.Fatal(err)
+	}
+
+	impact, err := r.BatchPreview(ctx, false, []int64{activeUser, disabledUser}, repo.UserStatusActive, nil)
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	if len(impact.Users) != 1 || impact.Users[0] != disabledUser {
+		t.Fatalf("preview users = %v, want [%d]", impact.Users, disabledUser)
+	}
+	if len(impact.Servers) != 1 || impact.Servers[0] != sB {
+		t.Fatalf("preview servers = %v, want [%d]", impact.Servers, sB)
+	}
+	if impact.Unchanged != 1 || len(impact.Missing) != 0 {
+		t.Fatalf("preview unchanged=%d missing=%v, want 1 / []", impact.Unchanged, impact.Missing)
+	}
+
+	revA := revisionOf(t, r, sA)
+	revB := revisionOf(t, r, sB)
+	updated, missing, err := r.BatchSetUserStatusAndBump(ctx, []int64{activeUser, disabledUser}, repo.UserStatusActive)
+	if err != nil {
+		t.Fatalf("batch status: %v", err)
+	}
+	// Only the user whose status actually changed is counted, written, and bumps servers.
+	if updated != 1 || len(missing) != 0 {
+		t.Fatalf("updated = %d missing = %v, want 1 / []", updated, missing)
+	}
+	if rev := revisionOf(t, r, sA); rev != revA {
+		t.Fatalf("already-active user's server revision bumped: %d -> %d", revA, rev)
+	}
+	if rev := revisionOf(t, r, sB); rev != revB+1 {
+		t.Fatalf("changed user's server revision = %d, want %d", rev, revB+1)
+	}
+	uA, err := r.GetUser(ctx, activeUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uA.Status != repo.UserStatusActive || uA.UpdatedAt.Unix() != 1 {
+		t.Fatalf("already-active user was written: %+v", uA)
+	}
+	uB, err := r.GetUser(ctx, disabledUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uB.Status != repo.UserStatusActive || uB.UpdatedAt.Unix() <= 1 {
+		t.Fatalf("disabled user was not activated: %+v", uB)
+	}
+
+	// Repeating with only an already-active user changes nothing and bumps no server.
+	revB = revisionOf(t, r, sB)
+	updated, missing, err = r.BatchSetUserStatusAndBump(ctx, []int64{disabledUser}, repo.UserStatusActive)
+	if err != nil {
+		t.Fatalf("idempotent batch status: %v", err)
+	}
+	if updated != 0 || len(missing) != 0 {
+		t.Fatalf("idempotent updated = %d missing = %v, want 0 / []", updated, missing)
+	}
+	if rev := revisionOf(t, r, sB); rev != revB {
+		t.Fatalf("idempotent batch bumped revision: %d -> %d", revB, rev)
+	}
+}

@@ -88,17 +88,43 @@ func (l *Loop) detectWorker(ctx context.Context, nudge <-chan struct{}) {
 	}
 }
 
+// observeDetectionEpoch records the panel's detection epoch for the current
+// heartbeat generation. It is a typed convenience wrapper for callers that
+// do not have a generation at hand.
 func (l *Loop) observeDetectionEpoch(epoch int64) {
+	l.mu.Lock()
+	generation := ""
+	if l.state != nil {
+		generation = l.state.AppliedDetectionGeneration
+	}
+	l.mu.Unlock()
+	l.observeDetectionEpochForGeneration(generation, epoch)
+}
+
+// observeDetectionEpochForGeneration records the panel's detection epoch for
+// an explicit heartbeat generation. A restored backup changes the generation
+// and can move detection_epoch backwards, so progress restarts for the new
+// generation. Legacy panels use the empty string as their generation.
+func (l *Loop) observeDetectionEpochForGeneration(generation string, epoch int64) {
 	if l.detections == nil {
 		return
 	}
 	l.mu.Lock()
-	applied := l.state.AppliedDetectionEpoch
+	if l.state != nil && l.state.AppliedDetectionGeneration != generation {
+		l.seenDetectionEpoch = 0
+		l.state.AppliedDetectionGeneration = generation
+		l.state.AppliedDetectionEpoch = 0
+	}
 	if epoch > l.seenDetectionEpoch {
 		l.seenDetectionEpoch = epoch
 	}
+	observed := l.seenDetectionEpoch
+	applied := int64(0)
+	if l.state != nil {
+		applied = l.state.AppliedDetectionEpoch
+	}
 	l.mu.Unlock()
-	if epoch > applied && l.nudgeDetect != nil {
+	if observed > applied && l.nudgeDetect != nil {
 		l.nudgeDetect()
 	}
 }
@@ -108,8 +134,15 @@ func (l *Loop) detectPass(ctx context.Context) {
 		return
 	}
 	l.mu.Lock()
+	generation := ""
+	if l.state != nil {
+		generation = l.state.AppliedDetectionGeneration
+	}
 	epoch := l.seenDetectionEpoch
-	applied := l.state.AppliedDetectionEpoch
+	applied := int64(0)
+	if l.state != nil {
+		applied = l.state.AppliedDetectionEpoch
+	}
 	l.mu.Unlock()
 	if epoch <= applied {
 		return
@@ -126,12 +159,12 @@ func (l *Loop) detectPass(ctx context.Context) {
 	}
 
 	l.mu.Lock()
-	if pending.Epoch > l.state.AppliedDetectionEpoch {
+	if l.state != nil && l.state.AppliedDetectionGeneration == generation && pending.Epoch > l.state.AppliedDetectionEpoch {
 		l.state.AppliedDetectionEpoch = pending.Epoch
 	}
 	l.mu.Unlock()
 	if len(pending.Runs) > 0 {
-		l.logger.Info("detection runs processed", "count", len(pending.Runs), "epoch", pending.Epoch)
+		l.logger.Info("detection runs processed", "count", len(pending.Runs), "epoch", pending.Epoch, "generation", generation)
 	}
 }
 

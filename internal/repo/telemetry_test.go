@@ -16,6 +16,9 @@ func TestLastOnlineAtDoesNotRegressOnStaleBatch(t *testing.T) {
 	serverID := mustCreateServer(t, r, "s1")
 	nodeID := mustCreateNode(t, r, serverID, "n1", 443)
 	userID := mustCreateUser(t, r, "uuid-online")
+	if err := r.AuthorizeUserNode(ctx, userID, nodeID); err != nil {
+		t.Fatalf("authorize user: %v", err)
+	}
 	agentID, err := r.CreateAgent(ctx, serverID, "agent-hash", "")
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
@@ -55,6 +58,11 @@ func TestIngestDeviceBatchOutOfOrderDoesNotRollBackOnlineDevices(t *testing.T) {
 	nodeID := mustCreateNode(t, r, serverID, "n-ooo", 443)
 	userA := mustCreateUser(t, r, "uuid-ooo-a")
 	userB := mustCreateUser(t, r, "uuid-ooo-b")
+	for _, uid := range []int64{userA, userB} {
+		if err := r.AuthorizeUserNode(ctx, uid, nodeID); err != nil {
+			t.Fatalf("authorize user: %v", err)
+		}
+	}
 	agentID, err := r.CreateAgent(ctx, serverID, "agent-ooo", "")
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
@@ -439,6 +447,9 @@ func TestIngestDeviceBatchEmptySnapshotPreservesWatermark(t *testing.T) {
 	}
 	agent, err := r.CreateAgent(ctx, server, "wm-agent-hash", "")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AuthorizeUserNode(ctx, user, node); err != nil {
 		t.Fatal(err)
 	}
 

@@ -4199,3 +4199,631 @@ test('TablePaginator computes item ranges and stable page number windows', t => 
   ui.changePageSize(50)
   assert.deepEqual(ui.emitted, [['change', 2, 20], ['change', 1, 50]])
 })
+function makeUser(id, username) {
+  return {
+    id,
+    username,
+    status: 'active',
+    uuid: `uuid-${id}`,
+    created_at: '2026-01-01T00:00:00Z',
+    started_at: null,
+    expires_at: null,
+    group_ids: [],
+  }
+}
+
+function userDetailPage(t, overrides = {}) {
+  const route = reactive({ params: { id: '1' }, query: {} })
+  const routerCalls = []
+  const toasts = []
+  const deletes = []
+  let mounted
+  let unmount = () => {}
+  const users = { 1: makeUser(1, 'alice'), 2: makeUser(2, 'bob') }
+  const mocks = {
+    useRoute: () => route,
+    useRouter: () => ({ replace: target => { routerCalls.push(target); return Promise.resolve() } }),
+    useToastStore: () => ({ show: (message, tone) => toasts.push({ message, tone }) }),
+    ApiError: FakeApiError,
+    getUser: async id => users[id] ?? makeUser(id, `user-${id}`),
+    getUserNodes: async () => ({ node_ids: [], group_node_ids: [] }),
+    getUserCustomNodes: async () => ({
+      custom_node_ids: [], custom_node_entries: [],
+      group_custom_node_ids: [], group_custom_node_entries: [],
+    }),
+    getUserTraffic: async () => ({}),
+    updateUser: async (id, payload) => ({ ...(users[id] ?? makeUser(id, `user-${id}`)), ...payload }),
+    deleteUser: async id => { deletes.push(id) },
+    fetchAllPages: async loader => loader(1),
+    listNodes: async () => ({ items: [], total: 0, page: 1, page_size: 100 }),
+    listServers: async () => ({ items: [], total: 0, page: 1, page_size: 100 }),
+    listCustomNodes: async () => ({ items: [] }),
+    listGroups: async () => ({ items: [] }),
+    avatarColor: () => '',
+    nameInitials: () => '',
+    formatDate: () => '',
+    displayUserStatus: () => ({ label: '', tone: 'success' }),
+    onMounted: fn => { mounted = fn },
+    onUnmounted: fn => { unmount = fn },
+    ...overrides,
+  }
+  const ui = component(t, '../pages/UserDetailPage', {}, mocks, [
+    'user', 'loading', 'error', 'userId', 'showDeleteConfirm', 'deleteTarget',
+    'openDeleteConfirm', 'closeDeleteConfirm', 'confirmDeleteUser', 'toggleUserStatus',
+    'statusUpdating', 'deleting', 'loadCore', 'onUserUpdated',
+  ])
+  return { ...ui, route, routerCalls, toasts, deletes, users, mount: () => mounted(), unmount: () => unmount() }
+}
+
+test('user route change clears old detail and closes the delete confirmation bound to the old ID', async t => {
+  const pendingUser = deferred()
+  const ui = userDetailPage(t, {
+    getUser: id => id === 1 ? Promise.resolve(makeUser(1, 'alice')) : pendingUser.promise,
+  })
+  ui.mount()
+  await tick()
+  assert.equal(ui.user.value.id, 1)
+
+  ui.openDeleteConfirm()
+  assert.equal(ui.showDeleteConfirm.value, true)
+  assert.deepEqual(ui.deleteTarget.value, { id: 1, username: 'alice' })
+
+  ui.route.params.id = '2'
+  await tick()
+  assert.equal(ui.user.value, null, 'old detail must be cleared while the new route loads')
+  assert.equal(ui.showDeleteConfirm.value, false)
+  assert.equal(ui.deleteTarget.value, null)
+  assert.equal(ui.loading.value, true)
+
+  await ui.confirmDeleteUser()
+  assert.deepEqual(ui.deletes, [], 'a closed confirmation cannot delete the next user')
+
+  pendingUser.resolve(makeUser(2, 'bob'))
+  await tick()
+  assert.equal(ui.user.value.id, 2)
+  await ui.confirmDeleteUser()
+  assert.deepEqual(ui.deletes, [], 'stale confirmation remains closed after the next user loads')
+})
+
+test('user status and delete callbacks from the old route are ignored after a user switch', async t => {
+  const updateReq = deferred()
+  const deleteReq = deferred()
+  const ui = userDetailPage(t, {
+    updateUser: () => updateReq.promise,
+    deleteUser: id => {
+      ui.deletes.push(id)
+      return deleteReq.promise
+    },
+  })
+  ui.mount()
+  await tick()
+
+  const toggling = ui.toggleUserStatus()
+  assert.equal(ui.statusUpdating.value, true)
+  ui.openDeleteConfirm()
+  const deleting = ui.confirmDeleteUser()
+  assert.equal(ui.deleting.value, true)
+  assert.deepEqual(ui.deletes, [1])
+
+  ui.route.params.id = '2'
+  await tick()
+  assert.equal(ui.user.value.id, 2)
+  assert.equal(ui.statusUpdating.value, false)
+  assert.equal(ui.deleting.value, false)
+
+  updateReq.reject(new Error('stale status failure'))
+  await toggling
+  assert.equal(ui.error.value, '', 'old failures must not leak into the new user')
+  assert.equal(ui.user.value.id, 2)
+  assert.deepEqual(ui.toasts, [])
+
+  deleteReq.resolve()
+  await deleting
+  assert.deepEqual(ui.toasts, [], 'old delete must not announce success on the new route')
+  assert.deepEqual(ui.routerCalls, [], 'old delete must not navigate away from the new user')
+})
+
+function makeServer(id, name, extra = {}) {
+  return {
+    id,
+    name,
+    status: 'active',
+    region: 'hk',
+    ip: '',
+    observed_ip: '',
+    revision: 1,
+    last_seen_at: null,
+    agent: null,
+    nodes: [],
+    ...extra,
+  }
+}
+
+function serverDetailPage(t, setup = {}) {
+  const route = reactive({ params: { id: setup.routeId ?? '1' }, query: {} })
+  const routerCalls = []
+  const toasts = []
+  const calls = { servers: [], agentKeys: [], deletes: [], updates: [], visits: [] }
+  const servers = { 1: makeServer(1, 'HK-1'), 2: makeServer(2, 'JP-1'), ...(setup.servers ?? {}) }
+  let mounted
+  let unmount = () => {}
+  const getServer = setup.getServer ?? (async id => {
+    calls.servers.push(id)
+    return servers[id]
+  })
+  const getAgentKey = setup.getAgentKey ?? (async id => {
+    calls.agentKeys.push(id)
+    return { agent_key: `key-${id}` }
+  })
+  const getServerVisits = setup.getServerVisits ?? (async (id, params) => {
+    calls.visits.push({ id, ...params })
+    return { items: [], total: 0, page: params.page, page_size: params.pageSize }
+  })
+  const { useServerDetailData } = loadModule('composables/useServerDetailData', {
+    vue: { ref, onUnmounted: fn => t.after(fn) },
+    '@/api/servers': {
+      getServer: (...args) => getServer(...args),
+      getAgentKey: (...args) => getAgentKey(...args),
+      getServerTraffic: async () => ({}),
+    },
+    '@/api/visits': { getServerVisits: (...args) => getServerVisits(...args) },
+    '@/api/http': { errorMessage: err => String(err?.message ?? err) },
+  })
+  const ui = component(t, '../pages/ServerDetailPage', {}, {
+    useRoute: () => route,
+    useRouter: () => ({
+      replace: target => {
+        routerCalls.push(target)
+        if (target && typeof target === 'object' && 'query' in target) route.query = target.query
+        return Promise.resolve()
+      },
+    }),
+    useServerDetailData,
+    useToastStore: () => ({ show: (message, tone) => toasts.push({ message, tone }) }),
+    window: { setInterval: () => 1, clearInterval: () => {} },
+    document: { hidden: true },
+    onMounted: fn => { mounted = fn },
+    onUnmounted: fn => { unmount = fn },
+    deleteNode: id => setup.deleteNode ? setup.deleteNode(id) : Promise.resolve(),
+    updateNode: (id, payload) => {
+      if (setup.updateNode) return setup.updateNode(id, payload)
+      calls.updates.push({ id, payload })
+      return Promise.resolve({})
+    },
+    deleteServer: id => {
+      calls.deletes.push(id)
+      return setup.deleteServer ? setup.deleteServer(id) : Promise.resolve()
+    },
+    generateAgentKey: async id => ({ agent_key: `new-${id}` }),
+    updateServer: (id, payload) => {
+      calls.updates.push({ id, payload })
+      return setup.updateServer ? setup.updateServer(id, payload) : Promise.resolve({})
+    },
+    errorMessage: err => String(err?.message ?? err),
+    regionCode: () => '',
+    formatRelative: () => '',
+    serverStatusInfo: () => ({ label: '', tone: 'muted' }),
+  }, [
+    'server', 'loading', 'error', 'serverId', 'showDeleteConfirm', 'deleteServerTarget',
+    'deleting', 'statusUpdating', 'openDeleteServerConfirm', 'closeDeleteServerConfirm',
+    'confirmDeleteServer', 'toggleStatus', 'openDeleteNode', 'closeDeleteNode',
+    'confirmDeleteNode', 'deleteNodeTarget', 'deletingNode', 'nodeStatusUpdatingId',
+    'toggleNodeStatus',
+  ])
+  return { ...ui, route, routerCalls, toasts, calls, servers, mount: () => mounted(), unmount: () => unmount() }
+}
+
+test('server route change clears the old detail, closes confirmations and ignores stale delete callbacks', async t => {
+  const pendingServer = deferred()
+  const pendingDelete = deferred()
+  const ui = serverDetailPage(t, {
+    getServer: id => id === 1 ? Promise.resolve(makeServer(1, 'HK-1')) : pendingServer.promise,
+    deleteServer: () => pendingDelete.promise,
+  })
+  ui.mount()
+  await tick()
+  assert.equal(ui.server.value.id, 1)
+
+  ui.openDeleteServerConfirm()
+  assert.equal(ui.showDeleteConfirm.value, true)
+  assert.deepEqual(ui.deleteServerTarget.value, { id: 1, name: 'HK-1' })
+  const deleting = ui.confirmDeleteServer()
+  assert.equal(ui.deleting.value, true)
+  assert.deepEqual(ui.calls.deletes, [1])
+
+  ui.route.params.id = '2'
+  await tick()
+  assert.equal(ui.server.value, null, 'old server detail must be cleared immediately')
+  assert.equal(ui.showDeleteConfirm.value, false)
+  assert.equal(ui.deleteServerTarget.value, null)
+  assert.equal(ui.deleting.value, false)
+  assert.equal(ui.loading.value, true)
+
+  pendingDelete.resolve()
+  await deleting
+  assert.deepEqual(ui.toasts, [])
+  assert.deepEqual(ui.routerCalls, [], 'stale delete must not navigate away')
+
+  await ui.confirmDeleteServer()
+  assert.deepEqual(ui.calls.deletes, [1], 'closed confirmation cannot delete the next server')
+
+  pendingServer.resolve(makeServer(2, 'JP-1'))
+  await tick()
+  assert.equal(ui.server.value.id, 2)
+})
+
+test('server status and node callbacks from the old route do not mutate the new server', async t => {
+  const statusReq = deferred()
+  const nodeReq = deferred()
+  const ui = serverDetailPage(t, {
+    updateServer: () => statusReq.promise,
+    updateNode: () => nodeReq.promise,
+  })
+  ui.mount()
+  await tick()
+
+  const toggling = ui.toggleStatus()
+  const node = { id: 11, name: 'HK-SS', status: 'active', server_id: 1 }
+  ui.server.value.nodes = [node]
+  const togglingNode = ui.toggleNodeStatus(node)
+  assert.equal(ui.statusUpdating.value, true)
+  assert.equal(ui.nodeStatusUpdatingId.value, 11)
+
+  ui.route.params.id = '2'
+  await tick()
+  assert.equal(ui.server.value.id, 2)
+  assert.equal(ui.statusUpdating.value, false)
+  assert.equal(ui.nodeStatusUpdatingId.value, null)
+
+  statusReq.reject(new Error('stale status failure'))
+  nodeReq.resolve({})
+  await Promise.all([toggling, togglingNode])
+  assert.equal(ui.error.value, '')
+  assert.equal(ui.server.value.id, 2)
+  assert.deepEqual(ui.toasts, [])
+  assert.deepEqual(ui.calls.updates, [{ id: 1, payload: { status: 'disabled' } }])
+})
+
+function detailData(t, overrides = {}) {
+  const serverId = ref(1)
+  const { useServerDetailData } = loadModule('composables/useServerDetailData', {
+    vue: { ref, onUnmounted: fn => t.after(fn) },
+    '@/api/servers': {
+      getServer: async id => makeServer(id, `server-${id}`),
+      getAgentKey: async () => ({ agent_key: '' }),
+      getServerTraffic: async () => ({}),
+    },
+    '@/api/visits': {
+      getServerVisits: overrides.getServerVisits ??
+        (async (id, params) => ({ items: [], total: 0, page: params.page, page_size: params.pageSize })),
+    },
+    '@/api/http': { errorMessage: err => String(err?.message ?? err) },
+  })
+  const ui = useServerDetailData(serverId, { replace: () => Promise.resolve() })
+  return { ...ui, serverId }
+}
+
+const visit = id => ({ id, created_at: '2026-01-01T00:00:00Z', username: 'alice', user_id: 1 })
+const visitsPage = (page, total, items = []) => ({ items, total, page, page_size: 10 })
+
+test('server activity pagination refetches the last valid page when the list shrinks', async t => {
+  const requests = []
+  const ui = detailData(t, {
+    getServerVisits: (id, params) => {
+      const pending = deferred()
+      requests.push({ id, ...params, ...pending })
+      return pending.promise
+    },
+  })
+
+  ui.onVisitPageChange(3, 10)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].page, 3)
+
+  requests[0].resolve(visitsPage(3, 15))
+  await tick()
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].page, 2)
+  assert.equal(ui.visitPage.value, 2)
+
+  requests[1].resolve(visitsPage(2, 15, [visit(2)]))
+  await tick()
+  assert.equal(ui.visitPage.value, 2)
+  assert.equal(ui.visitTotal.value, 15)
+  assert.deepEqual(ui.visits.value.map(row => row.id), [2])
+  assert.equal(ui.visitsLoading.value, false)
+  assert.equal(ui.visitsError.value, '')
+})
+
+test('server activity stops retrying when the last valid page is still empty', async t => {
+  const pages = []
+  const ui = detailData(t, {
+    getServerVisits: async (id, params) => {
+      pages.push(params.page)
+      return visitsPage(params.page, 15)
+    },
+  })
+
+  ui.onVisitPageChange(5, 10)
+  await tick()
+  await tick()
+  assert.deepEqual(pages, [5, 2], 'out-of-range page retries once, then stops at the valid last page')
+  assert.equal(ui.visitPage.value, 2)
+  assert.equal(ui.visitsLoading.value, false)
+})
+
+test('stale server activity responses cannot overwrite or retry over a newer page request', async t => {
+  const requests = []
+  const ui = detailData(t, {
+    getServerVisits: (id, params) => {
+      const pending = deferred()
+      requests.push({ id, ...params, ...pending })
+      return pending.promise
+    },
+  })
+
+  ui.onVisitPageChange(4, 10)
+  ui.onVisitPageChange(1, 10)
+  assert.deepEqual(requests.map(row => row.page), [4, 1])
+
+  requests[0].resolve(visitsPage(4, 15))
+  await tick()
+  assert.equal(requests.length, 2, 'stale out-of-range response must not trigger a retry')
+  assert.equal(ui.visits.value.length, 0)
+  assert.equal(ui.visitsLoading.value, true)
+
+  requests[1].resolve(visitsPage(1, 15, [visit(1)]))
+  await tick()
+  assert.equal(ui.visits.value[0].id, 1)
+  assert.equal(ui.visitPage.value, 1)
+  assert.equal(ui.visitsLoading.value, false)
+})
+
+test('stale server activity retry cannot land after a later page change', async t => {
+  const requests = []
+  const ui = detailData(t, {
+    getServerVisits: (id, params) => {
+      const pending = deferred()
+      requests.push({ id, ...params, ...pending })
+      return pending.promise
+    },
+  })
+
+  ui.onVisitPageChange(5, 10)
+  requests[0].resolve(visitsPage(5, 15))
+  await tick()
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].page, 2)
+
+  ui.onVisitPageChange(1, 10)
+  assert.equal(requests.length, 3)
+  assert.equal(requests[2].page, 1)
+
+  requests[1].resolve(visitsPage(2, 15, [visit(2)]))
+  await tick()
+  assert.equal(ui.visits.value.length, 0)
+  assert.equal(ui.visitsLoading.value, true)
+
+  requests[2].resolve(visitsPage(1, 15, [visit(1)]))
+  await tick()
+  assert.equal(ui.visits.value[0].id, 1)
+  assert.equal(ui.visitPage.value, 1)
+  assert.equal(ui.visitsLoading.value, false)
+})
+
+function subscriptionAccess(t, requestImpl) {
+  const calls = []
+  let mounted
+  const ui = component(t, 'user/SubscriptionAccess', { userId: 1 }, {
+    onMounted: fn => { mounted = fn },
+    onUnmounted: () => {},
+    formatDateTime: () => '',
+    errorMessage: err => String(err?.message ?? err),
+    request: (url, options) => {
+      if (requestImpl) return requestImpl(url, options, calls)
+      const pending = deferred()
+      calls.push({ url, query: options.query, ...pending })
+      return pending.promise
+    },
+  }, ['data', 'loading', 'error', 'load'])
+  return { ...ui, calls, mount: () => mounted() }
+}
+
+const accessRow = id => ({
+  id, at: 1, client: 'curl', subnet: '127.0.0.1', format: 'general',
+  method: 'GET', status: 200, nodes: 1,
+})
+const accessPage = (page, total, items = []) => ({
+  items, total, page, page_size: 10, last_at: 0, recent: 0, frequent: false,
+})
+
+test('subscription access pagination refetches the last valid page after data shrinks', async t => {
+  const ui = subscriptionAccess(t)
+  ui.mount()
+  assert.equal(ui.calls.length, 1)
+  assert.equal(ui.calls[0].query.page, 1)
+  ui.calls[0].resolve(accessPage(1, 25, [accessRow(1)]))
+  await tick()
+  assert.equal(ui.data.value.page, 1)
+
+  const loading = ui.load(3, 10)
+  assert.equal(ui.calls[1].query.page, 3)
+  ui.calls[1].resolve(accessPage(3, 15))
+  await tick()
+  assert.equal(ui.calls.length, 3)
+  assert.equal(ui.calls[2].query.page, 2)
+
+  ui.calls[2].resolve(accessPage(2, 15, [accessRow(2)]))
+  await loading
+  assert.equal(ui.data.value.page, 2)
+  assert.deepEqual(ui.data.value.items.map(row => row.id), [2])
+  assert.equal(ui.data.value.total, 15)
+  assert.equal(ui.loading.value, false)
+  assert.equal(ui.error.value, '')
+})
+
+test('subscription access does not loop when the last valid page is still empty', async t => {
+  const ui = subscriptionAccess(t, (url, options, calls) => {
+    calls.push({ url, query: options.query })
+    return Promise.resolve(accessPage(options.query.page, 15))
+  })
+
+  await ui.load(5, 10)
+  await tick()
+  assert.deepEqual(ui.calls.map(call => call.query.page), [5, 2])
+  assert.equal(ui.data.value.page, 2)
+  assert.equal(ui.loading.value, false)
+})
+
+test('stale subscription access responses are ignored and cannot trigger retries', async t => {
+  const ui = subscriptionAccess(t)
+  const stale = ui.load(3, 10)
+  const fresh = ui.load(1, 10)
+  assert.deepEqual(ui.calls.map(call => call.query.page), [3, 1])
+
+  ui.calls[0].resolve(accessPage(3, 15))
+  await tick()
+  assert.equal(ui.calls.length, 2, 'stale out-of-range response must not request the last page')
+  assert.equal(ui.data.value, undefined)
+  assert.equal(ui.loading.value, true)
+
+  ui.calls[1].resolve(accessPage(1, 15, [accessRow(1)]))
+  await Promise.all([stale, fresh])
+  assert.equal(ui.data.value.page, 1)
+  assert.deepEqual(ui.data.value.items.map(row => row.id), [1])
+  assert.equal(ui.loading.value, false)
+  assert.equal(ui.error.value, '')
+})
+
+test('subscription access drops responses from the previous user after switching', async t => {
+  const ui = subscriptionAccess(t)
+  const first = ui.load(1, 10)
+  assert.equal(ui.calls[0].url, '/api/users/1/subscription/access')
+
+  ui.props.userId = 2
+  await tick()
+  assert.equal(ui.calls.length, 2)
+  assert.equal(ui.calls[1].url, '/api/users/2/subscription/access')
+
+  ui.calls[0].resolve(accessPage(1, 1, [accessRow(1)]))
+  await first
+  assert.equal(ui.data.value, undefined)
+
+  ui.calls[1].resolve(accessPage(1, 1, [accessRow(2)]))
+  await tick()
+  assert.deepEqual(ui.data.value.items.map(row => row.id), [2])
+  assert.equal(ui.loading.value, false)
+})
+
+test('TablePaginator clamps an out-of-range page to the last valid page for display', t => {
+  const ui = component(t, 'TablePaginator', { page: 3, pageSize: 10, total: 15 }, {}, [
+    'rangeStart', 'rangeEnd', 'visiblePages',
+  ])
+  assert.equal(ui.rangeStart.value, 11)
+  assert.equal(ui.rangeEnd.value, 15)
+  assert.deepEqual(ui.visiblePages.value, [1, 2])
+
+  ui.props.total = 5
+  assert.equal(ui.rangeStart.value, 1)
+  assert.equal(ui.rangeEnd.value, 5)
+  assert.deepEqual(ui.visiblePages.value, [1])
+})
+
+test('user delete only trusts the recorded target and unmount invalidates an in-flight delete', async t => {
+  const deleteReq = deferred()
+  const ui = userDetailPage(t, {
+    deleteUser: id => {
+      ui.deletes.push(id)
+      return deleteReq.promise
+    },
+  })
+  ui.mount()
+  await tick()
+
+  await ui.confirmDeleteUser()
+  assert.deepEqual(ui.deletes, [], 'no recorded target cannot fall back to the loaded user')
+
+  ui.openDeleteConfirm()
+  ui.user.value = makeUser(2, 'bob')
+  await ui.confirmDeleteUser()
+  assert.deepEqual(ui.deletes, [], 'stale target cannot delete a different loaded user')
+
+  ui.user.value = makeUser(1, 'alice')
+  const deleting = ui.confirmDeleteUser()
+  assert.deepEqual(ui.deletes, [1])
+  ui.unmount()
+  deleteReq.resolve()
+  await deleting
+  assert.deepEqual(ui.toasts, [])
+  assert.deepEqual(ui.routerCalls, [])
+})
+
+test('server delete only trusts the recorded target and unmount invalidates an in-flight delete', async t => {
+  const deleteReq = deferred()
+  const ui = serverDetailPage(t, {
+    deleteServer: () => deleteReq.promise,
+  })
+  ui.mount()
+  await tick()
+
+  await ui.confirmDeleteServer()
+  assert.deepEqual(ui.calls.deletes, [], 'no recorded target cannot fall back to the loaded server')
+
+  ui.openDeleteServerConfirm()
+  ui.server.value = makeServer(2, 'JP-1')
+  await ui.confirmDeleteServer()
+  assert.deepEqual(ui.calls.deletes, [], 'stale target cannot delete a different loaded server')
+
+  ui.server.value = makeServer(1, 'HK-1')
+  const deleting = ui.confirmDeleteServer()
+  assert.deepEqual(ui.calls.deletes, [1])
+  ui.unmount()
+  deleteReq.resolve()
+  await deleting
+  assert.deepEqual(ui.toasts, [])
+  assert.deepEqual(ui.routerCalls, [])
+})
+
+test('node delete requires the recorded node server_id to match the current server', async t => {
+  const deletes = []
+  const ui = serverDetailPage(t, {
+    deleteNode: id => {
+      deletes.push(id)
+      return Promise.resolve()
+    },
+  })
+  ui.mount()
+  await tick()
+  const node = { id: 11, name: 'HK-SS', status: 'active', server_id: 1 }
+  const firstServer = ui.server.value
+
+  ui.openDeleteNode({ ...node, id: 12, server_id: 2 })
+  assert.equal(ui.deleteNodeTarget.value, null)
+  ui.openDeleteNode({ ...node, id: 13, server_id: undefined })
+  assert.equal(ui.deleteNodeTarget.value, null)
+
+  ui.openDeleteNode(node)
+  assert.equal(ui.deleteNodeTarget.value.id, 11)
+  ui.server.value = makeServer(2, 'JP-1')
+  await ui.confirmDeleteNode()
+  assert.deepEqual(deletes, [], 'new server object rejects the old node confirmation')
+
+  ui.server.value = firstServer
+  await ui.confirmDeleteNode()
+  assert.deepEqual(deletes, [11])
+})
+
+test('delete confirmation state derives from recorded targets without fallbacks', () => {
+  const userSource = readFileSync(new URL('../src/pages/UserDetailPage.vue', import.meta.url), 'utf8')
+  assert.match(userSource, /const showDeleteConfirm = computed\(\(\) => deleteTarget\.value !== null\)/)
+  assert.doesNotMatch(userSource, /deleteTarget\?\.username \?\? user/)
+  assert.doesNotMatch(userSource, /deleteTarget\?\.id \?\? user/)
+  assert.doesNotMatch(userSource, /deleteTarget\.value \?\?/)
+
+  const serverSource = readFileSync(new URL('../src/pages/ServerDetailPage.vue', import.meta.url), 'utf8')
+  assert.match(serverSource, /const showDeleteConfirm = computed\(\(\) => deleteServerTarget\.value !== null\)/)
+  assert.doesNotMatch(serverSource, /deleteServerTarget\?\.name \?\? server/)
+  assert.doesNotMatch(serverSource, /deleteServerTarget\.value \?\?/)
+  assert.doesNotMatch(serverSource, /deleteNodeServerId/)
+  assert.doesNotMatch(serverSource, /typeof target\.server_id === 'number'/)
+})

@@ -85,14 +85,27 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
     const id = serverId.value
     if (id === null) return
     const seq = ++visitsSeq
+    const pageSize = Math.max(1, visitPageSize.value)
+    let requestedPage = visitPage.value
     visitsLoading.value = true
     visitsError.value = ''
     try {
-      const result = await getServerVisits(id, { page: visitPage.value, pageSize: visitPageSize.value })
-      if (seq !== visitsSeq || id !== serverId.value) return
-      visits.value = result.items
-      visitTotal.value = result.total
-      visitsLoaded = true
+      while (true) {
+        const result = await getServerVisits(id, { page: requestedPage, pageSize })
+        if (seq !== visitsSeq || id !== serverId.value) return
+        if (result.items.length === 0 && result.total > 0 && requestedPage > 1) {
+          const lastPage = Math.max(1, Math.ceil(result.total / pageSize))
+          if (lastPage < requestedPage) {
+            requestedPage = lastPage
+            visitPage.value = lastPage
+            continue
+          }
+        }
+        visits.value = result.items
+        visitTotal.value = result.total
+        visitsLoaded = true
+        return
+      }
     } catch (err) {
       if (seq !== visitsSeq || id !== serverId.value) return
       visitsError.value = errorMessage(err)
@@ -118,7 +131,9 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
     detailSeq += 1
     agentKeySeq += 1
     visitsSeq += 1
+    server.value = null
     loading.value = false
+    error.value = ''
     agentKeyLoading.value = false
     visitsLoading.value = false
     agentKey.value = ''
@@ -143,6 +158,8 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
 
   /** Public-IP refresh result replaces the currently displayed detail. */
   function applyServerUpdate(detail: ServerDetail) {
+    if (detail.id !== serverId.value) return
+    if (server.value && server.value.id !== detail.id) return
     server.value = detail
   }
 

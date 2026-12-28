@@ -83,13 +83,18 @@ const activeTab = ref<ServerTab>('overview')
 
 const showEdit = ref(false)
 const showBilling = ref(false)
-const showDeleteConfirm = ref(false)
+const deleteServerTarget = ref<{ id: number; name: string } | null>(null)
+const showDeleteConfirm = computed(() => deleteServerTarget.value !== null)
 const deleting = ref(false)
 const statusUpdating = ref(false)
 
 const rotatingAgentKey = ref(false)
 const showResetKeyConfirm = ref(false)
 let agentKeyMutationSeq = 0
+let statusMutationSeq = 0
+let nodeStatusMutationSeq = 0
+let deleteServerSeq = 0
+let deleteNodeSeq = 0
 
 const installTab = ref<InstallTab>('docker')
 
@@ -128,40 +133,87 @@ function syncTabFromQuery() {
   }
 }
 
+function closeDeleteServerConfirm() {
+  deleteServerTarget.value = null
+}
+
+function openDeleteServerConfirm() {
+  const current = server.value
+  if (!current || current.id !== serverId.value) return
+  deleteServerTarget.value = { id: current.id, name: current.name }
+}
+
+function openDeleteNode(node: NodeBrief) {
+  const targetServerId = serverId.value
+  if (targetServerId === null || server.value?.id !== targetServerId) return
+  if (node.server_id !== targetServerId) return
+  deleteNodeTarget.value = node
+}
+
+function closeDeleteNode() {
+  deleteNodeTarget.value = null
+}
+
+function resetPageState() {
+  agentKeyMutationSeq += 1
+  statusMutationSeq += 1
+  nodeStatusMutationSeq += 1
+  deleteServerSeq += 1
+  deleteNodeSeq += 1
+  rotatingAgentKey.value = false
+  showResetKeyConfirm.value = false
+  showEdit.value = false
+  showBilling.value = false
+  closeDeleteServerConfirm()
+  showNodeDialog.value = false
+  editNode.value = null
+  shareNode.value = null
+  authNode.value = null
+  closeDeleteNode()
+  deleting.value = false
+  deletingNode.value = false
+  statusUpdating.value = false
+  nodeStatusUpdatingId.value = null
+  resetSession()
+}
+
 async function toggleStatus() {
   const current = server.value
-  if (!current || statusUpdating.value) return
+  if (!current || current.id !== serverId.value || statusUpdating.value) return
   const targetId = current.id
   const next: ServerStatus = current.status === 'disabled' ? 'active' : 'disabled'
+  const seq = ++statusMutationSeq
   statusUpdating.value = true
   error.value = ''
   try {
     await updateServer(targetId, { status: next })
-    if (serverId.value !== targetId) return
+    if (seq !== statusMutationSeq || serverId.value !== targetId) return
     toast.show(next === 'active' ? '服务器已启用' : '已请求停用，等待 Agent 确认')
     await load()
   } catch (err) {
-    if (serverId.value === targetId) error.value = errorMessage(err)
+    if (seq === statusMutationSeq && serverId.value === targetId) error.value = errorMessage(err)
   } finally {
-    statusUpdating.value = false
+    if (seq === statusMutationSeq) statusUpdating.value = false
   }
 }
 
 async function toggleNodeStatus(node: NodeBrief) {
   if (nodeStatusUpdatingId.value !== null) return
   const targetServerId = serverId.value
+  if (targetServerId === null || server.value?.id !== targetServerId) return
   const next: NodeStatus = node.status === 'active' ? 'disabled' : 'active'
+  const seq = ++nodeStatusMutationSeq
   nodeStatusUpdatingId.value = node.id
   error.value = ''
   try {
     await updateNode(node.id, { status: next })
-    if (serverId.value !== targetServerId) return
+    if (seq !== nodeStatusMutationSeq || serverId.value !== targetServerId) return
     toast.show(`${node.name} 已${next === 'active' ? '启用' : '停用'}`)
     await load()
   } catch (err) {
-    if (serverId.value === targetServerId) error.value = errorMessage(err)
+    if (seq === nodeStatusMutationSeq && serverId.value === targetServerId) error.value = errorMessage(err)
   } finally {
-    nodeStatusUpdatingId.value = null
+    if (seq === nodeStatusMutationSeq) nodeStatusUpdatingId.value = null
   }
 }
 
@@ -182,27 +234,30 @@ async function rotateAgentKey(action: 'generate' | 'reset') {
       toast.show('已生成新的 Agent Key', 'success')
     }
   } catch (err) {
-    if (seq === agentKeyMutationSeq) agentKeyError.value = errorMessage(err)
+    if (seq === agentKeyMutationSeq && current.id === serverId.value) agentKeyError.value = errorMessage(err)
   } finally {
     if (seq === agentKeyMutationSeq) rotatingAgentKey.value = false
   }
 }
 
 async function confirmDeleteServer() {
-  const current = server.value
-  if (!current || deleting.value) return
-  const targetId = current.id
+  const target = deleteServerTarget.value
+  if (!target || deleting.value) return
+  const targetId = target.id
+  if (targetId !== serverId.value || server.value?.id !== targetId) return
+  const seq = ++deleteServerSeq
   deleting.value = true
   error.value = ''
   try {
     await deleteServer(targetId)
-    if (serverId.value !== targetId) return
+    if (seq !== deleteServerSeq || serverId.value !== targetId || server.value?.id !== targetId) return
+    closeDeleteServerConfirm()
     toast.show('服务器已删除')
     await router.replace('/servers')
   } catch (err) {
-    if (serverId.value === targetId) error.value = errorMessage(err)
+    if (seq === deleteServerSeq && serverId.value === targetId) error.value = errorMessage(err)
   } finally {
-    deleting.value = false
+    if (seq === deleteServerSeq) deleting.value = false
   }
 }
 
@@ -210,34 +265,25 @@ async function confirmDeleteNode() {
   const target = deleteNodeTarget.value
   if (!target || deletingNode.value) return
   const targetServerId = serverId.value
+  if (targetServerId === null || target.server_id !== targetServerId || server.value?.id !== targetServerId) return
+  const seq = ++deleteNodeSeq
   deletingNode.value = true
   error.value = ''
   try {
     await deleteNode(target.id)
-    if (serverId.value !== targetServerId) return
-    deleteNodeTarget.value = null
+    if (seq !== deleteNodeSeq || serverId.value !== targetServerId || server.value?.id !== targetServerId || deleteNodeTarget.value?.id !== target.id) return
+    closeDeleteNode()
     toast.show('节点已删除')
     await load()
   } catch (err) {
-    if (serverId.value === targetServerId) error.value = errorMessage(err)
+    if (seq === deleteNodeSeq && serverId.value === targetServerId) error.value = errorMessage(err)
   } finally {
-    deletingNode.value = false
+    if (seq === deleteNodeSeq) deletingNode.value = false
   }
 }
 
 watch(serverId, () => {
-  agentKeyMutationSeq += 1
-  rotatingAgentKey.value = false
-  showResetKeyConfirm.value = false
-  showEdit.value = false
-  showBilling.value = false
-  showDeleteConfirm.value = false
-  showNodeDialog.value = false
-  editNode.value = null
-  shareNode.value = null
-  authNode.value = null
-  deleteNodeTarget.value = null
-  resetSession()
+  resetPageState()
   syncTabFromQuery()
   void load().then((ok) => {
     if (ok) void loadAgentKey()
@@ -260,7 +306,11 @@ watch(
 )
 
 let refreshTimer: number
-onUnmounted(() => window.clearInterval(refreshTimer))
+onUnmounted(() => {
+  window.clearInterval(refreshTimer)
+  deleteServerSeq += 1
+  deleteNodeSeq += 1
+})
 onMounted(() => {
   refreshTimer = window.setInterval(() => {
     if (!document.hidden && !error.value && !loading.value && !statusUpdating.value && !showEdit.value && !showBilling.value && !rotatingAgentKey.value) void load()
@@ -342,7 +392,7 @@ onMounted(() => {
             class="btn ghost danger"
             aria-label="删除服务器"
             title="删除服务器"
-            @click="showDeleteConfirm = true"
+            @click="openDeleteServerConfirm"
           >
             <Trash2 :size="15" />
           </button>
@@ -429,7 +479,7 @@ onMounted(() => {
         @share="shareNode = $event"
         @auth="authNode = $event"
         @edit="editNode = $event"
-        @remove="deleteNodeTarget = $event"
+        @remove="openDeleteNode"
       />
 
       <ServerMonitor
@@ -515,11 +565,11 @@ onMounted(() => {
     <ConfirmDialog
       :open="showDeleteConfirm"
       title="删除服务器"
-      :message="`确定删除服务器「${server?.name ?? ''}」吗？\n将同时删除其 Agent、节点、节点授权和当前连接。`"
+      :message="`确定删除服务器「${deleteServerTarget?.name ?? ''}」吗？\n将同时删除其 Agent、节点、节点授权和当前连接。`"
       danger
       confirm-text="删除"
       :loading="deleting"
-      @cancel="showDeleteConfirm = false"
+      @cancel="closeDeleteServerConfirm"
       @confirm="confirmDeleteServer"
     />
     <ConfirmDialog
@@ -529,7 +579,7 @@ onMounted(() => {
       danger
       confirm-text="删除"
       :loading="deletingNode"
-      @cancel="deleteNodeTarget = null"
+      @cancel="closeDeleteNode"
       @confirm="confirmDeleteNode"
     />
     <ConfirmDialog

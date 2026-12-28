@@ -105,6 +105,9 @@ func TestDashboardCounts(t *testing.T) {
 
 	user1 := e.seedUser(t, "u1")
 	e.seedUser(t, "u2")
+	if err := e.repo.AuthorizeUserNode(ctx, user1, node1); err != nil {
+		t.Fatalf("authorize user: %v", err)
+	}
 
 	if _, err := e.repo.CreateGroup(ctx, repo.GroupParams{Name: "g1"}); err != nil {
 		t.Fatalf("create group: %v", err)

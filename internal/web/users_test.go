@@ -381,6 +381,9 @@ func TestUserDevicesTrafficEndpoints(t *testing.T) {
 	serverID := e.seedServer(t, "s1")
 	nodeID := e.seedNode(t, serverID, "n1", 443)
 	userID := e.seedUser(t, "u1")
+	if err := e.repo.AuthorizeUserNode(ctx, userID, nodeID); err != nil {
+		t.Fatalf("authorize user: %v", err)
+	}
 	agentID, err := e.repo.CreateAgent(ctx, serverID, "agent-hash", "")
 	if err != nil {
 		t.Fatalf("create agent: %v", err)

@@ -218,7 +218,7 @@ Admin endpoint. Body:
 { "ids": [1001, 1002], "status": "active" }
 ```
 
-`ids` is required, deduplicated, and capped at 500 distinct entries per request (empty → `422 validation`, more than 500 → `422 validation`); `status` must be `active` or `disabled` (other values, including `expired`, → `400 invalid_request`). In one transaction every listed existing user gets `status` + `updated_at` updated, and the revision of every server holding an effective grant (direct `user_nodes` ∪ permission group) to any affected user is bumped exactly once per server, so agents resync on the next poll. Ids that match no user are ignored and reported. Response `200`:
+`ids` is required, deduplicated, and capped at 500 distinct entries per request (empty → `422 validation`, more than 500 → `422 validation`); `status` must be `active` or `disabled` (other values, including `expired`, → `400 invalid_request`). In one transaction only existing users whose current status differs from the requested `status` get `status` + `updated_at` updated, and the revision of every server holding an effective grant (direct `user_nodes` ∪ permission group) to such a changed user is bumped exactly once per server, so agents resync on the next poll. Users already in the requested status are left untouched (no write and no revision bump), matching the preview's `users`, `servers` and `unchanged`. `updated` counts the distinct existing users whose status actually changed (so a mixed selection counts only those changed, and an already-matching selection counts `0`). Ids that match no user are ignored and reported. Response `200`:
 
 ```json
 { "updated": 2, "missing_ids": [1003] }
@@ -1362,7 +1362,9 @@ Response `200`:
 { "accepted": true, "batch_seq": 17, "devices": 2 }
 ```
 
-`devices` is the complete current set for the agent's server. Inside one transaction the panel upserts the reported rows and deletes that server's `online_devices` rows whose `last_seen_at` is older than `recorded_at`, then refreshes each affected user's `online_count`/`last_online_at`. A snapshot larger than the per-request cap may be split into several requests provided every request carries the same `recorded_at`; a batch with a later `recorded_at` prunes devices absent from the new snapshot. `user_id`/`node_id` must belong to the agent's server → otherwise `422 validation` and nothing is applied. Updated Agents send one source address in `ips` per entry and its own connection count in `online`. Legacy multi-IP entries store their shared count on each IP row. Duplicate `batch_seq` is a no-op returning the original count. `devices` in the response is the number of `(user, node, ip)` rows inserted or refreshed by that batch.
+`devices` is the complete current set for the agent's server. Before ingestion, the panel rejects the entire batch with `422 validation` if a node belongs to another server or a user lacks an effective grant on that node. In the write transaction, the panel rechecks each device's server and grant (direct or via a permission group) and requires an `active` node. It skips individual rows that fail these checks, including late reports for disabled nodes. It prunes older rows for the server and refreshes affected users' `online_count`. Reports of positive activity can still advance `last_online_at` even when a device row is skipped.
+
+A snapshot larger than the per-request cap may be split into several requests provided every request carries the same `recorded_at`; a batch with a later `recorded_at` prunes devices absent from the new snapshot. Updated Agents send one source address in `ips` per entry and its own connection count in `online`. Legacy multi-IP entries store their shared count on each IP row. Duplicate `batch_seq` is a no-op returning the original count. `devices` in the response is the number of `(user, node, ip)` rows inserted or refreshed by that batch.
 
 ## POST /api/agent/visits
 

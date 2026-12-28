@@ -365,27 +365,35 @@ func (r *Repo) IngestDeviceBatch(ctx context.Context, agentID, seq, serverID int
 			if err := rows.Err(); err != nil {
 				return mapErr(err)
 			}
-			for _, d := range devices {
-				affected[d.UserID] = true
-			}
-
 			if _, err := tx.ExecContext(ctx,
 				`DELETE FROM online_devices WHERE server_id = ? AND last_seen_at < ?`, serverID, seenAt); err != nil {
 				return mapErr(err)
 			}
 			for _, d := range devices {
+				// A late snapshot racing a node disable or grant removal must not
+				// resurrect device rows. Filter per device so valid entries in the
+				// same batch are still ingested.
 				res, err := tx.ExecContext(ctx,
 					`INSERT INTO online_devices (user_id, node_id, server_id, ip, online, last_seen_at, created_at)
 					 SELECT ?, ?, ?, ?, ?, ?, ?
 					 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)
-					   AND EXISTS (SELECT 1 FROM nodes WHERE id = ?)
+					   AND EXISTS (
+					       SELECT 1 FROM nodes n
+					       JOIN `+effectiveUserNodesSQL+` un ON un.node_id = n.id
+					       WHERE n.id = ? AND n.server_id = ? AND n.status = ? AND un.user_id = ?
+					   )
 					 ON CONFLICT (user_id, node_id, ip) DO UPDATE SET last_seen_at = excluded.last_seen_at, online = excluded.online
 					 WHERE excluded.last_seen_at >= online_devices.last_seen_at`,
-					d.UserID, d.NodeID, serverID, d.IP, d.Online, seenAt, nowUnix(), d.UserID, d.NodeID)
+					d.UserID, d.NodeID, serverID, d.IP, d.Online, seenAt, nowUnix(),
+					d.UserID, d.NodeID, serverID, NodeStatusActive, d.UserID)
 				if err != nil {
 					return mapErr(err)
 				}
-				count += rowsAffected(res)
+				inserted := rowsAffected(res)
+				if inserted > 0 {
+					affected[d.UserID] = true
+				}
+				count += inserted
 			}
 			for userID := range affected {
 				if err := refreshOnlineCountExec(ctx, tx, userID); err != nil {

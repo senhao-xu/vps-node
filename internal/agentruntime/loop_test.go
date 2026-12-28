@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -1154,6 +1155,255 @@ func TestFlushVisitsIsolationPreservesTailBatches(t *testing.T) {
 	}
 	if rejections > 13 { // initial rejection + log2(1000)+1 bisection steps
 		t.Fatalf("isolation attempts must stay bounded, got %d rejections", rejections)
+	}
+}
+
+func TestFlushVisitsFrozenSubBatchReplaysSameSeqAndPayload(t *testing.T) {
+	var mu sync.Mutex
+	poisonHost := "poison.example.com"
+	failGoodOnce := true
+	var lostSeq int64
+	var lostRecords []agentclient.VisitRecord
+	requests := map[int64][][]agentclient.VisitRecord{}
+	seenSeq := map[int64]bool{}
+	delivered := map[string]int{}
+	roundCtx, cancelRound := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelRound()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/agent/visits" {
+			http.NotFound(w, r)
+			return
+		}
+		var batch agentclient.VisitBatch
+		_ = json.NewDecoder(r.Body).Decode(&batch)
+		mu.Lock()
+		requests[batch.BatchSeq] = append(requests[batch.BatchSeq], append([]agentclient.VisitRecord(nil), batch.Records...))
+		poison := false
+		for _, rec := range batch.Records {
+			if rec.DestHost == poisonHost {
+				poison = true
+				break
+			}
+		}
+		if poison {
+			mu.Unlock()
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":{"code":"validation","message":"unknown user on node"}}`))
+			return
+		}
+		if !seenSeq[batch.BatchSeq] {
+			seenSeq[batch.BatchSeq] = true
+			for _, rec := range batch.Records {
+				delivered[rec.DestHost]++
+			}
+			if failGoodOnce {
+				failGoodOnce = false
+				lostSeq = batch.BatchSeq
+				lostRecords = append([]agentclient.VisitRecord(nil), batch.Records...)
+				mu.Unlock()
+				cancelRound()
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"code":"unavailable","message":"ack lost"}}`))
+				return
+			}
+		}
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(agentclient.VisitAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	kernel := &stubKernel{}
+	loop := NewLoop(LoopOptions{
+		Config: &config.Agent{Collection: config.Collection{Visits: true}},
+		Client: client,
+		State:  &agentstate.State{},
+		Kernel: kernel,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	at := time.Now().UTC()
+	visits := make([]kernelsingbox.Visit, 0, 8)
+	for i := 0; i < 7; i++ {
+		visits = append(visits, kernelsingbox.Visit{
+			UserID: 1, NodeID: 7, DestHost: fmt.Sprintf("good-%d.example.com", i), DestPort: 443,
+			Network: "tcp", At: at,
+		})
+	}
+	visits = append(visits, kernelsingbox.Visit{
+		UserID: 1, NodeID: 7, DestHost: poisonHost, DestPort: 443, Network: "tcp", At: at,
+	})
+	kernel.setVisits(visits)
+
+	// Cancel the first round when the accepted sub-batch's ACK is lost so it
+	// stays frozen for the next round without depending on precise timing.
+	loop.telemetryPass(roundCtx)
+	cancelRound()
+
+	mu.Lock()
+	if lostSeq == 0 {
+		mu.Unlock()
+		t.Fatal("expected a valid sub-batch to be accepted before its ACK was lost")
+	}
+	mu.Unlock()
+
+	loop.telemetryPass(context.Background())
+
+	mu.Lock()
+	defer mu.Unlock()
+	for i := 0; i < 7; i++ {
+		host := fmt.Sprintf("good-%d.example.com", i)
+		if delivered[host] != 1 {
+			t.Fatalf("good visit %s must be delivered exactly once, got %d", host, delivered[host])
+		}
+	}
+	if delivered[poisonHost] != 0 {
+		t.Fatalf("poison record must be dropped, got %d deliveries", delivered[poisonHost])
+	}
+	replays := requests[lostSeq]
+	if len(replays) < 2 {
+		t.Fatalf("frozen sub-batch seq %d must be replayed, got %d attempts", lostSeq, len(replays))
+	}
+	for i, recs := range replays {
+		if !reflect.DeepEqual(recs, lostRecords) {
+			t.Fatalf("frozen sub-batch replay %d changed payload: got %+v want %+v", i, recs, lostRecords)
+		}
+	}
+}
+
+func TestFlushVisitsFrozenSubBatchRetryCanRejectAgainAndPreservesTail(t *testing.T) {
+	var mu sync.Mutex
+	poisonHost := "z-poison.example.com"
+	tailHost := "zz-tail.example.com"
+	poisonRequests := 0
+	var transientSeq int64
+	var transientRecords []agentclient.VisitRecord
+	requests := map[int64][][]agentclient.VisitRecord{}
+	seenSeq := map[int64]bool{}
+	delivered := map[string]int{}
+	deliveredSeq := map[string]int64{}
+	roundCtx, cancelRound := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelRound()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/agent/visits" {
+			http.NotFound(w, r)
+			return
+		}
+		var batch agentclient.VisitBatch
+		_ = json.NewDecoder(r.Body).Decode(&batch)
+		mu.Lock()
+		requests[batch.BatchSeq] = append(requests[batch.BatchSeq], append([]agentclient.VisitRecord(nil), batch.Records...))
+		poison := false
+		for _, rec := range batch.Records {
+			if rec.DestHost == poisonHost {
+				poison = true
+				break
+			}
+		}
+		if poison {
+			poisonRequests++
+			if poisonRequests == 1 {
+				mu.Unlock()
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"error":{"code":"validation","message":"unknown user on node"}}`))
+				return
+			}
+			if poisonRequests == 2 {
+				transientSeq = batch.BatchSeq
+				transientRecords = append([]agentclient.VisitRecord(nil), batch.Records...)
+				mu.Unlock()
+				cancelRound()
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"code":"unavailable","message":"temporary"}}`))
+				return
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":{"code":"validation","message":"unknown user on node"}}`))
+			return
+		}
+		if !seenSeq[batch.BatchSeq] {
+			seenSeq[batch.BatchSeq] = true
+			for _, rec := range batch.Records {
+				delivered[rec.DestHost]++
+				deliveredSeq[rec.DestHost] = batch.BatchSeq
+			}
+		}
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(agentclient.VisitAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	kernel := &stubKernel{}
+	loop := NewLoop(LoopOptions{
+		Config: &config.Agent{Collection: config.Collection{Visits: true}},
+		Client: client,
+		State:  &agentstate.State{},
+		Kernel: kernel,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	at := time.Now().UTC()
+	visits := make([]kernelsingbox.Visit, 0, maxBatchRecords+1)
+	for i := 0; i < maxBatchRecords-1; i++ {
+		visits = append(visits, kernelsingbox.Visit{
+			UserID: 1, NodeID: 7, DestHost: fmt.Sprintf("g-%04d.example.com", i), DestPort: 443,
+			Network: "tcp", At: at,
+		})
+	}
+	visits = append(visits, kernelsingbox.Visit{UserID: 1, NodeID: 7, DestHost: poisonHost, DestPort: 443, Network: "tcp", At: at})
+	visits = append(visits, kernelsingbox.Visit{UserID: 1, NodeID: 7, DestHost: tailHost, DestPort: 443, Network: "tcp", At: at})
+	kernel.setVisits(visits)
+
+	// Cancel the first round when the poisoned sub-batch first hits the
+	// transient failure so it stays frozen without relying on precise timing.
+	loop.telemetryPass(roundCtx)
+	cancelRound()
+
+	mu.Lock()
+	if transientSeq == 0 {
+		mu.Unlock()
+		t.Fatal("expected a poison-containing sub-batch to freeze on a transient failure")
+	}
+	mu.Unlock()
+
+	// The frozen sub-batch is replayed first and rejected again; isolation
+	// must continue without losing or reordering the tail batch.
+	loop.telemetryPass(context.Background())
+
+	mu.Lock()
+	defer mu.Unlock()
+	for i := 0; i < maxBatchRecords-1; i++ {
+		host := fmt.Sprintf("g-%04d.example.com", i)
+		if delivered[host] != 1 {
+			t.Fatalf("good visit %s must be delivered exactly once, got %d", host, delivered[host])
+		}
+	}
+	if delivered[tailHost] != 1 {
+		t.Fatalf("tail visit must be delivered exactly once, got %d", delivered[tailHost])
+	}
+	if delivered[poisonHost] != 0 {
+		t.Fatalf("poison visit must be dropped, got %d deliveries", delivered[poisonHost])
+	}
+	if poisonRequests > 16 { // initial rejection + log2(1000) bisection steps
+		t.Fatalf("isolation attempts must stay bounded, got %d rejections", poisonRequests)
+	}
+	replays := requests[transientSeq]
+	if len(replays) < 2 || !reflect.DeepEqual(replays[0], transientRecords) || !reflect.DeepEqual(replays[1], transientRecords) {
+		t.Fatalf("frozen sub-batch seq %d must replay unchanged, got %d attempts", transientSeq, len(replays))
+	}
+	tailSeq := deliveredSeq[tailHost]
+	for host, seq := range deliveredSeq {
+		if host != tailHost && seq >= tailSeq {
+			t.Fatalf("tail batch seq %d must come after %s at seq %d", tailSeq, host, seq)
+		}
 	}
 }
 

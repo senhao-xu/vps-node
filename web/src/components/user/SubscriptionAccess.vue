@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { request, errorMessage } from '@/api/http'
 import type { Paged } from '@/api/types'
 import DataTable, { type Column } from '@/components/DataTable.vue'
@@ -33,21 +33,52 @@ const columns: Column[] = [
   { key: 'status', label: '请求结果' },
 ]
 
+let loadSeq = 0
+
 async function load(page = 1, pageSize = 10) {
-  if (loading.value) return
+  const seq = ++loadSeq
+  const userId = props.userId
+  const safePageSize = Math.max(1, pageSize)
+  let requestedPage = Math.max(1, page)
   loading.value = true
   try {
-    data.value = await request<AccessPage>('/api/users/' + props.userId + '/subscription/access', {
-      query: { page, page_size: pageSize },
-    })
-    error.value = ''
+    while (true) {
+      const result = await request<AccessPage>('/api/users/' + userId + '/subscription/access', {
+        query: { page: requestedPage, page_size: safePageSize },
+      })
+      if (seq !== loadSeq || userId !== props.userId) return
+      if (result.items.length === 0 && result.total > 0 && requestedPage > 1) {
+        const lastPage = Math.max(1, Math.ceil(result.total / safePageSize))
+        if (lastPage < requestedPage) {
+          requestedPage = lastPage
+          continue
+        }
+      }
+      data.value = result
+      error.value = ''
+      return
+    }
   } catch (err) {
+    if (seq !== loadSeq || userId !== props.userId) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
+watch(
+  () => props.userId,
+  () => {
+    loadSeq += 1
+    data.value = undefined
+    error.value = ''
+    loading.value = false
+    void load()
+  },
+)
 onMounted(() => load())
+onUnmounted(() => {
+  loadSeq += 1
+})
 </script>
 
 <template>

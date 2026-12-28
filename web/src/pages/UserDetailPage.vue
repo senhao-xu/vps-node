@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Power, Trash2 } from 'lucide-vue-next'
 import { deleteUser, getUser, getUserNodes, getUserTraffic, updateUser } from '@/api/users'
@@ -60,7 +60,8 @@ const loading = ref(false)
 const error = ref('')
 
 const statusUpdating = ref(false)
-const showDeleteConfirm = ref(false)
+const deleteTarget = ref<{ id: number; username: string } | null>(null)
+const showDeleteConfirm = computed(() => deleteTarget.value !== null)
 const deleting = ref(false)
 
 const userId = computed(() => {
@@ -73,6 +74,41 @@ const accountStatus = computed(() => (user.value ? displayUserStatus(user.value)
 
 let loadSeq = 0
 let groupGrantsSeq = 0
+let statusSeq = 0
+let deleteSeq = 0
+
+function closeDeleteConfirm() {
+  deleteTarget.value = null
+}
+
+function openDeleteConfirm() {
+  const current = user.value
+  if (!current || current.id !== userId.value) return
+  deleteTarget.value = { id: current.id, username: current.username }
+}
+
+function resetDetailState() {
+  loadSeq += 1
+  groupGrantsSeq += 1
+  statusSeq += 1
+  deleteSeq += 1
+  user.value = null
+  nodes.value = []
+  servers.value = []
+  customNodes.value = []
+  authorizedNodeIds.value = []
+  authorizedCustomNodeIds.value = []
+  customNodeEntries.value = []
+  groupCustomNodeEntries.value = []
+  groups.value = []
+  groupNodeIds.value = []
+  groupCustomNodeIds.value = []
+  loading.value = false
+  error.value = ''
+  statusUpdating.value = false
+  deleting.value = false
+  closeDeleteConfirm()
+}
 
 async function loadCore() {
   const id = userId.value
@@ -150,6 +186,7 @@ function loadUserTraffic(params: TrafficQueryParams) {
 }
 
 function onUserUpdated(updated: UserDetail) {
+  if (updated.id !== userId.value || updated.id !== user.value?.id) return
   user.value = updated
 }
 
@@ -159,6 +196,7 @@ function onNodesSaved(
   customNodeEntriesValue: CustomNodeEntrySelection[],
   groupCustomNodeEntriesValue: CustomNodeEntrySelection[],
 ) {
+  if (!user.value || user.value.id !== userId.value) return
   authorizedNodeIds.value = nodeIds
   authorizedCustomNodeIds.value = customNodeIds
   customNodeEntries.value = customNodeEntriesValue
@@ -175,6 +213,7 @@ function onNodesResynced(
   customNodeEntriesValue: CustomNodeEntrySelection[],
   groupCustomNodeEntriesValue: CustomNodeEntrySelection[],
 ) {
+  if (!user.value || user.value.id !== userId.value) return
   authorizedNodeIds.value = nodeIds
   authorizedCustomNodeIds.value = customNodeIds
   customNodeEntries.value = customNodeEntriesValue
@@ -182,51 +221,64 @@ function onNodesResynced(
 }
 
 function onGroupsSaved(groupIds: number[]) {
-  if (user.value) {
-    user.value = { ...user.value, group_ids: groupIds }
-  }
+  if (!user.value || user.value.id !== userId.value) return
+  user.value = { ...user.value, group_ids: groupIds }
   toast.show('权限组已保存', 'success')
   void refreshGroupGrants()
 }
 
 async function toggleUserStatus() {
   const current = user.value
-  if (!current) return
+  if (!current || current.id !== userId.value || statusUpdating.value) return
+  const targetId = current.id
   // Decide by `active`, not `disabled`: an expired user must toggle to
   // active (「启用」), never flip into a disabled state by accident.
   const next: UserStatus = current.status === 'active' ? 'disabled' : 'active'
+  const seq = ++statusSeq
   statusUpdating.value = true
   error.value = ''
   try {
-    const updated = await updateUser(current.id, { status: next })
-    if (current.id !== user.value?.id) return
+    const updated = await updateUser(targetId, { status: next })
+    if (seq !== statusSeq || targetId !== userId.value || targetId !== user.value?.id) return
     user.value = updated
     if (updated.status === 'expired') toast.show('用户已过期，请延长有效期')
     else toast.show(next === 'active' ? '用户已启用' : '用户已禁用')
   } catch (err) {
+    if (seq !== statusSeq || targetId !== userId.value) return
     error.value = errorMessage(err)
   } finally {
-    statusUpdating.value = false
+    if (seq === statusSeq) statusUpdating.value = false
   }
 }
 
 async function confirmDeleteUser() {
-  const current = user.value
-  if (!current) return
+  const target = deleteTarget.value
+  if (!target || deleting.value) return
+  const targetId = target.id
+  if (targetId !== userId.value || user.value?.id !== targetId) return
+  const seq = ++deleteSeq
   deleting.value = true
   error.value = ''
   try {
-    await deleteUser(current.id)
+    await deleteUser(targetId)
+    if (seq !== deleteSeq || targetId !== userId.value || user.value?.id !== targetId) return
+    closeDeleteConfirm()
     toast.show('用户已删除')
     await router.replace('/users')
   } catch (err) {
+    if (seq !== deleteSeq || targetId !== userId.value) return
     error.value = errorMessage(err)
   } finally {
-    deleting.value = false
+    if (seq === deleteSeq) deleting.value = false
   }
 }
 
+onUnmounted(() => {
+  deleteSeq += 1
+})
+
 watch(userId, () => {
+  resetDetailState()
   void loadCore()
 })
 
@@ -281,7 +333,7 @@ onMounted(() => {
             class="btn ghost danger"
             title="删除用户"
             aria-label="删除用户"
-            @click="showDeleteConfirm = true"
+            @click="openDeleteConfirm"
           >
             <Trash2 :size="15" />
           </button>
@@ -371,11 +423,11 @@ onMounted(() => {
     <ConfirmDialog
       :open="showDeleteConfirm"
       title="删除用户"
-      :message="`确定删除用户「${user?.username ?? ''}」(#${user?.id ?? ''}) 吗？\n将同时移除其节点授权和当前连接，Agent 下次同步后删除本地配置。`"
+      :message="`确定删除用户「${deleteTarget?.username ?? ''}」(#${deleteTarget?.id ?? ''}) 吗？\n将同时移除其节点授权和当前连接，Agent 下次同步后删除本地配置。`"
       danger
       confirm-text="删除"
       :loading="deleting"
-      @cancel="showDeleteConfirm = false"
+      @cancel="closeDeleteConfirm"
       @confirm="confirmDeleteUser"
     />
   </section>

@@ -510,3 +510,206 @@ func TestExecuteDetectionRunsCapsConcurrency(t *testing.T) {
 		t.Fatalf("expected 4 reports, got %d", len(reports))
 	}
 }
+
+type generationPanel struct {
+	mu         sync.Mutex
+	generation string
+	epoch      int64
+	pending    agentclient.DetectionPendingResponse
+	reports    []agentclient.DetectionResultRequest
+}
+
+func newGenerationPanel(t *testing.T, panel *generationPanel) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/agent/heartbeat":
+			panel.mu.Lock()
+			body := map[string]any{
+				"ok": true, "server_id": 1, "server_revision": 1,
+				"heartbeat_interval_seconds": 30,
+				"detection_epoch":            panel.epoch,
+			}
+			if panel.generation != "" {
+				body["generation"] = panel.generation
+			}
+			panel.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(body)
+		case "/api/agent/detections/pending":
+			panel.mu.Lock()
+			pending := panel.pending
+			panel.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(pending)
+		case "/api/agent/detection-results":
+			var req agentclient.DetectionResultRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			panel.mu.Lock()
+			panel.reports = append(panel.reports, req)
+			panel.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(agentclient.DetectionResultAck{Accepted: true, RunState: "completed"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func (p *generationPanel) set(generation string, epoch int64, pending agentclient.DetectionPendingResponse) {
+	p.mu.Lock()
+	p.generation = generation
+	p.epoch = epoch
+	p.pending = pending
+	p.mu.Unlock()
+}
+
+func (p *generationPanel) reportedRunIDs() []int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ids := make([]int64, 0, len(p.reports))
+	for _, req := range p.reports {
+		ids = append(ids, req.RunID)
+	}
+	return ids
+}
+
+func TestDetectPassIsolatesProgressByHeartbeatGeneration(t *testing.T) {
+	panel := &generationPanel{}
+	panel.set("gen-old", 10, agentclient.DetectionPendingResponse{
+		Epoch: 10,
+		Runs:  []agentclient.DetectionRunOffer{{ID: 1, Type: "ip"}},
+	})
+	srv := newGenerationPanel(t, panel)
+	reg := NewDetectorRegistry()
+	reg.Register(&stubDetector{typ: "ip", items: ipItems(t, agentclient.IPResultItem{Source: "s", IP: "1.1.1.1"})})
+	state := &agentstate.State{}
+	loop := newDetectionLoop(t, srv.URL, state, reg)
+	ctx := context.Background()
+
+	if _, err := loop.heartbeatPass(ctx, func() {}); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	loop.detectPass(ctx)
+	if state.AppliedDetectionEpoch != 10 || state.AppliedDetectionGeneration != "gen-old" {
+		t.Fatalf("old generation progress = %d/%q, want 10/gen-old", state.AppliedDetectionEpoch, state.AppliedDetectionGeneration)
+	}
+
+	// Restoring an old backup changes generation and moves detection_epoch
+	// backwards; the new generation must start its own progress.
+	panel.set("gen-restored", 3, agentclient.DetectionPendingResponse{Epoch: 3})
+	if _, err := loop.heartbeatPass(ctx, func() {}); err != nil {
+		t.Fatalf("heartbeat after restore: %v", err)
+	}
+	loop.detectPass(ctx)
+	if state.AppliedDetectionEpoch != 3 || state.AppliedDetectionGeneration != "gen-restored" {
+		t.Fatalf("restored generation progress = %d/%q, want 3/gen-restored", state.AppliedDetectionEpoch, state.AppliedDetectionGeneration)
+	}
+
+	panel.set("gen-restored", 4, agentclient.DetectionPendingResponse{
+		Epoch: 4,
+		Runs:  []agentclient.DetectionRunOffer{{ID: 2, Type: "ip"}},
+	})
+	if _, err := loop.heartbeatPass(ctx, func() {}); err != nil {
+		t.Fatalf("heartbeat for new task: %v", err)
+	}
+	loop.detectPass(ctx)
+	if state.AppliedDetectionEpoch != 4 {
+		t.Fatalf("new generation epoch 4 must be processed, applied epoch = %d", state.AppliedDetectionEpoch)
+	}
+	ids := panel.reportedRunIDs()
+	if len(ids) != 2 || ids[0] != 1 || ids[1] != 2 {
+		t.Fatalf("reported runs = %v, want [1 2]", ids)
+	}
+}
+
+func TestDetectPassOldGenerationResultDoesNotAdvanceNewGeneration(t *testing.T) {
+	panel := &generationPanel{}
+	panel.set("gen-old", 10, agentclient.DetectionPendingResponse{
+		Epoch: 10,
+		Runs:  []agentclient.DetectionRunOffer{{ID: 11, Type: "ip"}},
+	})
+	srv := newGenerationPanel(t, panel)
+	det := &blockingDetector{
+		entered: make(chan struct{}, 4),
+		release: make(chan struct{}),
+	}
+	reg := NewDetectorRegistry()
+	reg.Register(det)
+	state := &agentstate.State{}
+	loop := newDetectionLoop(t, srv.URL, state, reg)
+	ctx := context.Background()
+
+	if _, err := loop.heartbeatPass(ctx, func() {}); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	finished := make(chan struct{})
+	go func() {
+		loop.detectPass(ctx)
+		close(finished)
+	}()
+	<-det.entered
+
+	// The panel is restored while the old generation's detector is still
+	// running. Its eventual result must not advance the restored generation.
+	panel.set("gen-new", 3, agentclient.DetectionPendingResponse{Epoch: 3})
+	if _, err := loop.heartbeatPass(ctx, func() {}); err != nil {
+		t.Fatalf("heartbeat after restore: %v", err)
+	}
+	close(det.release)
+	<-finished
+
+	if state.AppliedDetectionEpoch == 10 {
+		t.Fatal("old generation detection result advanced restored generation progress")
+	}
+	if state.AppliedDetectionEpoch != 0 || state.AppliedDetectionGeneration != "gen-new" {
+		t.Fatalf("restored progress = %d/%q, want 0/gen-new", state.AppliedDetectionEpoch, state.AppliedDetectionGeneration)
+	}
+
+	panel.set("gen-new", 4, agentclient.DetectionPendingResponse{
+		Epoch: 4,
+		Runs:  []agentclient.DetectionRunOffer{{ID: 12, Type: "ip"}},
+	})
+	if _, err := loop.heartbeatPass(ctx, func() {}); err != nil {
+		t.Fatalf("heartbeat for new task: %v", err)
+	}
+	loop.detectPass(ctx)
+	if state.AppliedDetectionEpoch != 4 {
+		t.Fatalf("new generation epoch 4 must be processed, applied epoch = %d", state.AppliedDetectionEpoch)
+	}
+	ids := panel.reportedRunIDs()
+	found := false
+	for _, id := range ids {
+		if id == 12 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("new generation run 12 was not reported, got %v", ids)
+	}
+}
+
+func TestDetectPassLegacyPanelWithoutGeneration(t *testing.T) {
+	panel := &generationPanel{}
+	panel.set("", 5, agentclient.DetectionPendingResponse{
+		Epoch: 5,
+		Runs:  []agentclient.DetectionRunOffer{{ID: 21, Type: "ip"}},
+	})
+	srv := newGenerationPanel(t, panel)
+	reg := NewDetectorRegistry()
+	reg.Register(&stubDetector{typ: "ip", items: ipItems(t, agentclient.IPResultItem{Source: "s", IP: "2.2.2.2"})})
+	state := &agentstate.State{}
+	loop := newDetectionLoop(t, srv.URL, state, reg)
+	ctx := context.Background()
+
+	if _, err := loop.heartbeatPass(ctx, func() {}); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	loop.detectPass(ctx)
+	if state.AppliedDetectionEpoch != 5 || state.AppliedDetectionGeneration != "" {
+		t.Fatalf("legacy progress = %d/%q, want 5/empty", state.AppliedDetectionEpoch, state.AppliedDetectionGeneration)
+	}
+	if ids := panel.reportedRunIDs(); len(ids) != 1 || ids[0] != 21 {
+		t.Fatalf("legacy reported runs = %v, want [21]", ids)
+	}
+}

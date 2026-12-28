@@ -493,7 +493,7 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		return 0, fmt.Errorf("heartbeat reports server_id %d but config expects %d; refusing to bind", resp.ServerID, l.cfg.ServerID)
 	}
 	l.reconcileSeq(resp)
-	l.observeDetectionEpoch(resp.DetectionEpoch)
+	l.observeDetectionEpochForGeneration(resp.Generation, resp.DetectionEpoch)
 	l.observePanelBuild(resp.PanelVersion, resp.ExpectedAgentDigest)
 	if l.updates != nil && resp.OK {
 		if req.LastApplyError == "" && l.updates.Heartbeat(resp.ServerRevision) && l.nudgeHeartbeat != nil {
@@ -1103,125 +1103,82 @@ func (l *Loop) flushVisits(ctx context.Context, visits []kernelsingbox.Visit) {
 		l.pendingVisits = nil
 		l.visitInflightIdx = 0
 	}
-	batches := l.visitInflight
-	idx := l.visitInflightIdx
 	l.mu.Unlock()
 
-	for idx < len(batches) {
-		ack, err := l.client.Visits(ctx, batches[idx])
-		if err != nil {
-			if !agentclient.Retryable(err) {
-				l.resequenceVisitTail(batches, idx)
-				dropped := l.isolateVisitBatch(ctx, batches[idx])
-				l.logger.Warn("visit batch permanently rejected; poisoned records isolated",
-					"batch_seq", batches[idx].BatchSeq, "dropped", dropped, "error", err)
-				idx++
-				continue
-			}
-			l.mu.Lock()
-			l.visitInflightIdx = idx
+	for {
+		l.mu.Lock()
+		if len(l.visitInflight) == 0 || l.visitInflightIdx >= len(l.visitInflight) {
+			l.visitInflight = nil
+			l.visitInflightIdx = 0
 			l.mu.Unlock()
-			l.logger.Warn("visit report failed; frozen batch will be replayed with the same payload",
-				"batch_seq", batches[idx].BatchSeq, "error", err)
 			return
 		}
-		idx++
+		idx := l.visitInflightIdx
+		batch := l.visitInflight[idx]
+		l.mu.Unlock()
+
+		ack, err := l.client.Visits(ctx, batch)
+		if err != nil {
+			if !agentclient.Retryable(err) {
+				l.mu.Lock()
+				if idx >= len(l.visitInflight) || l.visitInflight[idx].BatchSeq != batch.BatchSeq {
+					l.mu.Unlock()
+					return
+				}
+				if len(batch.Records) == 1 {
+					if seq := batch.BatchSeq; seq > l.state.VisitBatchSeq {
+						l.state.VisitBatchSeq = seq
+					}
+					l.visitInflightIdx = idx + 1
+					l.mu.Unlock()
+					l.logger.Warn("visit record permanently rejected and dropped",
+						"batch_seq", batch.BatchSeq, "dest_host", batch.Records[0].DestHost, "error", err)
+					continue
+				}
+				// Replace the rejected batch with two fresh-sequence halves
+				// ahead of the still-unsent tail, then resequence the tail
+				// past them. The queue stays strictly ordered and every
+				// batch retains a unique sequence.
+				if last := l.visitInflight[len(l.visitInflight)-1].BatchSeq; last > l.state.VisitBatchSeq {
+					l.state.VisitBatchSeq = last
+				}
+				if batch.BatchSeq > l.state.VisitBatchSeq {
+					l.state.VisitBatchSeq = batch.BatchSeq
+				}
+				mid := len(batch.Records) / 2
+				l.state.VisitBatchSeq++
+				left := agentclient.VisitBatch{BatchSeq: l.state.VisitBatchSeq, Records: batch.Records[:mid]}
+				l.state.VisitBatchSeq++
+				right := agentclient.VisitBatch{BatchSeq: l.state.VisitBatchSeq, Records: batch.Records[mid:]}
+				tail := l.visitInflight[idx+1:]
+				for i := range tail {
+					l.state.VisitBatchSeq++
+					tail[i].BatchSeq = l.state.VisitBatchSeq
+				}
+				next := make([]agentclient.VisitBatch, 0, 2+len(tail))
+				next = append(next, left, right)
+				next = append(next, tail...)
+				l.visitInflight = next
+				l.visitInflightIdx = 0
+				l.mu.Unlock()
+				l.logger.Warn("visit batch permanently rejected; split for isolation",
+					"batch_seq", batch.BatchSeq, "error", err)
+				continue
+			}
+			l.logger.Warn("visit report failed; frozen batch will be replayed with the same payload",
+				"batch_seq", batch.BatchSeq, "error", err)
+			return
+		}
 		l.mu.Lock()
-		if seq := batches[idx-1].BatchSeq; seq > l.state.VisitBatchSeq {
+		if seq := batch.BatchSeq; seq > l.state.VisitBatchSeq {
 			l.state.VisitBatchSeq = seq
 		}
-		l.visitInflightIdx = idx
+		if idx < len(l.visitInflight) && l.visitInflight[idx].BatchSeq == batch.BatchSeq {
+			l.visitInflightIdx = idx + 1
+		}
 		l.mu.Unlock()
 		l.logger.Info("visits reported", "batch_seq", ack.BatchSeq, "records", ack.Records)
 	}
-
-	l.mu.Lock()
-	l.visitInflight = nil
-	l.visitInflightIdx = 0
-	l.mu.Unlock()
-}
-
-// isolateVisitBatch bisects a permanently rejected visit batch. The panel
-// validates the whole batch, so the poisoned record is located by resending
-// halves under fresh sequence numbers until single records remain; those are
-// dropped. Records hitting a transient failure are requeued for the next
-// flush. Rejection attempts per poisoned record are bounded by log2(n)+1.
-func (l *Loop) isolateVisitBatch(ctx context.Context, batch agentclient.VisitBatch) int {
-	segments := [][]agentclient.VisitRecord{}
-	if len(batch.Records) == 1 {
-		segments = append(segments, batch.Records)
-	} else if len(batch.Records) > 1 {
-		mid := len(batch.Records) / 2
-		segments = append(segments, batch.Records[:mid], batch.Records[mid:])
-	}
-	dropped := 0
-	for len(segments) > 0 {
-		segment := segments[0]
-		segments = segments[1:]
-		sub := agentclient.VisitBatch{BatchSeq: l.reserveVisitSeq(), Records: segment}
-		_, err := l.client.Visits(ctx, sub)
-		if err == nil {
-			l.logger.Info("visits reported", "batch_seq", sub.BatchSeq, "records", len(sub.Records))
-			continue
-		}
-		if agentclient.Retryable(err) {
-			l.logger.Warn("visit report failed during isolation; records requeued",
-				"batch_seq", sub.BatchSeq, "error", err)
-			l.requeueVisitRecords(sub.Records)
-			continue
-		}
-		if len(segment) == 1 {
-			l.logger.Warn("visit record permanently rejected and dropped",
-				"batch_seq", sub.BatchSeq, "dest_host", segment[0].DestHost, "error", err)
-			dropped++
-			continue
-		}
-		mid := len(segment) / 2
-		segments = append(segments, segment[:mid], segment[mid:])
-	}
-	return dropped
-}
-
-// resequenceVisitTail advances the visit sequence past the rejected series and
-// stamps every unsent tail batch with a fresh sequence, so bisection
-// sub-batches cannot collide with them at the server's (agent_id, seq) dedup
-// marker.
-func (l *Loop) resequenceVisitTail(batches []agentclient.VisitBatch, rejected int) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if last := batches[len(batches)-1].BatchSeq; last > l.state.VisitBatchSeq {
-		l.state.VisitBatchSeq = last
-	}
-	for i := rejected + 1; i < len(batches); i++ {
-		l.state.VisitBatchSeq++
-		batches[i].BatchSeq = l.state.VisitBatchSeq
-	}
-}
-
-func (l *Loop) reserveVisitSeq() int64 {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.state.VisitBatchSeq++
-	return l.state.VisitBatchSeq
-}
-
-func (l *Loop) requeueVisitRecords(records []agentclient.VisitRecord) {
-	visits := make([]kernelsingbox.Visit, 0, len(records))
-	for _, rec := range records {
-		at, _ := time.Parse(time.RFC3339, rec.RecordedAt)
-		visits = append(visits, kernelsingbox.Visit{
-			UserID:   rec.UserID,
-			NodeID:   rec.NodeID,
-			DestHost: rec.DestHost,
-			DestPort: rec.DestPort,
-			Network:  rec.Network,
-			ClientIP: rec.ClientIP,
-			Upload:   rec.Upload,
-			Download: rec.Download,
-			At:       at,
-		})
-	}
-	l.appendPendingVisits(visits)
 }
 
 func buildVisitBatches(visits []kernelsingbox.Visit, base int64) []agentclient.VisitBatch {

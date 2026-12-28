@@ -73,14 +73,19 @@ func (r *Repo) BatchSetUserStatusAndBump(ctx context.Context, ids []int64, statu
 		if len(existing) == 0 {
 			return nil
 		}
-		res, err := tx.ExecContext(ctx,
-			`UPDATE users SET status = ?, updated_at = ? WHERE id IN (`+inPlaceholders(len(existing))+`)`,
-			append([]any{status, nowUnix()}, int64Args(existing)...)...)
+		// Match the preview's diff semantics: only users whose status actually
+		// changes are written, counted, and have their servers bumped.
+		changed, err := queryInt64s(ctx, tx,
+			`UPDATE users SET status = ?, updated_at = ? WHERE status <> ? AND id IN (`+inPlaceholders(len(existing))+`) RETURNING id`,
+			append([]any{status, nowUnix(), status}, int64Args(existing)...)...)
 		if err != nil {
-			return mapErr(err)
+			return err
 		}
-		updated = rowsAffected(res)
-		serverIDs, err := listServerIDsByUsersExec(ctx, tx, existing)
+		updated = int64(len(changed))
+		if len(changed) == 0 {
+			return nil
+		}
+		serverIDs, err := listServerIDsByUsersExec(ctx, tx, changed)
 		if err != nil {
 			return err
 		}

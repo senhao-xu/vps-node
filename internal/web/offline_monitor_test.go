@@ -45,6 +45,10 @@ func TestOfflineMonitorClearsStaleDevicesWithoutWebhook(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := store.AuthorizeUserNode(ctx, u1, n1); err != nil {
+		t.Fatal(err)
+	}
+
 	now := time.Now()
 	if err := store.RecordHeartbeat(ctx, a1, s1, "1.0", 1, 1, 1, 10, now.Add(-5*time.Minute), "", nil, ""); err != nil {
 		t.Fatal(err)
