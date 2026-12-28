@@ -208,7 +208,7 @@ async function disconnect() {
         type="button"
         class="btn ghost small"
         :disabled="loading"
-        @click="load"
+        @click="load()"
       >
         <RefreshCw :size="13" /> 刷新
       </button>

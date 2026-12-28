@@ -37,7 +37,7 @@ usePolling(load, 30000)
       <button
         class="btn secondary small"
         :disabled="loading"
-        @click="load"
+        @click="load()"
       >
         <RefreshCw :size="13" /> 刷新
       </button>

@@ -94,7 +94,7 @@ defineExpose({ refresh })
           <button
             type="button"
             class="btn link small"
-            @click="refresh"
+            @click="refresh()"
           >
             重试
           </button>

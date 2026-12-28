@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Pencil, QrCode, Users, Waypoints } from 'lucide-vue-next'
+import { Pencil, QrCode, RefreshCw, Users, Waypoints } from 'lucide-vue-next'
 import { getNode, getNodeUsers } from '@/api/nodes'
 import { request } from '@/api/http'
 import type { TrafficQueryParams, TrafficSeries } from '@/api/types'
+import { usePolling } from '@/composables/usePolling'
 import { useSnapshot } from '@/composables/useSnapshot'
 import { protocolShortLabel } from '@/utils/avatar'
 import { displayUserStatus } from '@/utils/labels'
@@ -47,15 +48,41 @@ const columns: Column[] = [
   { key: 'traffic', label: '账户已用流量', align: 'right' },
 ]
 
+const trendCardRef = ref<InstanceType<typeof TrafficTrendCard> | null>(null)
+const errorVisible = ref(true)
+let dismissedError = ''
+
+// Polling keeps retrying after a failure, so a dismissed banner stays dismissed
+// while the same error repeats; a different message shows it again.
+watch(error, (message) => {
+  if (message && message !== dismissedError) errorVisible.value = true
+})
+
 watch(nodeId, () => {
   dialog.value = null
   query.value = ''
   data.value = null
+  dismissedError = ''
   void load()
 }, { immediate: true })
 
+// Status, grants and account traffic have no other refresh path here. Keep them
+// in sync in the background, but never under an open dialog whose form was
+// initialised from the current snapshot.
+usePolling(() => (dialog.value ? Promise.resolve() : load({ background: true })), 10_000, { immediate: false })
+
 function traffic(params: TrafficQueryParams) {
   return request<TrafficSeries>(`/api/nodes/${nodeId.value}/traffic`, { query: { ...params } })
+}
+
+function dismissError() {
+  dismissedError = error.value
+  errorVisible.value = false
+}
+
+function refresh() {
+  errorVisible.value = true
+  return Promise.allSettled([load(), trendCardRef.value?.refresh() ?? Promise.resolve()])
 }
 
 function saved() {
@@ -91,6 +118,19 @@ function saved() {
         </template>
       </template>
       <template #actions>
+        <button
+          type="button"
+          class="btn secondary"
+          :disabled="loading"
+          @click="refresh"
+        >
+          <RefreshCw
+            :size="14"
+            :class="{ spin: loading }"
+            aria-hidden="true"
+          />
+          刷新
+        </button>
         <template v-if="node">
           <button
             class="btn secondary"
@@ -114,8 +154,9 @@ function saved() {
       </template>
     </ResourceHeader>
     <ErrorBanner
+      v-if="error && errorVisible"
       :message="error"
-      @dismiss="error = ''"
+      @dismiss="dismissError"
     />
     <LoadingSpinner v-if="loading && !data" />
     <div
@@ -132,6 +173,7 @@ function saved() {
       />
       <LiveConnections :node-id="node.id" />
       <TrafficTrendCard
+        ref="trendCardRef"
         title="节点流量"
         subtitle="该节点所有用户合计"
         :load="traffic"
@@ -190,3 +232,15 @@ function saved() {
     </div>
   </section>
 </template>
+
+<style scoped>
+.spin {
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

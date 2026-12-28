@@ -1,7 +1,11 @@
 import { onMounted, onUnmounted } from 'vue'
 
-/** Skip hidden tabs and avoid overlapping requests on slow connections. */
-export function usePolling(load: () => Promise<unknown>, ms: number) {
+/**
+ * Skip hidden tabs and avoid overlapping requests on slow connections.
+ * `immediate: false` leaves the first load to the caller (for example a route
+ * watcher that already loads during setup) and only starts the interval.
+ */
+export function usePolling(load: () => Promise<unknown>, ms: number, options: { immediate?: boolean } = {}) {
   let running = false
   let timer: number
   async function tick() {
@@ -17,7 +21,7 @@ export function usePolling(load: () => Promise<unknown>, ms: number) {
   }
 
   onMounted(() => {
-    void tick()
+    if (options.immediate !== false) void tick()
     timer = window.setInterval(tick, ms)
     document.addEventListener('visibilitychange', tick)
   })

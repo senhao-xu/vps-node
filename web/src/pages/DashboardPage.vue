@@ -15,6 +15,7 @@ import MetricStrip from '@/components/ui/MetricStrip.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import type { RankListItem } from '@/components/RankList.vue'
 import { useDashboardMetrics } from '@/composables/useDashboardMetrics'
+import { usePolling } from '@/composables/usePolling'
 import { useServerFleet } from '@/composables/useServerFleet'
 import { useUserTraffic } from '@/composables/useUserTraffic'
 import { useAuthStore } from '@/stores/auth'
@@ -146,6 +147,16 @@ onMounted(() => {
   void loadServers()
   void loadUsersSnapshot()
 })
+
+// The header metrics stream in over SSE while the panels below used to load
+// once on mount and drift away from them. Refresh each in the background at a
+// cadence matching how often its data moves: server load every 10s, user
+// traffic (Agents report in 60s batches) every 30s, the expiring and near-quota
+// user scan and the trend chart every 60s.
+usePolling(() => loadServers({ background: true }), 10_000, { immediate: false })
+usePolling(() => loadTraffic({ background: true }), 30_000, { immediate: false })
+usePolling(() => loadUsersSnapshot({ background: true }), 60_000, { immediate: false })
+usePolling(() => trendCardRef.value?.refresh({ background: true }) ?? Promise.resolve(), 60_000, { immediate: false })
 
 onUnmounted(() => {
   unmounted = true

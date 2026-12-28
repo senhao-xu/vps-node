@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { URL } from 'node:url'
 import ts from 'typescript'
-import { computed, effectScope, reactive, ref, toRaw, watch } from 'vue'
+import { computed, effectScope, reactive, ref, shallowRef, toRaw, watch } from 'vue'
 
 function component(t, name, input, mocks, expose) {
   const sourceFile = readFileSync(new URL(`../src/components/${name}.vue`, import.meta.url), 'utf8')
@@ -2590,7 +2590,7 @@ test('WarpAccountsSection ignores stale poll snapshot while POST /probe is in fl
   unmount()
 })
 
-test('WarpAccountsSection binds a released account to a machine and guards duplicate binds', async t => {
+test('WarpAccountsSection binds a settled account to a machine and guards duplicate binds', async t => {
   toasts = []
   const clock = fakeClock()
   const updates = []
@@ -4891,4 +4891,205 @@ test('delete confirmation state derives from recorded targets without fallbacks'
   assert.doesNotMatch(serverSource, /deleteServerTarget\.value \?\?/)
   assert.doesNotMatch(serverSource, /deleteNodeServerId/)
   assert.doesNotMatch(serverSource, /typeof target\.server_id === 'number'/)
+})
+
+test('useSnapshot background refresh stays quiet until it succeeds or fails', async () => {
+  const { useSnapshot } = loadModule('composables/useSnapshot', {
+    vue: { computed, onUnmounted: () => {}, ref, shallowRef },
+    '@/api/http': { errorMessage: err => err.message },
+  })
+  let respond = async () => ({ value: 1 })
+  let settle
+  const snapshot = useSnapshot(() => respond())
+  assert.equal(await snapshot.load(), true)
+  assert.equal(snapshot.status.value, 'ready')
+
+  // Polling must not flash "refreshing" on every tick once a snapshot is on screen.
+  respond = () => new Promise(resolve => { settle = resolve })
+  const quiet = snapshot.load({ background: true })
+  assert.equal(snapshot.loading.value, false)
+  assert.equal(snapshot.status.value, 'ready')
+  settle({ value: 2 })
+  assert.equal(await quiet, true)
+  assert.equal(snapshot.data.value.value, 2)
+
+  respond = async () => { throw new Error('boom') }
+  assert.equal(await snapshot.load({ background: true }), false)
+  assert.equal(snapshot.status.value, 'stale')
+
+  // A retried failure keeps the banner up between attempts instead of blinking it away.
+  respond = () => new Promise((_, reject) => { settle = reject })
+  const retry = snapshot.load({ background: true })
+  assert.equal(snapshot.error.value, 'boom')
+  assert.equal(snapshot.status.value, 'stale')
+  settle(new Error('boom'))
+  assert.equal(await retry, false)
+
+  respond = async () => ({ value: 3 })
+  assert.equal(await snapshot.load({ background: true }), true)
+  assert.equal(snapshot.status.value, 'ready')
+
+  // A foreground refresh still announces itself so the UI can show 刷新中.
+  respond = () => new Promise(resolve => { settle = resolve })
+  const foreground = snapshot.load()
+  assert.equal(snapshot.status.value, 'refreshing')
+  settle({ value: 4 })
+  assert.equal(await foreground, true)
+
+  // Nothing to show yet: a first load reports loading even when asked to run in the background.
+  const first = useSnapshot(() => new Promise(resolve => { settle = resolve }))
+  const initial = first.load({ background: true })
+  assert.equal(first.loading.value, true)
+  settle({ value: 1 })
+  assert.equal(await initial, true)
+})
+
+test('usePolling can leave the first load to the caller and still follows visibility', async t => {
+  const originalWindow = globalThis.window
+  const originalDocument = globalThis.document
+  t.after(() => {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+    if (originalDocument === undefined) delete globalThis.document
+    else globalThis.document = originalDocument
+  })
+  const intervals = []
+  const listeners = {}
+  const fakeDocument = {
+    hidden: false,
+    addEventListener: (type, fn) => { (listeners[type] ??= []).push(fn) },
+    removeEventListener: () => {},
+  }
+  globalThis.window = {
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length },
+    clearInterval: () => {},
+  }
+  globalThis.document = fakeDocument
+  const mounted = []
+  const { usePolling } = loadModule('composables/usePolling', {
+    vue: { onMounted: fn => mounted.push(fn), onUnmounted: () => {} },
+  })
+  let eager = 0
+  let deferred = 0
+  usePolling(async () => { eager += 1 }, 1000)
+  usePolling(async () => { deferred += 1 }, 2000, { immediate: false })
+  mounted.forEach(fn => fn())
+  assert.equal(eager, 1)
+  assert.equal(deferred, 0)
+  assert.deepEqual(intervals.map(interval => interval.ms), [1000, 2000])
+  await intervals[1].fn()
+  assert.equal(deferred, 1)
+  fakeDocument.hidden = true
+  for (const tick of listeners.visibilitychange) await tick()
+  assert.equal(eager, 1)
+  assert.equal(deferred, 1)
+  fakeDocument.hidden = false
+  for (const tick of listeners.visibilitychange) await tick()
+  assert.equal(eager, 2)
+  assert.equal(deferred, 2)
+})
+
+test('DashboardPage loads the lower panels once on mount and then refreshes them in the background', async t => {
+  const calls = []
+  const polls = []
+  const mounted = []
+  const track = name => (...args) => {
+    calls.push([name, ...args])
+    return Promise.resolve(true)
+  }
+  const trend = {
+    args: [],
+    refresh(...args) {
+      trend.args.push(args)
+      return Promise.resolve(true)
+    },
+  }
+  const ui = component(t, '../pages/DashboardPage', {}, {
+    onMounted: fn => mounted.push(fn),
+    onUnmounted: () => {},
+    useRouter: () => ({}),
+    useAuthStore: () => ({ username: 'admin' }),
+    useOverviewStore: () => ({ stats: ref(null), error: '', stale: false, unavailable: false, loading: false, refresh: async () => ({}) }),
+    useToastStore: () => ({ show() {} }),
+    useDashboardMetrics: () => ({ metrics: ref([]) }),
+    useServerFleet: () => ({ loadServers: track('servers'), loadUsersSnapshot: track('users') }),
+    useUserTraffic: () => ({ loadTraffic: track('traffic') }),
+    usePolling: (load, ms, options) => polls.push({ load, ms, options }),
+    formatBytes: value => String(value),
+  }, ['trendCardRef'])
+  assert.equal(calls.length, 0)
+  mounted.forEach(fn => fn())
+  assert.deepEqual(calls, [['traffic'], ['servers'], ['users']])
+  // Fleet load moves fastest; Agents report traffic in 60s batches; the user scan and chart are slow.
+  assert.deepEqual(polls.map(poll => [poll.ms, poll.options]), [
+    [10_000, { immediate: false }],
+    [30_000, { immediate: false }],
+    [60_000, { immediate: false }],
+    [60_000, { immediate: false }],
+  ])
+  ui.trendCardRef.value = trend
+  for (const poll of polls) await poll.load()
+  assert.deepEqual(calls.slice(3), [
+    ['servers', { background: true }],
+    ['traffic', { background: true }],
+    ['users', { background: true }],
+  ])
+  assert.deepEqual(trend.args, [[{ background: true }]])
+})
+
+test('NodeDetailPage refreshes on demand and polls in the background without touching an open dialog', async t => {
+  const loads = []
+  const polls = []
+  const data = ref(null)
+  const loading = ref(false)
+  const error = ref('')
+  const trend = {
+    args: [],
+    refresh(...args) {
+      trend.args.push(args)
+      return Promise.resolve(true)
+    },
+  }
+  const ui = component(t, '../pages/NodeDetailPage', {}, {
+    useRoute: () => ({ params: { id: '17' } }),
+    getNode: async id => ({ id, name: 'hk1', status: 'active' }),
+    getNodeUsers: async () => ({ user_ids: [], group_user_ids: [], users: [] }),
+    useSnapshot: fetchSnapshot => ({
+      data, loading, error,
+      load: (...args) => { loads.push(args); return fetchSnapshot() },
+    }),
+    usePolling: (load, ms, options) => polls.push({ load, ms, options }),
+  }, ['dialog', 'refresh', 'dismissError', 'errorVisible', 'trendCardRef'])
+  // The route watcher owns the first load; polling must not repeat it on mount.
+  assert.deepEqual(loads, [[]])
+  assert.deepEqual(polls.map(poll => [poll.ms, poll.options]), [[10_000, { immediate: false }]])
+  const poll = polls[0].load
+
+  ui.dialog.value = 'edit'
+  await poll()
+  assert.deepEqual(loads, [[]])
+  ui.dialog.value = null
+  await poll()
+  assert.deepEqual(loads.at(-1), [{ background: true }])
+
+  // The header button refreshes the body and the trend chart in the foreground.
+  ui.trendCardRef.value = trend
+  ui.errorVisible.value = false
+  await ui.refresh()
+  assert.deepEqual(loads.at(-1), [])
+  assert.deepEqual(trend.args, [[]])
+  assert.equal(ui.errorVisible.value, true)
+
+  // A dismissed banner stays dismissed while the same error repeats; a new one shows.
+  error.value = '节点不存在'
+  await tick()
+  ui.dismissError()
+  error.value = ''
+  await tick()
+  error.value = '节点不存在'
+  await tick()
+  assert.equal(ui.errorVisible.value, false)
+  error.value = '网络连接失败'
+  await tick()
+  assert.equal(ui.errorVisible.value, true)
 })

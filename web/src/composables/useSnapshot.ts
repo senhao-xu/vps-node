@@ -16,15 +16,23 @@ export function useSnapshot<T>(fetchSnapshot: () => Promise<T>) {
     return data.value === null ? 'loading' : 'ready'
   })
 
-  async function load() {
+  // A background load (polling) reports nothing while in flight once a snapshot
+  // is on screen: the status stays `ready` instead of flashing `refreshing`, and
+  // an earlier error is only cleared by a successful response. A first load has
+  // nothing to show, so it reports loading like any other.
+  async function load(options: { background?: boolean } = {}) {
     const id = ++requestId
-    loading.value = true
-    error.value = ''
+    const quiet = options.background === true && data.value !== null
+    if (!quiet) {
+      loading.value = true
+      error.value = ''
+    }
     try {
       const result = await fetchSnapshot()
       if (id !== requestId) return
       if (result == null) throw new Error('响应数据为空')
       data.value = result
+      error.value = ''
       return true
     } catch (cause) {
       if (id !== requestId) return
