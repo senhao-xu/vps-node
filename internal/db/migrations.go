@@ -46,6 +46,7 @@ func (database *DB) Migrate(ctx context.Context) error {
 	// Only an unmodified v35 database (with any subset of optional local
 	// extension tables missing) is eligible for this in-place upgrade.
 	upgrade := !maps.Equal(actual, expected)
+	var replaceHealthTrigger bool
 	if upgrade {
 		optionalTables := map[string]bool{
 			"table:subscription_access":      true,
@@ -60,10 +61,15 @@ func (database *DB) Migrate(ctx context.Context) error {
 		}
 		eligible := true
 		for k, v := range actual {
-			if exp, ok := expected[k]; !ok || exp != v {
-				eligible = false
-				break
+			if exp, ok := expected[k]; ok && exp == v {
+				continue
 			}
+			if k == "trigger:reset_node_health" && v == legacyHealthTriggerDefinition {
+				replaceHealthTrigger = true
+				continue
+			}
+			eligible = false
+			break
 		}
 		if eligible {
 			for k := range expected {
@@ -85,6 +91,11 @@ func (database *DB) Migrate(ctx context.Context) error {
 		return fmt.Errorf("unsupported panel database version %d: expected %04d", version, SchemaVersion)
 	}
 	if upgrade {
+		if replaceHealthTrigger {
+			if _, err := transaction.ExecContext(ctx, `DROP TRIGGER IF EXISTS reset_node_health`); err != nil {
+				return fmt.Errorf("replace health trigger: %w", err)
+			}
+		}
 		if _, err := transaction.ExecContext(ctx, monitorSQL); err != nil {
 			return fmt.Errorf("add monitoring tables: %w", err)
 		}
@@ -105,6 +116,19 @@ var baselineSchema = sync.OnceValues(func() (map[string]string, error) {
 })
 
 var schemaToken = regexp.MustCompile(`'(?:''|[^'])*'|"(?:""|[^"])*"|[\w]+|\S`)
+
+// Only the original v35 trigger is eligible for replacement. SQLite omits
+// IF NOT EXISTS and the final semicolon from sqlite_schema.sql.
+const legacyHealthTrigger = `CREATE TRIGGER reset_node_health AFTER UPDATE OF address, port, protocol, protocol_settings, secret_enc, status ON nodes
+WHEN OLD.address <> NEW.address OR OLD.port <> NEW.port OR OLD.protocol <> NEW.protocol
+    OR OLD.secret_enc IS NOT NEW.secret_enc OR OLD.protocol_settings <> NEW.protocol_settings OR OLD.status <> NEW.status
+BEGIN
+    UPDATE node_health SET revision=hex(randomblob(16)), checked_at=0, streak=0, down=0,
+        mode='', error='', latency=0, loss=NULL, due=CASE WHEN interval_minutes>0 THEN 1 ELSE 0 END
+        WHERE node_id=NEW.id;
+END`
+
+var legacyHealthTriggerDefinition = strings.Join(schemaToken.FindAllString(legacyHealthTrigger, -1), " ")
 
 func readSchema(ctx context.Context, database interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)

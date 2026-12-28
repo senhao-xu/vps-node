@@ -47,7 +47,6 @@ func (r *Repo) BatchSetNodeStatusAndBump(ctx context.Context, ids []int64, statu
 		bumpServers := map[int64]bool{}
 		for _, n := range nodes {
 			if n.Status == status {
-				updated++
 				continue
 			}
 			reason, err := applyBatchNodeStatus(ctx, tx, n, status, now)

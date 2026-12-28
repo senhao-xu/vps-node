@@ -84,7 +84,11 @@ CREATE TABLE IF NOT EXISTS health_samples (
 
 CREATE TRIGGER IF NOT EXISTS reset_node_health AFTER UPDATE OF address, port, protocol, protocol_settings, secret_enc, status ON nodes
 WHEN OLD.address <> NEW.address OR OLD.port <> NEW.port OR OLD.protocol <> NEW.protocol
-    OR OLD.secret_enc IS NOT NEW.secret_enc OR OLD.protocol_settings <> NEW.protocol_settings OR OLD.status <> NEW.status
+    OR OLD.secret_enc IS NOT NEW.secret_enc OR OLD.status <> NEW.status
+    OR (OLD.protocol_settings <> NEW.protocol_settings AND
+        CASE WHEN json_valid(OLD.protocol_settings) AND json_valid(NEW.protocol_settings)
+             THEN json_remove(OLD.protocol_settings, '$.cert_id') <> json_remove(NEW.protocol_settings, '$.cert_id')
+             ELSE 1 END)
 BEGIN
     UPDATE node_health SET revision=hex(randomblob(16)), checked_at=0, streak=0, down=0,
         mode='', error='', latency=0, loss=NULL, due=CASE WHEN interval_minutes>0 THEN 1 ELSE 0 END

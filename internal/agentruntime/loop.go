@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -251,8 +252,26 @@ func (l *Loop) Run(ctx context.Context) error {
 	}
 	l.mu.Unlock()
 
-	if _, err := l.heartbeatPass(ctx, nudge); err != nil {
-		return err
+	// A transient heartbeat error leaves awaitingHeartbeat set. The first
+	// sync is unconditional once the credential-derived server ID is verified.
+	for {
+		if _, err := l.heartbeatPass(ctx, nil); err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		l.mu.Lock()
+		waiting := l.awaitingHeartbeat
+		l.mu.Unlock()
+		if !waiting {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(positiveDuration(l.cfg.HeartbeatInterval, 30*time.Second)):
+		}
 	}
 
 	// A single worker owns kernel reloads, drains and batch replay. Join it
@@ -1119,7 +1138,16 @@ func (l *Loop) flushVisits(ctx context.Context, visits []kernelsingbox.Visit) {
 
 		ack, err := l.client.Visits(ctx, batch)
 		if err != nil {
-			if !agentclient.Retryable(err) {
+			// Splitting only helps with size limits and record-level
+			// validation. Authentication, authorization and unknown-route
+			// errors describe the endpoint: keep the frozen batch and replay
+			// the same payload and sequence on the next cycle.
+			var apiErr *agentclient.APIError
+			splittable := errors.As(err, &apiErr) && !agentclient.Retryable(err) &&
+				(apiErr.Status == http.StatusRequestEntityTooLarge ||
+					(apiErr.Status == http.StatusUnprocessableEntity && apiErr.Code == "validation" &&
+						!strings.HasPrefix(apiErr.Message, "batch_seq")))
+			if splittable {
 				l.mu.Lock()
 				if idx >= len(l.visitInflight) || l.visitInflight[idx].BatchSeq != batch.BatchSeq {
 					l.mu.Unlock()

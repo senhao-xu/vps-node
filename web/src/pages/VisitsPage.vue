@@ -67,7 +67,10 @@ const customRange = ref(false)
 
 const periodModel = computed<PeriodValue>(() => (customRange.value ? '' : topRange.value))
 
-const periodLabel = computed(() => (topRange.value === '1' ? '当天' : `近 ${topRange.value} 天`))
+const periodLabel = computed(() => {
+  if (customRange.value) return fromInput.value || toInput.value ? '自定义范围' : '全部时间'
+  return topRange.value === '1' ? '当天' : `近 ${topRange.value} 天`
+})
 
 function periodStartInput(days: number): string {
   const start = new Date()
@@ -165,6 +168,13 @@ function numeric(value: string): number | undefined {
   return Number.isInteger(id) && id > 0 ? id : undefined
 }
 
+function rangeParams() {
+  const from = localInputToIso(fromInput.value)
+  const to = localInputToIso(toInput.value)
+  // 两端都清空时显式查询全部记录，避免排行接口默认取最近 7 个 UTC 日。
+  return { from: !from && !to ? '1970-01-01T00:00:00Z' : from, to }
+}
+
 function visitTraffic(row: Visit): string {
   const sum = row.upload + row.download
   return sum > 0 ? formatBytes(sum) : '—'
@@ -181,8 +191,7 @@ function filterParams() {
     nodeId: numeric(nodeFilter.value),
     host: hostFilter.value.trim() || undefined,
     service: appliedService.value?.key,
-    from: localInputToIso(fromInput.value),
-    to: localInputToIso(toInput.value),
+    ...rangeParams(),
   }
 }
 
@@ -221,7 +230,7 @@ async function loadTop() {
       userId: numeric(userFilter.value),
       serverId: numeric(serverFilter.value),
       nodeId: numeric(nodeFilter.value),
-      days: Number(topRange.value),
+      ...rangeParams(),
       limit: 15,
       metric: topMetric.value,
     })
@@ -315,7 +324,7 @@ function onPeriodChange(value: PeriodValue) {
 
 function onTimeInputChange() {
   customRange.value = true
-  applyListFilters()
+  applyScopeFilters()
 }
 
 function onTopMetricChange(value: TopHostMetric) {

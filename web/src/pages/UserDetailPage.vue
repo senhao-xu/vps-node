@@ -87,11 +87,15 @@ function openDeleteConfirm() {
   deleteTarget.value = { id: current.id, username: current.username }
 }
 
-function resetDetailState() {
+function invalidateRequests() {
   loadSeq += 1
   groupGrantsSeq += 1
   statusSeq += 1
   deleteSeq += 1
+}
+
+function resetDetailState() {
+  invalidateRequests()
   user.value = null
   nodes.value = []
   servers.value = []
@@ -143,7 +147,7 @@ async function loadCore() {
     groupCustomNodeIds.value = userCustomNodes.group_custom_node_ids
     groupCustomNodeEntries.value = userCustomNodes.group_custom_node_entries
   } catch (err) {
-    if (seq !== loadSeq) return
+    if (seq !== loadSeq || id !== userId.value) return
     error.value = errorMessage(err)
     if (err instanceof ApiError && err.status === 404) {
       void router.replace('/users')
@@ -273,9 +277,7 @@ async function confirmDeleteUser() {
   }
 }
 
-onUnmounted(() => {
-  deleteSeq += 1
-})
+onUnmounted(invalidateRequests)
 
 watch(userId, () => {
   resetDetailState()

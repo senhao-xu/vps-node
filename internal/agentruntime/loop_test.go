@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -2219,5 +2220,123 @@ func TestToUserRefsPreservesSpeedAndDeviceLimits(t *testing.T) {
 	}
 	if refs[0].ID != 42 || refs[0].SpeedLimit != 100 || refs[0].DeviceLimit != 3 {
 		t.Fatalf("unexpected user ref: %+v", refs[0])
+	}
+}
+
+func TestRunWaitsForVerifiedHeartbeat(t *testing.T) {
+	for _, mode := range []string{"recover", "mismatch", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var beats, polls atomic.Int32
+			kernel := &stubKernel{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/agent/heartbeat":
+					if beats.Add(1) == 1 {
+						// Exhaust this pass without waiting for HTTP transport retries.
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					if mode == "cancel" {
+						cancel()
+						return
+					}
+					id := 1
+					if mode == "mismatch" {
+						id = 2
+					}
+					fmt.Fprintf(w, `{"ok":true,"server_id":%d}`, id)
+				case "/api/agent/config":
+					polls.Add(1)
+					if beats.Load() < 2 || mode != "recover" {
+						t.Error("config requested without a matching heartbeat")
+					}
+					fmt.Fprint(w, `{"status":"updated","revision":1,"config":{"singbox":{"inbounds":[]}}}`)
+				case "/api/agent/devices":
+					cancel()
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			client, err := agentclient.New(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loop := newTestLoop(t, client, kernel, nil)
+			loop.cfg.AgentKey = "test"
+			loop.cfg.ServerID = 1
+			loop.cfg.HeartbeatInterval = 10 * time.Millisecond
+			loop.hops.sync = func(context.Context, int64, agentclient.HopConfig) agentclient.HopStatus {
+				return agentclient.HopStatus{}
+			}
+			err = loop.Run(ctx)
+			if ctx.Err() == context.DeadlineExceeded || beats.Load() < 2 || (err != nil) != (mode == "mismatch") {
+				t.Fatalf("beats=%d ctx=%v err=%v", beats.Load(), ctx.Err(), err)
+			}
+			if (mode == "recover") != (kernel.startCount() == 1) || (mode != "recover" && polls.Load() != 0) {
+				t.Fatalf("polls=%d starts=%d", polls.Load(), kernel.startCount())
+			}
+		})
+	}
+}
+
+func TestVisitEndpointRejectionKeepsBatch(t *testing.T) {
+	for _, status := range []int{401, 403, 404, 422} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var calls atomic.Int32
+			requests := make(chan agentclient.VisitBatch, 2)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var b agentclient.VisitBatch
+				if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+					t.Error(err)
+				}
+				n := calls.Add(1)
+				if n <= 2 {
+					requests <- b
+				}
+				if n == 1 {
+					w.WriteHeader(status)
+					fmt.Fprint(w, `{"error":{"code":"validation","message":"batch_seq must be a positive integer"}}`)
+					return
+				}
+				json.NewEncoder(w).Encode(agentclient.VisitAck{Accepted: true, BatchSeq: b.BatchSeq, Records: int64(len(b.Records))})
+			}))
+			defer srv.Close()
+			c, err := agentclient.New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := newTestLoop(t, c, &stubKernel{}, nil)
+			l.flushVisits(t.Context(), []kernelsingbox.Visit{{DestHost: "a.example"}, {DestHost: "b.example"}})
+			if calls.Load() != 1 || l.state.VisitBatchSeq != 0 {
+				t.Fatalf("calls=%d seq=%d", calls.Load(), l.state.VisitBatchSeq)
+			}
+			l.flushVisits(t.Context(), nil)
+			if calls.Load() != 2 || l.state.VisitBatchSeq != 1 || !reflect.DeepEqual(<-requests, <-requests) {
+				t.Fatalf("retry altered the batch or sequence, calls=%d", calls.Load())
+			}
+		})
+	}
+}
+
+func TestVisitBatchLevelValidationErrorKeepsBatch(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprint(w, `{"error":{"code":"validation","message":"batch_seq must be a positive integer"}}`)
+	}))
+	defer srv.Close()
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop := newTestLoop(t, client, &stubKernel{}, nil)
+	loop.flushVisits(t.Context(), []kernelsingbox.Visit{{DestHost: "a.example"}, {DestHost: "b.example"}})
+	if calls.Load() != 1 || len(loop.visitInflight) != 1 || loop.state.VisitBatchSeq != 0 {
+		t.Fatalf("batch-level rejection must not split or advance: calls=%d inflight=%d seq=%d",
+			calls.Load(), len(loop.visitInflight), loop.state.VisitBatchSeq)
 	}
 }

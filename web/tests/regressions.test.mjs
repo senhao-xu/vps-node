@@ -1131,6 +1131,58 @@ test('Visit views default to the 1-day window; settings keep the 30-day retentio
   assert.match(settings, /retention_visit_days: 30,/)
 })
 
+test('VisitsPage keeps ranking and records on the exact shared time range', async t => {
+  const visitCalls = []
+  const topCalls = []
+  const format = loadUtil('format')
+  const ui = component(t, '../pages/VisitsPage', {}, {
+    useId: () => 'vp-shared-range',
+    onMounted: () => {},
+    ...format,
+    listVisits: async params => {
+      visitCalls.push(params)
+      return { items: [], total: 0 }
+    },
+    getTopHosts: async params => {
+      topCalls.push(params)
+      return { items: [] }
+    },
+  }, [
+    'fromInput', 'toInput', 'periodLabel', 'onPeriodChange', 'onTimeInputChange', 'hostFilter',
+  ])
+
+  function checkRange(index, from, to) {
+    assert.equal(visitCalls[index].from, from)
+    assert.equal(visitCalls[index].to, to)
+    assert.equal(topCalls[index].from, from)
+    assert.equal(topCalls[index].to, to)
+    assert.equal(topCalls[index].days, undefined)
+    assert.equal(topCalls[index].host, undefined)
+    assert.equal(visitCalls[index].host, 'example.com')
+  }
+
+  ui.hostFilter.value = 'example.com'
+  ui.onPeriodChange('7')
+  assert.match(ui.fromInput.value, /T00:00$/)
+  checkRange(0, format.localInputToIso(ui.fromInput.value), null)
+
+  ui.fromInput.value = '2026-12-25T05:30'
+  ui.toInput.value = '2026-12-25T13:15'
+  ui.onTimeInputChange()
+  assert.equal(ui.periodLabel.value, '自定义范围')
+  const end = format.localInputToIso(ui.toInput.value)
+  checkRange(1, format.localInputToIso(ui.fromInput.value), end)
+
+  ui.fromInput.value = ''
+  ui.onTimeInputChange()
+  checkRange(2, null, end)
+  ui.toInput.value = ''
+  ui.onTimeInputChange()
+  checkRange(3, '1970-01-01T00:00:00Z', null)
+  assert.equal(ui.periodLabel.value, '全部时间')
+  await tick()
+})
+
 test('TopHostsRank handles zero-byte historical hosts without NaN', t => {
   const zeroHost = { dest_host: 'legacy.example', hits: 12, upload: 0, download: 0, total: 0 }
   const ui = component(
@@ -4321,6 +4373,19 @@ test('user status and delete callbacks from the old route are ignored after a us
   await deleting
   assert.deepEqual(ui.toasts, [], 'old delete must not announce success on the new route')
   assert.deepEqual(ui.routerCalls, [], 'old delete must not navigate away from the new user')
+})
+
+test('unmounted user detail ignores the late 404 and does not redirect', async t => {
+  const pending = deferred()
+  const ui = userDetailPage(t, {
+    getUser: () => pending.promise,
+  })
+  const loading = ui.loadCore()
+  ui.unmount()
+  pending.reject(new FakeApiError(404, 'user not found'))
+  await loading
+  assert.equal(ui.error.value, '')
+  assert.deepEqual(ui.routerCalls, [])
 })
 
 function makeServer(id, name, extra = {}) {

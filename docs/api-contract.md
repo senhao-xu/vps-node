@@ -210,6 +210,10 @@ The response includes `impact` with related user, node, server, group and rulese
 
 Top-level `connections` counts matching sessions in available snapshots. `waiting` and `partial` count servers awaiting snapshots or with missing or truncated data. Preview requests activate live reporting and roll back all simulated changes. Confirmed actions use the existing batch routes and current database state.
 
+### POST /api/nodes/batch-status
+
+Accepts `ids` (1–500 distinct node IDs) and `status` (`active` or `disabled`). The response counts only actual status changes in `updated`. Nodes already in the requested state contribute to the preview's `unchanged` count and do not trigger a server revision bump. The response lists conflicts in `skipped` and unknown IDs in `missing_ids`.
+
 ### POST /api/users/batch-status
 
 Admin endpoint. Body:
@@ -668,6 +672,8 @@ Accepts the same time and bucket parameters as `GET /api/dashboard/traffic` and 
 Admin GET returns the node's health policy and last result. POST queues an immediate check. PUT replaces the policy, for example `{"interval_minutes":5,"fail_after":3,"recover_after":2,"auto_hide":true,"notify":true}`. The interval ranges from 0 (manual only, default) to 1440 minutes. Thresholds range from 1 to 20. Automatic subscription removal requires periodic checks. Notifications use the panel's configured channel.
 
 The panel checks the primary public endpoint using TCP, TLS or QUIC. Consecutive failed checks set `down` and consecutive successes clear it. Only `auto_hide && down` excludes a node from new subscriptions. `streak` is negative for failures. `checked_at` and `due` use Unix seconds, with 0 for unset and 1 for immediately queued. `loss` is an optional IPv4 ICMP percentage, independent of availability. `week` and `month` give sample success percentages for 7 and 30 days. `history` contains up to 100 recent samples. Node lists include a `health` summary when configured. Monitoring state is local to this panel.
+
+Removing a certificate from the vault detaches its `cert_id` reference. Nodes retain their local certificate, private key, health state and subscription visibility.
 
 ### GET, POST, PUT /api/nodes/:id/speed
 
@@ -1242,7 +1248,7 @@ Response `200`:
 
 `expected_agent_digest` is an optional extension field with the Agent code digest of the panel build (empty on builds without one). Agents that know their own `digest` log a warning only when the two differ — not merely because `panel_version` differs from their version, which is the normal state of an Agent image that was not rebuilt for a panel-only release. Without it, or without their own digest, they fall back to comparing versions. Older agents ignore the field.
 
-`server_id` is the credential-derived server id: the agent asserts it equals its configured `server_id` and refuses to bind on mismatch. `traffic_seq` / `device_seq` / `visit_seq` are the panel's `MAX(seq)` per batch stream for this agent; the agent adopts `max(local, resume)` so a restarted (memory-only) agent resumes above every sequence already recorded and idempotency is preserved.
+At startup the agent waits for a successful heartbeat before fetching configuration. It verifies that the credential-derived `server_id` matches its configured ID and exits on mismatch. The panel returns the highest sequence number for each stream in `traffic_seq`, `device_seq` and `visit_seq`. The agent adopts `max(local, resume)` so a restarted agent resumes above every recorded sequence.
 
 `refresh_public_ip` is an optional extension field: it is present (as `true`) only while an administrator has queued an on-demand public IP refresh for this server (see [POST /api/servers/:id/public-ip/refresh](#post-apiserversidpublic-iprefresh)). The agent drops its cached public IPv4 / IPv6 probe results, re-probes both families and sends an immediate heartbeat carrying the new addresses and `public_ip_refreshed: true`. Each queued request is delivered exactly once and removed with this response. Agents that do not know the field ignore it, and their heartbeat is unaffected.
 
@@ -1397,6 +1403,8 @@ Response `200`:
 ```
 
 A duplicate `batch_seq` returns the previously accepted count without re-storing; `visit_records`, the `visit_daily_domains` daily aggregate (hits, upload, and download byte accumulation), and the `visit_batches` marker are written in one transaction.
+
+The agent splits oversized visit batches (`413`) and batches rejected for invalid records (`422 validation`) to isolate individual failures. For endpoint errors such as `401`, `403` or `404`, it keeps the batch in memory and retries the same payload and sequence number on the next reporting cycle.
 
 ## GET /api/agent/detections/pending
 
