@@ -141,6 +141,48 @@ test('changing the node invalidates pending credentials', async t => {
   assert.equal(ui.share.value.node_id, 18)
 })
 
+// NodeDetailPage polls the detail every 10s. Each poll replaces the node prop
+// with a fresh object for the same id, which must not wipe the administrator's
+// selection and QR codes; only a real node switch or a close/open may.
+test('a polled node object with the same id does not reset the share dialog', async t => {
+  const ui = shareDialog(t)
+  ui.props.node = { id: 17, name: 'hk1' }
+  const selecting = ui.selectUser(alice)
+  ui.requests[0].resolve(result(1))
+  await selecting
+  assert.equal(ui.share.value.user_id, 1)
+  assert.deepEqual(ui.qrUrls.value, ['qr:credential-1'])
+
+  ui.props.node = { id: 17, name: 'hk1', status: 'active' }
+  await tick()
+  assert.equal(ui.selectedUserId.value, 1)
+  assert.equal(ui.share.value?.user_id, 1)
+  assert.deepEqual(ui.qrUrls.value, ['qr:credential-1'])
+
+  ui.props.node = { id: 17, name: 'hk1', status: 'disabled' }
+  await tick()
+  assert.equal(ui.selectedUserId.value, 1)
+  assert.equal(ui.share.value?.user_id, 1)
+
+  // A genuine node switch still clears everything.
+  ui.props.node = { id: 18 }
+  await tick()
+  assert.equal(ui.selectedUserId.value, null)
+  assert.equal(ui.share.value, null)
+  assert.deepEqual(ui.qrUrls.value, [])
+
+  // So does closing and reopening on the same node.
+  const reselecting = ui.selectUser(alice)
+  ui.requests[1].resolve(result(1, 18))
+  await reselecting
+  assert.equal(ui.share.value?.node_id, 18)
+  ui.props.open = false
+  ui.props.open = true
+  await tick()
+  assert.equal(ui.selectedUserId.value, null)
+  assert.equal(ui.share.value, null)
+})
+
 test('disabled authorization can be removed but cannot be added', t => {
   const node = { id: 7, status: 'disabled' }
   const ui = component(t, 'NodeChecklist', { nodes: [node], servers: [], modelValue: [7, 8] }, {}, ['toggle'])
@@ -3742,12 +3784,12 @@ test('a late speed poll cannot replace a newly queued measurement', async t => {
   assert.equal(ui.running.value, true)
 })
 
-function serverDetailKeyPage(t, { getServer, getAgentKey, generateAgentKey }) {
+function serverDetailKeyPage(t, { getServer, getAgentKey, generateAgentKey, resetAgentKey }) {
   const { useServerDetailData } = loadModule('composables/useServerDetailData', {
     vue: { ref, onUnmounted: () => {} },
     '@/api/servers': { getServer, getAgentKey },
     '@/api/visits': {},
-    '@/api/http': { errorMessage: err => String(err) },
+    '@/api/http': { errorMessage: err => String(err?.message ?? err) },
   })
   const ui = component(t, '../pages/ServerDetailPage', {}, {
     useServerDetailData,
@@ -3757,52 +3799,216 @@ function serverDetailKeyPage(t, { getServer, getAgentKey, generateAgentKey }) {
     onMounted: () => {},
     onUnmounted: () => {},
     generateAgentKey,
+    resetAgentKey,
   }, [
-    'server', 'agentKey', 'agentKeyError', 'agentKeyLoading', 'loadAgentKey', 'load',
-    'showResetKeyConfirm', 'rotateAgentKey', 'error',
+    'server', 'agentKey', 'agentKeyError', 'agentKeyStatus', 'loadAgentKey', 'load',
+    'showResetKeyConfirm', 'rotateAgentKey', 'rotatingAgentKey', 'error',
   ])
   ui.server.value = { id: 1, hy2_status: { backend: 'nftables', ipv4: true }, hy2_rules: [{ node_id: 1 }] }
   return ui
 }
 
-for (const action of ['generate', 'reset']) {
-  test(`Agent Key ${action} clears HY2 status even if stale reads finish late and refresh fails`, async t => {
-    const staleDetail = deferred()
-    const staleKey = deferred()
-    const refresh = deferred()
-    const reads = [staleDetail, refresh]
-    const ui = serverDetailKeyPage(t, {
-      getServer: () => reads.shift().promise,
-      getAgentKey: () => staleKey.promise,
-      generateAgentKey: async () => ({ agent_key: 'new-key' }),
-    })
-    ui.showResetKeyConfirm.value = action === 'reset'
-    const pending = [ui.load(), ui.loadAgentKey()]
-    await ui.rotateAgentKey(action)
-    assert.equal(ui.showResetKeyConfirm.value, false)
-    assert.equal(ui.server.value.hy2_status, undefined)
-    assert.equal(ui.server.value.hy2_rules.length, 1)
-    assert.equal(ui.agentKey.value, 'new-key')
-    assert.equal(ui.agentKeyLoading.value, false)
+const keyEndpoints = issued => ({
+  generateAgentKey: async id => { issued.push(['generate', id]); return { agent_key: 'new-key' } },
+  resetAgentKey: async id => { issued.push(['reset', id]); return { agent_key: 'new-key' } },
+})
 
-    staleDetail.resolve({ id: 1, hy2_status: { ipv4: true } })
-    staleKey.resolve({ agent_key: 'old-key' })
-    await Promise.all(pending)
-    refresh.reject(new Error('refresh failed'))
-    await tick()
-    assert.match(ui.error.value, /refresh failed/)
-    assert.equal(ui.agentKey.value, 'new-key')
-    assert.equal(ui.server.value.hy2_status, undefined)
+test('Agent Key reset clears HY2 status even if stale reads finish late and refresh fails', async t => {
+  const staleDetail = deferred()
+  const staleKey = deferred()
+  const refresh = deferred()
+  const reads = [staleDetail, refresh]
+  const issued = []
+  const ui = serverDetailKeyPage(t, {
+    getServer: () => reads.shift().promise,
+    getAgentKey: () => staleKey.promise,
+    ...keyEndpoints(issued),
   })
-}
+  ui.agentKeyStatus.value = 'ready'
+  ui.agentKey.value = 'old-key'
+  ui.showResetKeyConfirm.value = true
+  const pending = [ui.load(), ui.loadAgentKey()]
+  await ui.rotateAgentKey('reset')
+  assert.deepEqual(issued, [['reset', 1]], 'a reset must call the explicit reset endpoint')
+  assert.equal(ui.showResetKeyConfirm.value, false)
+  assert.equal(ui.server.value.hy2_status, undefined)
+  assert.equal(ui.server.value.hy2_rules.length, 1)
+  assert.equal(ui.agentKey.value, 'new-key')
+  assert.equal(ui.agentKeyStatus.value, 'ready')
+
+  staleDetail.resolve({ id: 1, hy2_status: { ipv4: true } })
+  staleKey.resolve({ agent_key: 'old-key' })
+  await Promise.all(pending)
+  refresh.reject(new Error('refresh failed'))
+  await tick()
+  assert.match(ui.error.value, /refresh failed/)
+  assert.equal(ui.agentKey.value, 'new-key')
+  assert.equal(ui.agentKeyStatus.value, 'ready')
+  assert.equal(ui.server.value.hy2_status, undefined)
+})
+
+// The P1: a UI that could not read the key used to show "生成 Key", and the
+// panel's upsert then replaced a live key. Only the panel's explicit "no key"
+// may lead to a first-time generate; the endpoint itself refuses otherwise.
+test('Agent Key generate is only attempted from the explicit no-key state', async t => {
+  const issued = []
+  const ui = serverDetailKeyPage(t, {
+    getAgentKey: async () => ({ agent_key: 'existing' }),
+    ...keyEndpoints(issued),
+  })
+  for (const status of ['idle', 'loading', 'ready', 'error']) {
+    ui.agentKeyStatus.value = status
+    await ui.rotateAgentKey('generate')
+  }
+  assert.deepEqual(issued, [], 'an unread, unreadable or existing key must never be generated over')
+  assert.equal(ui.rotatingAgentKey.value, false)
+
+  ui.agentKeyStatus.value = 'missing'
+  await ui.rotateAgentKey('generate')
+  assert.deepEqual(issued, [['generate', 1]])
+  assert.equal(ui.agentKey.value, 'new-key')
+  assert.equal(ui.agentKeyStatus.value, 'ready')
+  assert.equal(ui.agentKeyError.value, '')
+})
+
+test('a first-time generate refused with 409 reveals the key that appeared meanwhile', async t => {
+  const keyReads = []
+  const ui = serverDetailKeyPage(t, {
+    getAgentKey: async id => { keyReads.push(id); return { agent_key: 'created-elsewhere' } },
+    generateAgentKey: async () => { throw new FakeApiError(409, 'agent key already exists; reset it instead') },
+    resetAgentKey: async () => { throw new Error('reset must not run') },
+  })
+  ui.agentKeyStatus.value = 'missing'
+  await ui.rotateAgentKey('generate')
+  assert.deepEqual(keyReads, [1], 'the refusal must trigger a fresh read, not an error')
+  assert.equal(ui.agentKey.value, 'created-elsewhere')
+  assert.equal(ui.agentKeyStatus.value, 'ready')
+  assert.equal(ui.agentKeyError.value, '')
+  assert.equal(ui.rotatingAgentKey.value, false)
+})
 
 test('a failed Agent Key rotation keeps the last HY2 report', async t => {
   const ui = serverDetailKeyPage(t, {
-    generateAgentKey: async () => { throw new Error('rotation failed') },
+    resetAgentKey: async () => { throw new Error('rotation failed') },
   })
+  ui.agentKeyStatus.value = 'ready'
   await ui.rotateAgentKey('reset')
   assert.equal(ui.server.value.hy2_status.ipv4, true)
   assert.match(ui.agentKeyError.value, /rotation failed/)
+})
+
+test('the Agent tab gates 生成 Key on the explicit no-key status, never on an empty key string', () => {
+  const source = readFileSync(new URL('../src/components/server-detail/ServerDetailAgent.vue', import.meta.url), 'utf8')
+  // The generate button is reachable only from `missing`.
+  assert.match(source, /v-else-if="agentKeyStatus === 'missing'"\s+type="button"\s+class="btn small"\s+:disabled="generatingAgentKey"\s+@click="\$emit\('generate'\)"/)
+  // An empty `agentKey` (loading, failed read, unreadable) no longer shows it.
+  assert.doesNotMatch(source, /v-if="agentKey"/)
+  assert.doesNotMatch(source, /v-else>\s*<button[^>]*@click="\$emit\('generate'\)"/)
+  assert.match(source, /const hasKey = computed\(\(\) => props\.agentKeyStatus === 'ready' && props\.agentKey !== ''\)/)
+  // While reading or after a failed read the only key-changing action is the
+  // confirmed reset; a failed read additionally offers to retry the read.
+  assert.match(source, /v-else-if="agentKeyStatus === 'error'"[\s\S]*?@click="\$emit\('retry-load'\)"[\s\S]*?@click="\$emit\('request-reset'\)"/)
+  assert.match(source, /v-else\s+type="button"\s+class="btn small"\s+disabled\s+>\s+读取中…/)
+  // The page forwards the status and the retry, and routes reset through its
+  // own confirmation dialog.
+  const page = readFileSync(new URL('../src/pages/ServerDetailPage.vue', import.meta.url), 'utf8')
+  assert.match(page, /:agent-key-status="agentKeyStatus"/)
+  assert.match(page, /@retry-load="loadAgentKey"/)
+  assert.match(page, /@request-reset="showResetKeyConfirm = true"/)
+  assert.match(page, /if \(action === 'generate' && agentKeyStatus\.value !== 'missing'\) return/)
+  assert.match(page, /action === 'reset' \? resetAgentKey\(current\.id\) : generateAgentKey\(current\.id\)/)
+  // The key read is owned by load() itself, not chained onto one caller.
+  assert.doesNotMatch(page, /load\(\)\.then\(/)
+  const composable = readFileSync(new URL('../src/composables/useServerDetailData.ts', import.meta.url), 'utf8')
+  assert.match(composable, /server\.value = detail\n\s+ensureAgentKeyLoaded\(\)/)
+  // An empty 200 is a failed read, and a plain 409 conflict only means "no
+  // key" when the server detail shows no agent row (older panels used the
+  // same code for an undecryptable key).
+  assert.match(composable, /agentKeyStatus\.value = 'error'\n\s+agentKeyError\.value = '面板未返回 Agent Key/)
+  assert.match(composable, /conflict && !agentRowPresent \? 'missing' : 'error'/)
+})
+
+test('Agent Key reads only count the panel\'s explicit conflict as "not generated"', async t => {
+  const reads = []
+  const { useServerDetailData } = loadModule('composables/useServerDetailData', {
+    vue: { ref, onUnmounted: fn => t.after(fn) },
+    '@/api/servers': {
+      // Server 3 exposes an agent row (a key exists) in its detail.
+      getServer: async id => makeServer(id, `server-${id}`, id === 3 ? { agent: { id: 9, version: '1.0.0' } } : {}),
+      getAgentKey: () => reads.shift(),
+      getServerTraffic: async () => ({}),
+    },
+    '@/api/visits': {},
+    '@/api/http': { errorMessage: err => String(err?.message ?? err) },
+  })
+  const serverId = ref(1)
+  const ui = useServerDetailData(serverId, { replace: () => Promise.resolve() })
+
+  // Still reading: the page must not offer a generate.
+  reads.push(new Promise(() => {}))
+  void ui.loadAgentKey()
+  assert.equal(ui.agentKeyStatus.value, 'loading')
+  assert.equal(ui.agentKeyLoading.value, true)
+  reads.push(Promise.resolve({ agent_key: 'revealed' }))
+  await ui.loadAgentKey()
+  assert.equal(ui.agentKeyStatus.value, 'ready')
+  assert.equal(ui.agentKey.value, 'revealed')
+
+  for (const [label, failure, code] of [
+    ['transport failure', new Error('网络连接失败'), undefined],
+    ['server error', new FakeApiError(500, 'internal'), undefined],
+    ['undecryptable key', new FakeApiError(409, 'agent key cannot be decrypted; reset it first'), 'agent_key_unreadable'],
+  ]) {
+    failure.code = code
+    reads.push(Promise.reject(failure))
+    await ui.loadAgentKey()
+    assert.equal(ui.agentKeyStatus.value, 'error', label)
+    assert.equal(ui.agentKey.value, '', label)
+    assert.notEqual(ui.agentKeyError.value, '', label)
+  }
+
+  // Only the plain 409 conflict ("no agent key for this server") means absent.
+  const absent = new FakeApiError(409, 'no agent key for this server; generate one first')
+  absent.code = 'conflict'
+  reads.push(Promise.reject(absent))
+  await ui.loadAgentKey()
+  assert.equal(ui.agentKeyStatus.value, 'missing')
+  assert.equal(ui.agentKeyError.value, '')
+  assert.equal(ui.agentKeyLoading.value, false)
+
+  // A 200 without a key is a bad response, not "nothing generated yet".
+  reads.push(Promise.resolve({ agent_key: '' }))
+  await ui.loadAgentKey()
+  assert.equal(ui.agentKeyStatus.value, 'error')
+  assert.match(ui.agentKeyError.value, /未返回/)
+  assert.equal(ui.agentKey.value, '')
+
+  // A server switch drops the previous answer (the page calls resetSession
+  // from its route watcher); the key of the new server is then read by
+  // whichever load lands its detail.
+  serverId.value = 2
+  ui.resetSession()
+  assert.equal(ui.agentKeyStatus.value, 'idle')
+  reads.push(Promise.resolve({ agent_key: 'key-2' }))
+  assert.equal(await ui.load(), true)
+  assert.equal(ui.agentKey.value, 'key-2')
+  assert.equal(ui.agentKeyStatus.value, 'ready')
+
+  // Panels from before the split answered plain 409 conflict for an
+  // undecryptable key as well. With the server's agent row present that is a
+  // key which exists but cannot be shown — never an invitation to generate.
+  serverId.value = 3
+  ui.resetSession()
+  reads.push(Promise.resolve({ agent_key: 'key-3' }))
+  assert.equal(await ui.load(), true)
+  assert.equal(ui.agentKeyStatus.value, 'ready')
+  const oldPanelUnreadable = new FakeApiError(409, 'agent key cannot be decrypted; reset it first')
+  oldPanelUnreadable.code = 'conflict'
+  reads.push(Promise.reject(oldPanelUnreadable))
+  await ui.loadAgentKey()
+  assert.equal(ui.agentKeyStatus.value, 'error')
+  assert.equal(ui.agentKey.value, '')
+  assert.match(ui.agentKeyError.value, /cannot be decrypted/)
 })
 
 test('UserDetailBasic sing-box deep link explicitly requests flag=sing-box', async t => {
@@ -4460,6 +4666,7 @@ function serverDetailPage(t, setup = {}) {
       return setup.deleteServer ? setup.deleteServer(id) : Promise.resolve()
     },
     generateAgentKey: async id => ({ agent_key: `new-${id}` }),
+    resetAgentKey: async id => ({ agent_key: `reset-${id}` }),
     updateServer: (id, payload) => {
       calls.updates.push({ id, payload })
       return setup.updateServer ? setup.updateServer(id, payload) : Promise.resolve({})
@@ -4473,10 +4680,61 @@ function serverDetailPage(t, setup = {}) {
     'deleting', 'statusUpdating', 'openDeleteServerConfirm', 'closeDeleteServerConfirm',
     'confirmDeleteServer', 'toggleStatus', 'openDeleteNode', 'closeDeleteNode',
     'confirmDeleteNode', 'deleteNodeTarget', 'deletingNode', 'nodeStatusUpdatingId',
-    'toggleNodeStatus',
+    'toggleNodeStatus', 'agentKey', 'agentKeyStatus', 'load',
   ])
   return { ...ui, route, routerCalls, toasts, calls, servers, mount: () => mounted(), unmount: () => unmount() }
 }
+
+// The race behind the P1: the route switches while a dialog of the previous
+// server is still saving. Its `saved` handler reloads the page, which used to
+// supersede the new server's first load and, with it, the chained Agent Key
+// read — leaving "尚未生成 / 生成 Key" on a server that had a key.
+test('a stale dialog save reloading the new server cannot skip its Agent Key read', async t => {
+  const keyReads = []
+  const firstDetail = deferred()
+  let detailCalls = 0
+  const ui = serverDetailPage(t, {
+    getServer: id => {
+      detailCalls += 1
+      if (id === 1) return Promise.resolve(makeServer(1, 'HK-1'))
+      // Server 2's first load (from the route watcher) hangs; the reload
+      // triggered by the stale dialog callback resolves at once.
+      return detailCalls === 2 ? firstDetail.promise : Promise.resolve(makeServer(2, 'JP-1'))
+    },
+    getAgentKey: async id => {
+      keyReads.push(id)
+      return { agent_key: `key-${id}` }
+    },
+  })
+  ui.mount()
+  await tick()
+  assert.equal(ui.server.value.id, 1)
+  assert.deepEqual(keyReads, [1])
+
+  ui.route.params.id = '2'
+  await tick()
+  assert.equal(ui.server.value, null)
+  assert.equal(ui.loading.value, true)
+  assert.deepEqual(keyReads, [1])
+
+  // The edit dialog of server 1 finishes saving now: its handler calls load().
+  await ui.load()
+  assert.equal(ui.server.value.id, 2)
+  assert.deepEqual(keyReads, [1, 2], 'the key must be read once the detail of the new server lands')
+  assert.equal(ui.agentKey.value, 'key-2')
+  assert.equal(ui.agentKeyStatus.value, 'ready')
+
+  // The superseded first load finishing late changes nothing.
+  firstDetail.resolve(makeServer(2, 'JP-1 stale'))
+  await tick()
+  assert.equal(ui.agentKey.value, 'key-2')
+  assert.equal(ui.agentKeyStatus.value, 'ready')
+  assert.equal(ui.loading.value, false)
+
+  // Later refreshes never re-read the key.
+  await ui.load()
+  assert.deepEqual(keyReads, [1, 2])
+})
 
 test('server route change clears the old detail, closes confirmations and ignores stale delete callbacks', async t => {
   const pendingServer = deferred()
@@ -4555,7 +4813,7 @@ function detailData(t, overrides = {}) {
     vue: { ref, onUnmounted: fn => t.after(fn) },
     '@/api/servers': {
       getServer: async id => makeServer(id, `server-${id}`),
-      getAgentKey: async () => ({ agent_key: '' }),
+      getAgentKey: async () => ({ agent_key: 'key-1' }),
       getServerTraffic: async () => ({}),
     },
     '@/api/visits': {
@@ -4942,6 +5200,68 @@ test('useSnapshot background refresh stays quiet until it succeeds or fails', as
   assert.equal(first.loading.value, true)
   settle({ value: 1 })
   assert.equal(await initial, true)
+})
+
+// Foreground wins: a poll tick that lands while a foreground load is in
+// flight used to take the request id, so the foreground result was dropped
+// and, when the poll then failed, a page that had just loaded showed
+// `unavailable`. The poll is skipped instead; the other way round the
+// foreground load supersedes the poll as before.
+test('useSnapshot never lets a background poll supersede a foreground load', async () => {
+  const { useSnapshot } = loadModule('composables/useSnapshot', {
+    vue: { computed, onUnmounted: () => {}, ref, shallowRef },
+    '@/api/http': { errorMessage: err => err.message },
+  })
+  let respond
+  let polls = 0
+  const snapshot = useSnapshot(() => respond())
+
+  const firstLoad = deferred()
+  respond = () => firstLoad.promise
+  const foreground = snapshot.load()
+  respond = async () => { polls += 1; throw new Error('poll failed') }
+  assert.equal(await snapshot.load({ background: true }), false)
+  assert.equal(polls, 0, 'a poll overlapping a foreground load must not even be sent')
+  assert.equal(snapshot.status.value, 'loading')
+
+  firstLoad.resolve({ value: 1 })
+  assert.equal(await foreground, true)
+  assert.equal(snapshot.data.value.value, 1)
+  assert.equal(snapshot.error.value, '')
+  assert.equal(snapshot.status.value, 'ready')
+
+  // Same with a snapshot already on screen (manual refresh during polling).
+  const manualLoad = deferred()
+  respond = () => manualLoad.promise
+  const refreshing = snapshot.load()
+  assert.equal(snapshot.status.value, 'refreshing')
+  assert.equal(await snapshot.load({ background: true }), false)
+  assert.equal(polls, 0)
+  manualLoad.resolve({ value: 2 })
+  assert.equal(await refreshing, true)
+  assert.equal(snapshot.status.value, 'ready')
+
+  // A poll already in flight is superseded by a foreground load; its late
+  // failure changes nothing.
+  const poll = deferred()
+  respond = () => poll.promise
+  const inFlightPoll = snapshot.load({ background: true })
+  const nextLoad = deferred()
+  respond = () => nextLoad.promise
+  const next = snapshot.load()
+  poll.reject(new Error('poll failed'))
+  assert.equal(await inFlightPoll, false)
+  assert.equal(snapshot.error.value, '')
+  assert.equal(snapshot.status.value, 'refreshing')
+  nextLoad.resolve({ value: 3 })
+  assert.equal(await next, true)
+  assert.equal(snapshot.status.value, 'ready')
+
+  // Once no foreground load is running, polling resumes as usual.
+  respond = async () => { polls += 1; return { value: 4 } }
+  assert.equal(await snapshot.load({ background: true }), true)
+  assert.equal(polls, 1)
+  assert.equal(snapshot.data.value.value, 4)
 })
 
 test('usePolling can leave the first load to the caller and still follows visibility', async t => {

@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -90,6 +91,12 @@ type heartbeatRequest struct {
 	ReportedIP     string   `json:"public_ip"`
 	ReportedIPv6   string   `json:"public_ipv6"`
 	LastApplyError string   `json:"last_apply_error,omitempty"`
+	// ServerID is the server the Agent believes it serves (from its config).
+	// It is never trusted for authorization — the key decides — but a value
+	// that disagrees with the key's server means the Agent runs with another
+	// server's key, and the heartbeat must be refused before it writes
+	// anything. Agents that predate the field omit it (nil).
+	ServerID *int64 `json:"server_id,omitempty"`
 
 	AppliedRevision   *int64 `json:"applied_revision"`
 	AppliedGeneration string `json:"applied_generation"`
@@ -127,6 +134,17 @@ func (h *Handler) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 	var req heartbeatRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, err)
+		return
+	}
+	// Must run before anything below touches the server row: metrics, observed
+	// addresses, liveness and the session report all belong to the key's
+	// server, and an Agent configured for another server must not move them.
+	if req.ServerID != nil && *req.ServerID != serverID {
+		writeErr(w, &apiError{
+			Status:  http.StatusConflict,
+			Code:    agentclient.ServerIDMismatchCode,
+			Message: fmt.Sprintf("agent key belongs to server %d but the agent is configured for server %d", serverID, *req.ServerID),
+		})
 		return
 	}
 	if len(req.Instance) > 64 || (req.Activity != nil && !validActivity(*req.Activity)) {

@@ -331,6 +331,17 @@ func (r *Repo) IngestDeviceBatch(ctx context.Context, agentID, seq, serverID int
 			return mapErr(err)
 		}
 
+		// Disabling a server clears its online_devices and refreshes
+		// online_count (UpdateServerAndBump). A snapshot that was already in
+		// flight — or sent by an Agent that has not applied the stop yet —
+		// must not bring those rows back. Read inside the write transaction so
+		// the check serializes with that cleanup.
+		var serverStatus string
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM servers WHERE id = ?`, serverID).Scan(&serverStatus); err != nil {
+			return mapErr(err)
+		}
+		serverDisabled := serverStatus == ServerStatusDisabled
+
 		var latestSeenAt int64
 		if err := tx.QueryRowContext(ctx,
 			`SELECT MAX(
@@ -343,7 +354,7 @@ func (r *Repo) IngestDeviceBatch(ctx context.Context, agentID, seq, serverID int
 		// Out-of-order / stale batches older than the server's latest ingested
 		// device snapshot must not roll back online_devices or online_count;
 		// still record the batch marker and advance users.last_online_at monotonically.
-		if seenAt >= latestSeenAt {
+		if seenAt >= latestSeenAt && !serverDisabled {
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE servers SET last_device_seen_at = MAX(last_device_seen_at, ?) WHERE id = ?`, seenAt, serverID); err != nil {
 				return mapErr(err)

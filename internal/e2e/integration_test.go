@@ -112,7 +112,7 @@ func seedProtocols(t *testing.T) (env *panelEnv, cookie *http.Cookie, agentKey s
 		}, cookie)
 	}
 
-	_, out = env.do("POST", fmt.Sprintf("/api/servers/%d/agent-key", serverID), nil, cookie)
+	_, out = env.do("GET", fmt.Sprintf("/api/servers/%d/agent-key", serverID), nil, cookie)
 	agentKey, _ = out["agent_key"].(string)
 	if agentKey == "" {
 		t.Fatal("expected agent_key")

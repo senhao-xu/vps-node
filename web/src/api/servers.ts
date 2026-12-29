@@ -52,8 +52,18 @@ export function getAgentKey(serverId: number): Promise<AgentKeyResult> {
   return request<AgentKeyResult>(`/api/servers/${serverId}/agent-key`)
 }
 
+// First-time generation only: the panel answers 409 and keeps the existing key
+// when one is already set. Only the panel's explicit "no key" (409 conflict
+// with no agent row on the server) allows calling this; use resetAgentKey
+// behind an explicit confirmation in every other state.
 export function generateAgentKey(serverId: number): Promise<AgentKeyResult> {
   return request<AgentKeyResult>(`/api/servers/${serverId}/agent-key`, { method: 'POST' })
+}
+
+// Replaces the key (issuing the first one when none exists). The previous key
+// stops authenticating immediately.
+export function resetAgentKey(serverId: number): Promise<AgentKeyResult> {
+  return request<AgentKeyResult>(`/api/servers/${serverId}/agent-key/reset`, { method: 'POST' })
 }
 
 export function refreshServerPublicIp(serverId: number): Promise<{ queued: boolean }> {

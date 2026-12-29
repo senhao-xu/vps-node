@@ -68,7 +68,7 @@ func TestEmbeddedSingBoxRuntimeStartsRealityChain(t *testing.T) {
 
 	_, out = env.do("POST", "/api/servers", map[string]string{"name": "REALITY-ENTRY"}, cookie)
 	entryServerID := int64(out["id"].(float64))
-	_, out = env.do("POST", fmt.Sprintf("/api/servers/%d/agent-key", entryServerID), nil, cookie)
+	_, out = env.do("GET", fmt.Sprintf("/api/servers/%d/agent-key", entryServerID), nil, cookie)
 	entryKey, _ := out["agent_key"].(string)
 
 	resp, created := env.do("POST", "/api/nodes", map[string]any{

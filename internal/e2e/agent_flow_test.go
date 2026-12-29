@@ -64,7 +64,7 @@ func TestAgentEndToEndFlow(t *testing.T) {
 	cookie := env.login()
 	_, nodeID, userID := env.seedScenario(cookie)
 
-	_, out := env.do("POST", "/api/servers/1/agent-key", nil, cookie)
+	_, out := env.do("GET", "/api/servers/1/agent-key", nil, cookie)
 	agentKey, _ := out["agent_key"].(string)
 	if agentKey == "" {
 		t.Fatal("expected agent_key")

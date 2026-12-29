@@ -307,6 +307,17 @@ func (r *Repo) UpdateGroupAndBump(ctx context.Context, id int64, p GroupParams) 
 			}
 		}
 		changed := symmetricDiff(current.NodeIDs, nodeIDs)
+		if len(changed) > 0 {
+			// A node dropped from the group leaves members' devices on it
+			// without a grant; free those device slots in the same transaction.
+			members, err := queryInt64s(ctx, tx, `SELECT user_id FROM user_groups WHERE group_id = ?`, id)
+			if err != nil {
+				return err
+			}
+			if err := pruneUnauthorizedDevicesExec(ctx, tx, members); err != nil {
+				return err
+			}
+		}
 		return bumpServersOfNodesExec(ctx, tx, changed)
 	})
 	if err != nil {
@@ -331,6 +342,11 @@ func (r *Repo) DeleteGroupAndBump(ctx context.Context, id int64) error {
 			return err
 		}
 		hasMembers = current.UserCount > 0
+		// Read the members before the delete cascades user_groups away.
+		members, err := queryInt64s(ctx, tx, `SELECT user_id FROM user_groups WHERE group_id = ?`, id)
+		if err != nil {
+			return err
+		}
 		if err := rollbackGroupMembersExec(ctx, tx, id, time.Now()); err != nil {
 			return err
 		}
@@ -339,6 +355,9 @@ func (r *Repo) DeleteGroupAndBump(ctx context.Context, id int64) error {
 		}
 		if current.UserCount == 0 {
 			return nil
+		}
+		if err := pruneUnauthorizedDevicesExec(ctx, tx, members); err != nil {
+			return err
 		}
 		return bumpServersOfNodesExec(ctx, tx, current.NodeIDs)
 	})
@@ -513,6 +532,10 @@ func (r *Repo) SetGroupUsersAndBump(ctx context.Context, groupID int64, userIDs 
 			if err := applyTemplateToUsersExec(ctx, tx, removed, groupTemplate{}, time.Unix(now, 0), true); err != nil {
 				return err
 			}
+			// Removed members lose the group's nodes: drop their devices on it.
+			if err := pruneUnauthorizedDevicesExec(ctx, tx, removed); err != nil {
+				return err
+			}
 		}
 		return bumpServersOfNodesExec(ctx, tx, group.NodeIDs)
 	})
@@ -568,6 +591,11 @@ func (r *Repo) SetUserGroupsAndBump(ctx context.Context, userID int64, groupIDs 
 			}
 		}
 		var bumpServerIDs []int64
+		// Leaving a group (or switching to one without the node) can strand the
+		// user's devices on a node no other grant covers.
+		if err := pruneUnauthorizedDevicesExec(ctx, tx, []int64{userID}); err != nil {
+			return err
+		}
 		if user.TrafficSource == TrafficSourceGroup {
 			nowTime := time.Unix(now, 0)
 			var templateChanged bool

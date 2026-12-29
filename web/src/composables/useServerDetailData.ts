@@ -6,6 +6,17 @@ import { errorMessage } from '@/api/http'
 import type { ServerDetail, TrafficQueryParams, Visit } from '@/api/types'
 
 /**
+ * How much the page knows about the server's Agent Key:
+ * - `idle` / `loading`: not read yet / being read.
+ * - `ready`: a key was revealed.
+ * - `missing`: the panel explicitly reported no key. The only state in which
+ *   a first-time generate is allowed.
+ * - `error`: a key may exist but could not be read (failed request, or a key
+ *   the panel cannot decrypt). Must never be treated as "not generated".
+ */
+export type AgentKeyStatus = 'idle' | 'loading' | 'ready' | 'missing' | 'error'
+
+/**
  * Shared fetch/refresh state for the server detail page: the server detail
  * itself, its agent key and the activity-tab visit log.
  *
@@ -21,6 +32,7 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
   const agentKey = ref('')
   const agentKeyLoading = ref(false)
   const agentKeyError = ref('')
+  const agentKeyStatus = ref<AgentKeyStatus>('idle')
 
   const visits = ref<Visit[]>([])
   const visitTotal = ref(0)
@@ -47,6 +59,7 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
       const detail = await getServer(id)
       if (seq !== detailSeq || id !== serverId.value) return false
       server.value = detail
+      ensureAgentKeyLoaded()
       return true
     } catch (err) {
       if (seq !== detailSeq || id !== serverId.value) return false
@@ -66,19 +79,47 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
     const seq = ++agentKeySeq
     agentKeyLoading.value = true
     agentKeyError.value = ''
+    agentKeyStatus.value = 'loading'
     try {
       const key = (await getAgentKey(id)).agent_key
       if (seq !== agentKeySeq || id !== serverId.value) return
       agentKey.value = key
+      if (key) {
+        agentKeyStatus.value = 'ready'
+      } else {
+        // The panel has no "200 with no key" state; an empty value is a bad
+        // response, not proof that nothing was generated yet.
+        agentKeyStatus.value = 'error'
+        agentKeyError.value = '面板未返回 Agent Key，请重试'
+      }
     } catch (err) {
       if (seq !== agentKeySeq || id !== serverId.value) return
       agentKey.value = ''
-      if ((err as { status?: number }).status !== 409) {
-        agentKeyError.value = errorMessage(err)
-      }
+      // Only the panel's explicit "no key for this server" (409 conflict)
+      // means absent. A failed read or a key the panel cannot reveal (409
+      // agent_key_unreadable) leaves the key unknown; generating then would
+      // be refused by the panel and, before that fix, replaced a live key.
+      const failure = err as { status?: number; code?: string }
+      const conflict = failure.status === 409 && failure.code === 'conflict'
+      // Panels from before that split answered plain 409 conflict for both
+      // "no key" and "key cannot be decrypted". They do expose the agent row
+      // on the server detail whenever a key exists, so a conflict with an
+      // agent row present is an unreadable key, never a missing one.
+      const agentRowPresent = server.value?.agent != null
+      agentKeyStatus.value = conflict && !agentRowPresent ? 'missing' : 'error'
+      if (agentKeyStatus.value === 'error') agentKeyError.value = errorMessage(err)
     } finally {
       if (seq === agentKeySeq) agentKeyLoading.value = false
     }
+  }
+
+  // Every path that lands a detail — the first load after a route change,
+  // polling, a dialog's saved callback, applyAgentKey — goes through load(),
+  // so the key is read exactly once per server session here. Chaining it onto
+  // one particular load() let a stale dialog callback supersede that load and
+  // skip the key read, which showed "尚未生成" for a server that had a key.
+  function ensureAgentKeyLoaded() {
+    if (agentKeyStatus.value === 'idle') void loadAgentKey()
   }
 
   async function loadVisits() {
@@ -138,6 +179,7 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
     visitsLoading.value = false
     agentKey.value = ''
     agentKeyError.value = ''
+    agentKeyStatus.value = 'idle'
     visits.value = []
     visitTotal.value = 0
     visitsError.value = ''
@@ -170,6 +212,7 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
     agentKeyLoading.value = false
     agentKeyError.value = ''
     agentKey.value = key
+    agentKeyStatus.value = 'ready'
     if (server.value) server.value.hy2_status = undefined
     void load()
   }
@@ -181,6 +224,7 @@ export function useServerDetailData(serverId: Ref<number | null>, router: Router
     agentKey,
     agentKeyLoading,
     agentKeyError,
+    agentKeyStatus,
     visits,
     visitTotal,
     visitPage,

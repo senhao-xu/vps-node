@@ -18,7 +18,7 @@ import {
   Waypoints,
 } from 'lucide-vue-next'
 import { deleteNode, updateNode } from '@/api/nodes'
-import { deleteServer, generateAgentKey, updateServer } from '@/api/servers'
+import { deleteServer, generateAgentKey, resetAgentKey, updateServer } from '@/api/servers'
 import { errorMessage } from '@/api/http'
 import type { NodeBrief, NodeStatus, ServerStatus } from '@/api/types'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -60,8 +60,8 @@ const {
   loading,
   error,
   agentKey,
-  agentKeyLoading,
   agentKeyError,
+  agentKeyStatus,
   visits,
   visitTotal,
   visitPage,
@@ -220,11 +220,16 @@ async function toggleNodeStatus(node: NodeBrief) {
 async function rotateAgentKey(action: 'generate' | 'reset') {
   const current = server.value
   if (!current || current.id !== serverId.value || rotatingAgentKey.value) return
+  // A first-time generate is only legitimate when the panel explicitly said
+  // the server has no key. In every other state (still reading, read failed,
+  // key unreadable or shown) the key may exist, so only the confirmed reset
+  // may replace it; the panel refuses a generate over a key anyway.
+  if (action === 'generate' && agentKeyStatus.value !== 'missing') return
   const seq = ++agentKeyMutationSeq
   rotatingAgentKey.value = true
   agentKeyError.value = ''
   try {
-    const { agent_key } = await generateAgentKey(current.id)
+    const { agent_key } = await (action === 'reset' ? resetAgentKey(current.id) : generateAgentKey(current.id))
     if (seq !== agentKeyMutationSeq || current.id !== serverId.value) return
     applyAgentKey(agent_key)
     if (action === 'reset') {
@@ -234,7 +239,13 @@ async function rotateAgentKey(action: 'generate' | 'reset') {
       toast.show('已生成新的 Agent Key', 'success')
     }
   } catch (err) {
-    if (seq === agentKeyMutationSeq && current.id === serverId.value) agentKeyError.value = errorMessage(err)
+    if (seq !== agentKeyMutationSeq || current.id !== serverId.value) return
+    if (action === 'generate' && (err as { status?: number }).status === 409) {
+      // The key was created concurrently; reveal it instead of erroring.
+      void loadAgentKey()
+      return
+    }
+    agentKeyError.value = errorMessage(err)
   } finally {
     if (seq === agentKeyMutationSeq) rotatingAgentKey.value = false
   }
@@ -285,9 +296,9 @@ async function confirmDeleteNode() {
 watch(serverId, () => {
   resetPageState()
   syncTabFromQuery()
-  void load().then((ok) => {
-    if (ok) void loadAgentKey()
-  })
+  // load() reads the agent key itself once the detail lands, so a stale
+  // dialog callback that happens to reload meanwhile cannot skip it.
+  void load()
   if (activeTab.value === 'activity') void loadVisits()
 })
 
@@ -316,9 +327,7 @@ onMounted(() => {
     if (!document.hidden && !error.value && !loading.value && !statusUpdating.value && !showEdit.value && !showBilling.value && !rotatingAgentKey.value) void load()
   }, 10000)
   syncTabFromQuery()
-  void load().then((ok) => {
-    if (ok) void loadAgentKey()
-  })
+  void load()
   if (activeTab.value === 'activity') void loadVisits()
 })
 </script>
@@ -498,11 +507,12 @@ onMounted(() => {
         v-model:install-tab="installTab"
         :server="server"
         :agent-key="agentKey"
-        :agent-key-loading="agentKeyLoading"
         :agent-key-error="agentKeyError"
+        :agent-key-status="agentKeyStatus"
         :generating-agent-key="rotatingAgentKey"
         @generate="rotateAgentKey('generate')"
         @request-reset="showResetKeyConfirm = true"
+        @retry-load="loadAgentKey"
         @dismiss-key-error="agentKeyError = ''"
       />
 

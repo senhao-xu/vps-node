@@ -318,6 +318,7 @@ func (h *Handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/servers/{id}", h.requireAdmin(h.handleServerDelete))
 	mux.HandleFunc("GET /api/servers/{id}/agent-key", h.requireAdmin(h.handleServerAgentKeyGet))
 	mux.HandleFunc("POST /api/servers/{id}/agent-key", h.requireAdmin(h.handleServerAgentKeyGenerate))
+	mux.HandleFunc("POST /api/servers/{id}/agent-key/reset", h.requireAdmin(h.handleServerAgentKeyReset))
 	mux.HandleFunc("POST /api/servers/{id}/public-ip/refresh", h.requireAdmin(h.handleServerPublicIPRefresh))
 	mux.HandleFunc("GET /api/servers/{id}/visits", h.requireAdmin(h.handleServerVisits))
 	mux.HandleFunc("GET /api/servers/{id}/traffic", h.requireAdmin(h.handleServerTraffic))

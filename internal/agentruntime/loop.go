@@ -111,6 +111,30 @@ type Loop struct {
 	lastPanelVersion string
 	lastPanelDigest  string
 
+	// Bookkeeping for batches whose submission became unknown — an attempt
+	// that may have reached the panel (lost ACK, timeout, 5xx). Such a batch
+	// keeps replaying under the same sequence (idempotent), but a rejection
+	// may only be acted on (split under fresh sequences, requeue deltas) once
+	// a heartbeat says the panel never stored that sequence.
+	//
+	// heartbeatStarts counts heartbeats as they are sent and panelSeqHeartbeat
+	// is the start number of the heartbeat that produced panelTrafficSeq /
+	// panelVisitSeq. visitUncertainAt / trafficUncertainAt record heartbeatStarts
+	// when the batch last became (or stayed) uncertain, so only a heartbeat
+	// *started after* that moment counts as confirmation: it was sent after
+	// every attempt that could have committed the batch. Counting completed
+	// heartbeats instead would accept one that started earlier and read its
+	// sequence before the panel committed the batch, yet returned after the
+	// rejection.
+	heartbeatStarts    uint64
+	panelSeqHeartbeat  uint64
+	panelTrafficSeq    int64
+	panelVisitSeq      int64
+	visitUncertain     bool
+	visitUncertainAt   uint64
+	trafficUncertain   bool
+	trafficUncertainAt uint64
+
 	publicIPRefreshPending    bool
 	publicIPRefreshAckPending bool
 	lastPublicIPRefresh       time.Time
@@ -468,6 +492,7 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		MemoryPercent: m.MemoryPercent,
 		DiskPercent:   m.DiskPercent,
 		UptimeSeconds: m.UptimeSeconds,
+		ServerID:      l.cfg.ServerID,
 	}
 	l.mu.Lock()
 	req.Stopped = l.stopped
@@ -503,15 +528,26 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		req.PublicIPv6ProbeFailed = ipv6.ProbeFailed
 	}
 	req.PublicIPRefreshed = refreshed
+	l.mu.Lock()
+	l.heartbeatStarts++
+	heartbeatStart := l.heartbeatStarts
+	l.mu.Unlock()
 	resp, err := l.client.Heartbeat(ctx, req)
 	if err != nil {
+		var apiErr *agentclient.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == agentclient.ServerIDMismatchCode {
+			// The panel refused the heartbeat before recording anything: the
+			// key belongs to another server. Retrying cannot fix a config
+			// mistake, so stop instead of looping on a warning.
+			return 0, fmt.Errorf("panel rejected the heartbeat: agent key belongs to another server; fix server_id (configured %d) or agent_key in the agent config: %w", l.cfg.ServerID, err)
+		}
 		l.logger.Warn("heartbeat failed", "error", err)
 		return 0, nil
 	}
 	if resp.ServerID != l.cfg.ServerID {
 		return 0, fmt.Errorf("heartbeat reports server_id %d but config expects %d; refusing to bind", resp.ServerID, l.cfg.ServerID)
 	}
-	l.reconcileSeq(resp)
+	l.reconcileSeq(resp, heartbeatStart)
 	l.observeDetectionEpochForGeneration(resp.Generation, resp.DetectionEpoch)
 	l.observePanelBuild(resp.PanelVersion, resp.ExpectedAgentDigest)
 	if l.updates != nil && resp.OK {
@@ -538,6 +574,7 @@ func (l *Loop) heartbeatPass(ctx context.Context, nudge func()) (time.Duration, 
 		l.pendingVisits = nil
 		l.visitInflight = nil
 		l.visitInflightIdx = 0
+		l.visitUncertain = false
 	}
 	if l.failedAttempts > 0 && resp.ServerRevision != l.lastFailedRevision {
 		l.lastFailedRevision = 0
@@ -617,7 +654,11 @@ func (l *Loop) requestPublicIPRefresh(now time.Time) {
 	}
 }
 
-func (l *Loop) reconcileSeq(resp *agentclient.HeartbeatResponse) {
+// reconcileSeq adopts the panel's resume points. start is the heartbeat's
+// start number (see Loop.heartbeatStarts); it travels with the reported
+// sequences so a later check can tell whether this heartbeat was sent after
+// a given batch became uncertain.
+func (l *Loop) reconcileSeq(resp *agentclient.HeartbeatResponse, start uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if resp.TrafficSeq > l.state.TrafficBatchSeq {
@@ -629,7 +670,49 @@ func (l *Loop) reconcileSeq(resp *agentclient.HeartbeatResponse) {
 	if resp.VisitSeq > l.state.VisitBatchSeq {
 		l.state.VisitBatchSeq = resp.VisitSeq
 	}
+	l.panelTrafficSeq = resp.TrafficSeq
+	l.panelVisitSeq = resp.VisitSeq
+	l.panelSeqHeartbeat = start
 	l.awaitingHeartbeat = false
+}
+
+// uncertainConfirmedLocked reports whether a heartbeat started after the
+// batch became uncertain (marker = heartbeatStarts at that moment) has
+// completed, so panelTrafficSeq / panelVisitSeq describe the panel's state
+// after every attempt that could have committed the batch. Must hold l.mu.
+func (l *Loop) uncertainConfirmedLocked(marker uint64) bool {
+	return l.panelSeqHeartbeat > marker
+}
+
+// uncertainVerdict is what a definitive 4xx means for a frozen batch.
+type uncertainVerdict int
+
+const (
+	// verdictNotUncertain: no unknown-outcome attempt is on record, so the
+	// panel certainly did not store the sequence and the rejection is plain.
+	verdictNotUncertain uncertainVerdict = iota
+	// verdictUndecided: an attempt may have been stored and no heartbeat
+	// started after it has completed yet; the rejection proves nothing.
+	verdictUndecided
+	// verdictStored: such a heartbeat saw the sequence — the panel holds it.
+	verdictStored
+	// verdictNotStored: such a heartbeat did not see the sequence.
+	verdictNotStored
+)
+
+// rejectionVerdictLocked interprets a definitive rejection of a batch that
+// may already have been stored under the same sequence. Must hold l.mu.
+func (l *Loop) rejectionVerdictLocked(uncertain bool, marker uint64, panelSeq, batchSeq int64) uncertainVerdict {
+	if !uncertain {
+		return verdictNotUncertain
+	}
+	if !l.uncertainConfirmedLocked(marker) {
+		return verdictUndecided
+	}
+	if panelSeq >= batchSeq {
+		return verdictStored
+	}
+	return verdictNotStored
 }
 
 // Transport errors can include the full URL, and API errors include arbitrary
@@ -909,25 +992,83 @@ func (l *Loop) flushTraffic(ctx context.Context, now time.Time) {
 	l.mu.Unlock()
 
 	for idx < len(batches) {
-		ack, err := l.client.Traffic(ctx, batches[idx])
+		batch := batches[idx]
+
+		// Uncertain, and a heartbeat started after that already saw this
+		// sequence: the panel stored it, so the replay would be a no-op.
+		l.mu.Lock()
+		skip := l.trafficUncertain && l.uncertainConfirmedLocked(l.trafficUncertainAt) && l.panelTrafficSeq >= batch.BatchSeq
+		if skip {
+			l.trafficUncertain = false
+			if batch.BatchSeq > l.state.TrafficBatchSeq {
+				l.state.TrafficBatchSeq = batch.BatchSeq
+			}
+			l.inflightIdx = idx + 1
+		}
+		l.mu.Unlock()
+		if skip {
+			l.logger.Info("traffic batch was recorded by the panel; dropping its replay", "batch_seq", batch.BatchSeq)
+			idx++
+			continue
+		}
+
+		ack, err := l.client.Traffic(ctx, batch)
 		if err != nil {
-			if !agentclient.Retryable(err) {
-				dropped := l.requeueTrafficBatch(batches[idx])
-				l.logger.Warn("traffic batch permanently rejected; deltas requeued under a fresh sequence",
-					"batch_seq", batches[idx].BatchSeq, "dropped_pairs", dropped, "error", err)
+			var uncertainErr *agentclient.UncertainError
+			if agentclient.Retryable(err) || errors.As(err, &uncertainErr) {
+				// This attempt (or an earlier one inside the client's own
+				// retry) may have reached the panel. Keep the batch: a replay
+				// with the same sequence is idempotent, and a later rejection
+				// may only be acted on once a heartbeat started after this
+				// moment says the panel never stored the sequence.
+				l.mu.Lock()
+				l.trafficUncertain = true
+				l.trafficUncertainAt = l.heartbeatStarts
+				l.inflightIdx = idx
+				l.mu.Unlock()
+				l.logger.Warn("traffic report failed; frozen batch will be replayed with the same payload",
+					"batch_seq", batch.BatchSeq, "error", err)
+				return
+			}
+			// A definitive 4xx.
+			l.mu.Lock()
+			verdict := l.rejectionVerdictLocked(l.trafficUncertain, l.trafficUncertainAt, l.panelTrafficSeq, batch.BatchSeq)
+			if verdict != verdictUndecided {
+				l.trafficUncertain = false
+			}
+			l.inflightIdx = idx + 1
+			if verdict != verdictStored {
+				l.inflightIdx = idx
+			} else if batch.BatchSeq > l.state.TrafficBatchSeq {
+				l.state.TrafficBatchSeq = batch.BatchSeq
+			}
+			l.mu.Unlock()
+			switch verdict {
+			case verdictUndecided:
+				// An earlier cycle already lost the outcome of this sequence,
+				// so this 4xx (e.g. a proxy's 413/422 on the first attempt of
+				// this call) proves nothing until a heartbeat started after
+				// that uncertainty has completed.
+				l.logger.Warn("traffic batch rejected while the panel may already hold it; frozen until a heartbeat started after the uncertainty reports traffic_seq",
+					"batch_seq", batch.BatchSeq, "error", err)
+				return
+			case verdictStored:
+				l.logger.Info("traffic batch was recorded by the panel; dropping its replay", "batch_seq", batch.BatchSeq)
 				idx++
 				continue
 			}
-			l.mu.Lock()
-			l.inflightIdx = idx
-			l.mu.Unlock()
-			l.logger.Warn("traffic report failed; frozen batch will be replayed with the same payload",
-				"batch_seq", batches[idx].BatchSeq, "error", err)
-			return
+			// verdictNotUncertain or verdictNotStored: the rejection stands and
+			// the deltas go back to pending under a fresh sequence.
+			dropped := l.requeueTrafficBatch(batch)
+			l.logger.Warn("traffic batch permanently rejected; deltas requeued under a fresh sequence",
+				"batch_seq", batch.BatchSeq, "dropped_pairs", dropped, "error", err)
+			idx++
+			continue
 		}
 		accepted := batches[idx]
 		idx++
 		l.mu.Lock()
+		l.trafficUncertain = false
 		for _, rec := range accepted.Records {
 			delete(l.pairRejects, kernelsingbox.Pair{UserID: rec.UserID, NodeID: rec.NodeID})
 		}
@@ -1134,70 +1275,127 @@ func (l *Loop) flushVisits(ctx context.Context, visits []kernelsingbox.Visit) {
 		}
 		idx := l.visitInflightIdx
 		batch := l.visitInflight[idx]
+		// Uncertain, and a heartbeat started after that already saw this
+		// sequence: the panel stored it, so the replay would be a no-op.
+		skip := l.visitUncertain && l.uncertainConfirmedLocked(l.visitUncertainAt) && l.panelVisitSeq >= batch.BatchSeq
+		if skip {
+			l.visitUncertain = false
+			if seq := batch.BatchSeq; seq > l.state.VisitBatchSeq {
+				l.state.VisitBatchSeq = seq
+			}
+			l.visitInflightIdx = idx + 1
+		}
 		l.mu.Unlock()
+		if skip {
+			l.logger.Info("visit batch was recorded by the panel; dropping its replay", "batch_seq", batch.BatchSeq)
+			continue
+		}
 
 		ack, err := l.client.Visits(ctx, batch)
 		if err != nil {
+			var uncertainErr *agentclient.UncertainError
+			if agentclient.Retryable(err) || errors.As(err, &uncertainErr) {
+				// This attempt (or an earlier one inside the client's own
+				// retry) may have reached the panel. Keep the batch: a replay
+				// with the same sequence is idempotent, and a later rejection
+				// may only be acted on once a heartbeat started after this
+				// moment says the panel never stored the sequence.
+				l.mu.Lock()
+				l.visitUncertain = true
+				l.visitUncertainAt = l.heartbeatStarts
+				l.mu.Unlock()
+				l.logger.Warn("visit report failed; frozen batch will be replayed with the same payload",
+					"batch_seq", batch.BatchSeq, "error", err)
+				return
+			}
 			// Splitting only helps with size limits and record-level
 			// validation. Authentication, authorization and unknown-route
 			// errors describe the endpoint: keep the frozen batch and replay
 			// the same payload and sequence on the next cycle.
 			var apiErr *agentclient.APIError
-			splittable := errors.As(err, &apiErr) && !agentclient.Retryable(err) &&
+			splittable := errors.As(err, &apiErr) &&
 				(apiErr.Status == http.StatusRequestEntityTooLarge ||
 					(apiErr.Status == http.StatusUnprocessableEntity && apiErr.Code == "validation" &&
 						!strings.HasPrefix(apiErr.Message, "batch_seq")))
-			if splittable {
-				l.mu.Lock()
-				if idx >= len(l.visitInflight) || l.visitInflight[idx].BatchSeq != batch.BatchSeq {
-					l.mu.Unlock()
-					return
-				}
-				if len(batch.Records) == 1 {
-					if seq := batch.BatchSeq; seq > l.state.VisitBatchSeq {
-						l.state.VisitBatchSeq = seq
-					}
-					l.visitInflightIdx = idx + 1
-					l.mu.Unlock()
-					l.logger.Warn("visit record permanently rejected and dropped",
-						"batch_seq", batch.BatchSeq, "dest_host", batch.Records[0].DestHost, "error", err)
-					continue
-				}
-				// Replace the rejected batch with two fresh-sequence halves
-				// ahead of the still-unsent tail, then resequence the tail
-				// past them. The queue stays strictly ordered and every
-				// batch retains a unique sequence.
-				if last := l.visitInflight[len(l.visitInflight)-1].BatchSeq; last > l.state.VisitBatchSeq {
-					l.state.VisitBatchSeq = last
-				}
-				if batch.BatchSeq > l.state.VisitBatchSeq {
-					l.state.VisitBatchSeq = batch.BatchSeq
-				}
-				mid := len(batch.Records) / 2
-				l.state.VisitBatchSeq++
-				left := agentclient.VisitBatch{BatchSeq: l.state.VisitBatchSeq, Records: batch.Records[:mid]}
-				l.state.VisitBatchSeq++
-				right := agentclient.VisitBatch{BatchSeq: l.state.VisitBatchSeq, Records: batch.Records[mid:]}
-				tail := l.visitInflight[idx+1:]
-				for i := range tail {
-					l.state.VisitBatchSeq++
-					tail[i].BatchSeq = l.state.VisitBatchSeq
-				}
-				next := make([]agentclient.VisitBatch, 0, 2+len(tail))
-				next = append(next, left, right)
-				next = append(next, tail...)
-				l.visitInflight = next
-				l.visitInflightIdx = 0
-				l.mu.Unlock()
-				l.logger.Warn("visit batch permanently rejected; split for isolation",
+			if !splittable {
+				l.logger.Warn("visit report failed; frozen batch will be replayed with the same payload",
 					"batch_seq", batch.BatchSeq, "error", err)
+				return
+			}
+			// A split is only safe when the panel certainly did not store this
+			// sequence. If an attempt with an unknown outcome is on record (from
+			// this call or an earlier cycle), only a heartbeat started after it
+			// may decide; until then the rejection proves nothing.
+			l.mu.Lock()
+			verdict := l.rejectionVerdictLocked(l.visitUncertain, l.visitUncertainAt, l.panelVisitSeq, batch.BatchSeq)
+			if verdict != verdictUndecided {
+				l.visitUncertain = false
+			}
+			if verdict == verdictStored {
+				if seq := batch.BatchSeq; seq > l.state.VisitBatchSeq {
+					l.state.VisitBatchSeq = seq
+				}
+				l.visitInflightIdx = idx + 1
+			}
+			queueChanged := idx >= len(l.visitInflight) || l.visitInflight[idx].BatchSeq != batch.BatchSeq
+			l.mu.Unlock()
+			switch verdict {
+			case verdictUndecided:
+				l.logger.Warn("visit batch rejected while the panel may already hold it; frozen until a heartbeat started after the uncertainty reports visit_seq",
+					"batch_seq", batch.BatchSeq, "error", err)
+				return
+			case verdictStored:
+				l.logger.Info("visit batch was recorded by the panel; dropping its replay", "batch_seq", batch.BatchSeq)
 				continue
 			}
-			l.logger.Warn("visit report failed; frozen batch will be replayed with the same payload",
+			// verdictNotUncertain or verdictNotStored: the rejection stands.
+			if queueChanged {
+				return
+			}
+			l.mu.Lock()
+			if len(batch.Records) == 1 {
+				if seq := batch.BatchSeq; seq > l.state.VisitBatchSeq {
+					l.state.VisitBatchSeq = seq
+				}
+				l.visitInflightIdx = idx + 1
+				l.mu.Unlock()
+				l.logger.Warn("visit record permanently rejected and dropped",
+					"batch_seq", batch.BatchSeq, "dest_host", batch.Records[0].DestHost, "error", err)
+				continue
+			}
+			// Replace the rejected batch with two fresh-sequence halves
+			// ahead of the still-unsent tail, then resequence the tail
+			// past them. The queue stays strictly ordered and every
+			// batch retains a unique sequence.
+			if last := l.visitInflight[len(l.visitInflight)-1].BatchSeq; last > l.state.VisitBatchSeq {
+				l.state.VisitBatchSeq = last
+			}
+			if batch.BatchSeq > l.state.VisitBatchSeq {
+				l.state.VisitBatchSeq = batch.BatchSeq
+			}
+			mid := len(batch.Records) / 2
+			l.state.VisitBatchSeq++
+			left := agentclient.VisitBatch{BatchSeq: l.state.VisitBatchSeq, Records: batch.Records[:mid]}
+			l.state.VisitBatchSeq++
+			right := agentclient.VisitBatch{BatchSeq: l.state.VisitBatchSeq, Records: batch.Records[mid:]}
+			tail := l.visitInflight[idx+1:]
+			for i := range tail {
+				l.state.VisitBatchSeq++
+				tail[i].BatchSeq = l.state.VisitBatchSeq
+			}
+			next := make([]agentclient.VisitBatch, 0, 2+len(tail))
+			next = append(next, left, right)
+			next = append(next, tail...)
+			l.visitInflight = next
+			l.visitInflightIdx = 0
+			l.mu.Unlock()
+			l.logger.Warn("visit batch permanently rejected; split for isolation",
 				"batch_seq", batch.BatchSeq, "error", err)
-			return
+			continue
 		}
 		l.mu.Lock()
+		// Acknowledged: whatever earlier attempt was uncertain is settled.
+		l.visitUncertain = false
 		if seq := batch.BatchSeq; seq > l.state.VisitBatchSeq {
 			l.state.VisitBatchSeq = seq
 		}

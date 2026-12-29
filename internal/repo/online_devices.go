@@ -236,6 +236,57 @@ func refreshOnlineCountExec(ctx context.Context, q execer, userID int64) error {
 	return mapErr(err)
 }
 
+// pruneUserChunkSize bounds the user IN-list of pruneUnauthorizedDevicesExec
+// so it stays under SQLite's host-parameter limit (SQLITE_MAX_VARIABLE_NUMBER
+// = 32766); a group can have more members than that.
+const pruneUserChunkSize = 10000
+
+// unauthorizedDeviceScope renders `FROM online_devices od WHERE ...` for the
+// rows of the given users whose node no longer carries an effective grant:
+// neither a direct user_nodes row nor a permission-group grant. Both branches
+// stay unfiltered on purpose (see effectiveUserNodesByServerSQL): a revocation
+// must not make SQLite materialize every grant in the system.
+func unauthorizedDeviceScope(userCount int) string {
+	return ` FROM online_devices od
+		 WHERE od.user_id IN (` + inPlaceholders(userCount) + `)
+		   AND NOT EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = od.user_id AND un.node_id = od.node_id)
+		   AND NOT EXISTS (SELECT 1 FROM user_groups ug
+			 JOIN group_nodes gn ON gn.group_id = ug.group_id
+			 WHERE ug.user_id = od.user_id AND gn.node_id = od.node_id)`
+}
+
+// pruneUnauthorizedDevicesExec deletes the online_devices rows of the given
+// users whose node they no longer reach through any grant path, refreshing
+// only the affected users' online_count. Callers run it inside the
+// transaction that revokes a grant, so a revoked device frees its device_limit
+// slot and leaves peer_device_ips at once instead of lingering until the next
+// agent snapshot or cleanup sweep. Rows the user still holds through another
+// path (a second direct grant or a group) are kept.
+func pruneUnauthorizedDevicesExec(ctx context.Context, q execer, userIDs []int64) error {
+	users := dedupeInt64(userIDs)
+	for start := 0; start < len(users); start += pruneUserChunkSize {
+		chunk := users[start:min(start+pruneUserChunkSize, len(users))]
+		args := int64Args(chunk)
+		scope := unauthorizedDeviceScope(len(chunk))
+		affected, err := queryInt64s(ctx, q, `SELECT DISTINCT od.user_id`+scope, args...)
+		if err != nil {
+			return err
+		}
+		if len(affected) == 0 {
+			continue
+		}
+		if _, err := q.ExecContext(ctx, `DELETE FROM online_devices WHERE id IN (SELECT od.id`+scope+`)`, args...); err != nil {
+			return mapErr(err)
+		}
+		for _, userID := range affected {
+			if err := refreshOnlineCountExec(ctx, q, userID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 const onlineDeviceSelect = `SELECT id, user_id, node_id, server_id, ip, online, last_seen_at, created_at FROM online_devices`
 
 func collectOnlineDevices(rows *sql.Rows) ([]OnlineDevice, error) {

@@ -75,6 +75,12 @@ func (e *APIError) Retryable() bool {
 		e.Status >= 500
 }
 
+// ServerIDMismatchCode is the heartbeat error code for an Agent whose
+// configured server_id disagrees with the server its key belongs to. The
+// panel refuses such a heartbeat before recording anything; the Agent treats
+// the code as fatal and exits.
+const ServerIDMismatchCode = "server_id_mismatch"
+
 type HopRule struct {
 	NodeID int64 `json:"node_id"`
 	Start  int   `json:"start"`
@@ -126,6 +132,12 @@ type HeartbeatRequest struct {
 	// a forced re-probe requested by the panel (RefreshPublicIP), so the panel
 	// can tell that an on-demand refresh has completed.
 	PublicIPRefreshed bool `json:"public_ip_refreshed,omitempty"`
+	// ServerID is the server the Agent is configured to serve. It never
+	// selects the server (the key does); the panel refuses the heartbeat
+	// before recording anything when it disagrees with the key's server, so a
+	// misconfigured Agent cannot report metrics or liveness for another
+	// server. Older panels ignore the field.
+	ServerID int64 `json:"server_id,omitempty"`
 }
 
 type HeartbeatResponse struct {
@@ -444,6 +456,21 @@ func (c *Client) DetectionResults(ctx context.Context, req DetectionResultReques
 	return &out, nil
 }
 
+// UncertainError wraps a definitive rejection (4xx) that arrived only after
+// an earlier attempt of the same request failed in a way that leaves its
+// submission unknown (lost ACK, transport failure, timeout, 5xx). The panel
+// may already have committed the payload under the same sequence, so a
+// caller that would react to the rejection by changing the request — e.g.
+// resequencing a batch to split it after a proxy 413 — must first find out.
+// errors.As still reaches the wrapped *APIError.
+type UncertainError struct {
+	Err error
+}
+
+func (e *UncertainError) Error() string { return e.Err.Error() }
+
+func (e *UncertainError) Unwrap() error { return e.Err }
+
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, in, out any) error {
 	var body []byte
 	if in != nil {
@@ -459,6 +486,10 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 
 	var lastErr error
+	// Set once an attempt failed retryably: such failures (transport errors,
+	// 408/429, 5xx, undecodable 2xx) all mean the request may have been
+	// processed before the failure, so the submission state is unknown.
+	uncertain := false
 	for attempt := 1; attempt <= c.maxAttempts; attempt++ {
 		if attempt > 1 {
 			delay := c.backoffDelay(attempt - 1)
@@ -474,8 +505,14 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		}
 		lastErr = err
 		if !Retryable(err) {
+			// A definitive rejection after an unknown-outcome attempt says
+			// nothing about whether the panel stored that attempt.
+			if uncertain {
+				return &UncertainError{Err: err}
+			}
 			return err
 		}
+		uncertain = true
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

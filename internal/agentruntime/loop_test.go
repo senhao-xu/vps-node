@@ -1290,6 +1290,17 @@ func TestFlushVisitsFrozenSubBatchRetryCanRejectAgainAndPreservesTail(t *testing
 	defer cancelRound()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/agent/heartbeat" {
+			// Reports what the panel stored, as the real heartbeat does.
+			mu.Lock()
+			var highest int64
+			for seq := range seenSeq {
+				highest = max(highest, seq)
+			}
+			mu.Unlock()
+			fmt.Fprintf(w, `{"ok":true,"visit_seq":%d}`, highest)
+			return
+		}
 		if r.URL.Path != "/api/agent/visits" {
 			http.NotFound(w, r)
 			return
@@ -1376,7 +1387,14 @@ func TestFlushVisitsFrozenSubBatchRetryCanRejectAgainAndPreservesTail(t *testing
 	mu.Unlock()
 
 	// The frozen sub-batch is replayed first and rejected again; isolation
-	// must continue without losing or reordering the tail batch.
+	// must continue without losing or reordering the tail batch. The replay
+	// ended in an unknown-outcome failure, so a heartbeat started after it
+	// (reporting that the panel never stored the sequence) is what allows the
+	// fresh rejection to be acted on — as it would within one heartbeat cycle
+	// in production.
+	if _, err := loop.heartbeatPass(t.Context(), nil); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
 	loop.telemetryPass(context.Background())
 
 	mu.Lock()
@@ -2086,13 +2104,13 @@ func TestFlushTrafficAndDevicesNeverRegressBatchSeq(t *testing.T) {
 			var batch agentclient.TrafficBatch
 			_ = json.NewDecoder(r.Body).Decode(&batch)
 			// Simulate a concurrent heartbeat advancing TrafficBatchSeq past batch.BatchSeq.
-			loop.reconcileSeq(&agentclient.HeartbeatResponse{TrafficSeq: 50})
+			loop.reconcileSeq(&agentclient.HeartbeatResponse{TrafficSeq: 50}, 0)
 			_ = json.NewEncoder(w).Encode(agentclient.TrafficAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
 		case "/api/agent/devices":
 			var batch agentclient.DeviceBatch
 			_ = json.NewDecoder(r.Body).Decode(&batch)
 			// Simulate a concurrent heartbeat advancing DeviceBatchSeq past batch.BatchSeq.
-			loop.reconcileSeq(&agentclient.HeartbeatResponse{DeviceSeq: 60})
+			loop.reconcileSeq(&agentclient.HeartbeatResponse{DeviceSeq: 60}, 0)
 			_ = json.NewEncoder(w).Encode(agentclient.DeviceAck{Accepted: true, BatchSeq: batch.BatchSeq, Devices: int64(len(batch.Devices))})
 		default:
 			http.NotFound(w, r)
@@ -2338,5 +2356,740 @@ func TestVisitBatchLevelValidationErrorKeepsBatch(t *testing.T) {
 	if calls.Load() != 1 || len(loop.visitInflight) != 1 || loop.state.VisitBatchSeq != 0 {
 		t.Fatalf("batch-level rejection must not split or advance: calls=%d inflight=%d seq=%d",
 			calls.Load(), len(loop.visitInflight), loop.state.VisitBatchSeq)
+	}
+}
+
+// lostAckPanel fakes the panel side of a lost-ACK round trip for /visits:
+// the first request of seq `lostSeq` is either stored or discarded and its
+// connection is dropped; the internal retry of the same seq is answered by
+// an intermediary 413 (`storeFirst` decides whether the panel kept it). Any
+// later request over `splitAbove` records is refused with 413 like a body
+// size limit, so a split would be accepted, and everything else is stored
+// idempotently per sequence. The heartbeat reports the highest stored visit
+// sequence so the agent can learn the outcome.
+// lostAckStream is the panel-side story of one batch sequence whose first
+// submission lost its ACK. The first `dropAttempts` requests (default 1) are
+// processed — stored when storeFirst — and their connection dropped; the next
+// `rejectedRetries` requests (default 1, negative = forever) are refused like
+// an intermediary would (retryStatus, 0 = 413); anything later is handled as
+// an ordinary request (idempotent per sequence).
+type lostAckStream struct {
+	seq             int64
+	storeFirst      bool
+	dropAttempts    int
+	rejectedRetries int
+	retryStatus     int
+	requests        int
+	attempts        []int64
+}
+
+type lostAckOutcome int
+
+const (
+	lostAckPass   lostAckOutcome = iota // ordinary request from here on
+	lostAckDrop                         // processed, but the ACK never arrives
+	lostAckReject                       // refused by an intermediary
+)
+
+// step records the request and tells how to answer it. Callers hold the
+// panel mutex.
+func (s *lostAckStream) step(seq int64) lostAckOutcome {
+	if seq != s.seq {
+		return lostAckPass
+	}
+	s.requests++
+	drops, rejects := s.dropAttempts, s.rejectedRetries
+	if drops == 0 {
+		drops = 1
+	}
+	if rejects == 0 {
+		rejects = 1
+	}
+	switch {
+	case s.requests <= drops:
+		return lostAckDrop
+	case rejects < 0 || s.requests <= drops+rejects:
+		return lostAckReject
+	}
+	return lostAckPass
+}
+
+func (s *lostAckStream) status() int {
+	if s.retryStatus == 0 {
+		return http.StatusRequestEntityTooLarge
+	}
+	return s.retryStatus
+}
+
+// lostAckPanel fakes the panel for the lost-ACK rounds of /visits and
+// /traffic. Stored requests are kept per sequence (idempotent), requests over
+// `splitAbove` visit records are refused with 413 like a body size limit, and
+// the heartbeat reports the highest stored sequence of each stream so the
+// agent can learn the outcome. heartbeatGate, when set, holds the first
+// heartbeat's response after it read those sequences (one-shot).
+type lostAckPanel struct {
+	t                *testing.T
+	mu               sync.Mutex
+	visits           lostAckStream
+	visitStore       map[int64][]agentclient.VisitRecord
+	splitAbove       int
+	traffic          lostAckStream
+	trafficStore     map[int64]int
+	heartbeatGate    chan struct{}
+	heartbeatEntered chan struct{}
+}
+
+func newLostAckPanel() *lostAckPanel {
+	return &lostAckPanel{
+		visitStore:   map[int64][]agentclient.VisitRecord{},
+		trafficStore: map[int64]int{},
+	}
+}
+
+func rejected(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	code := "unknown"
+	switch status {
+	case http.StatusRequestEntityTooLarge:
+		code = "payload_too_large"
+	case http.StatusUnprocessableEntity:
+		code = "validation"
+	case http.StatusForbidden:
+		code = "forbidden"
+	case http.StatusUnauthorized:
+		code = "unauthorized"
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
+}
+
+func (p *lostAckPanel) storedRecords() []agentclient.VisitRecord {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []agentclient.VisitRecord
+	for _, recs := range p.visitStore {
+		out = append(out, recs...)
+	}
+	return out
+}
+
+func (p *lostAckPanel) storedTrafficRecords() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	total := 0
+	for _, n := range p.trafficStore {
+		total += n
+	}
+	return total
+}
+
+func (p *lostAckPanel) visitAttempts() []int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]int64(nil), p.visits.attempts...)
+}
+
+func (p *lostAckPanel) trafficAttempts() []int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]int64(nil), p.traffic.attempts...)
+}
+
+func (p *lostAckPanel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	switch r.URL.Path {
+	case "/api/agent/heartbeat":
+		p.mu.Lock()
+		var highestVisits, highestTraffic int64
+		for seq := range p.visitStore {
+			highestVisits = max(highestVisits, seq)
+		}
+		for seq := range p.trafficStore {
+			highestTraffic = max(highestTraffic, seq)
+		}
+		// The sequences are read now; the response may be held back until the
+		// test releases it, by which time the panel may have stored more.
+		gate, entered := p.heartbeatGate, p.heartbeatEntered
+		p.heartbeatGate, p.heartbeatEntered = nil, nil
+		p.mu.Unlock()
+		if gate != nil {
+			entered <- struct{}{}
+			<-gate
+		}
+		fmt.Fprintf(w, `{"ok":true,"server_id":4,"server_revision":0,"visit_seq":%d,"traffic_seq":%d}`, highestVisits, highestTraffic)
+	case "/api/agent/traffic":
+		var b agentclient.TrafficBatch
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			p.t.Errorf("decode traffic: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		p.mu.Lock()
+		p.traffic.attempts = append(p.traffic.attempts, b.BatchSeq)
+		switch p.traffic.step(b.BatchSeq) {
+		case lostAckDrop:
+			if p.traffic.storeFirst {
+				p.trafficStore[b.BatchSeq] = len(b.Records)
+			}
+			p.mu.Unlock()
+			dropConnection(w)
+			return
+		case lostAckReject:
+			status := p.traffic.status()
+			p.mu.Unlock()
+			rejected(w, status, "records[0] user is not authorized on this node")
+			return
+		}
+		if _, dup := p.trafficStore[b.BatchSeq]; !dup {
+			p.trafficStore[b.BatchSeq] = len(b.Records)
+		}
+		p.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(agentclient.TrafficAck{Accepted: true, BatchSeq: b.BatchSeq, Records: int64(len(b.Records))})
+	case "/api/agent/visits":
+		var b agentclient.VisitBatch
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			p.t.Errorf("decode visits: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		p.mu.Lock()
+		p.visits.attempts = append(p.visits.attempts, b.BatchSeq)
+		switch p.visits.step(b.BatchSeq) {
+		case lostAckDrop:
+			if p.visits.storeFirst {
+				p.visitStore[b.BatchSeq] = append([]agentclient.VisitRecord(nil), b.Records...)
+			}
+			p.mu.Unlock()
+			dropConnection(w)
+			return
+		case lostAckReject:
+			status := p.visits.status()
+			p.mu.Unlock()
+			rejected(w, status, "request body too large")
+			return
+		}
+		if len(b.Records) > p.splitAbove {
+			p.mu.Unlock()
+			rejected(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		if _, dup := p.visitStore[b.BatchSeq]; !dup {
+			p.visitStore[b.BatchSeq] = append([]agentclient.VisitRecord(nil), b.Records...)
+		}
+		p.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(agentclient.VisitAck{Accepted: true, BatchSeq: b.BatchSeq, Records: int64(len(b.Records))})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// dropConnection ends the request without a response, as a panel would when
+// its ACK is lost on the way back.
+func dropConnection(w http.ResponseWriter) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		panic("test server does not support hijacking")
+	}
+	conn, _, err := hj.Hijack()
+	if err != nil {
+		panic(err)
+	}
+	_ = conn.Close()
+}
+
+func newLostAckVisitLoop(t *testing.T, panel *lostAckPanel, visits int) *Loop {
+	t.Helper()
+	panel.t = t
+	srv := httptest.NewServer(panel)
+	t.Cleanup(srv.Close)
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop := NewLoop(LoopOptions{
+		Config:  &config.Agent{AgentKey: "k", ServerID: 4, Collection: config.Collection{Visits: true}},
+		Client:  client,
+		State:   &agentstate.State{},
+		Kernel:  &stubKernel{},
+		Metrics: stubMetrics{},
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err := loop.EnsureIdentity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	records := make([]kernelsingbox.Visit, 0, visits)
+	for i := 0; i < visits; i++ {
+		records = append(records, kernelsingbox.Visit{
+			UserID: 1, NodeID: 7, DestHost: fmt.Sprintf("good-%d.example.com", i), DestPort: 443, Network: "tcp", At: at,
+		})
+	}
+	loop.appendPendingVisits(records)
+	return loop
+}
+
+func countByHost(records []agentclient.VisitRecord) map[string]int {
+	out := map[string]int{}
+	for _, rec := range records {
+		out[rec.DestHost]++
+	}
+	return out
+}
+
+func assertEachVisitOnce(t *testing.T, records []agentclient.VisitRecord, visits int) {
+	t.Helper()
+	delivered := countByHost(records)
+	for i := 0; i < visits; i++ {
+		host := fmt.Sprintf("good-%d.example.com", i)
+		if delivered[host] != 1 {
+			t.Fatalf("visit %s must be stored exactly once, got %d (all: %v)", host, delivered[host], delivered)
+		}
+	}
+	if len(records) != visits {
+		t.Fatalf("panel must hold exactly %d visit rows, got %d", visits, len(records))
+	}
+}
+
+// The panel stored the batch but its ACK was lost; the client's retry of the
+// same payload is answered 413 by a proxy, and so is every later replay.
+// Splitting under new sequences would store every record twice. The agent
+// keeps replaying the same sequence (idempotent) but must not split until a
+// heartbeat started after the uncertainty reports the sequence as stored.
+func TestFlushVisitsLostAckThenProxy413DoesNotDoubleCount(t *testing.T) {
+	panel := newLostAckPanel()
+	panel.splitAbove = 2
+	panel.visits = lostAckStream{seq: 1, storeFirst: true, rejectedRetries: -1}
+	loop := newLostAckVisitLoop(t, panel, 4)
+
+	// Round 1: the first attempt is stored but its ACK is lost; the internal
+	// retry gets the proxy's 413, which must not split the batch.
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1}) {
+		t.Fatalf("the rejected batch must be replayed once by the client and never split, attempts=%v", attempts)
+	}
+	loop.mu.Lock()
+	frozen := loop.visitUncertain && len(loop.visitInflight) == 1 && loop.visitInflight[0].BatchSeq == 1
+	loop.mu.Unlock()
+	if !frozen {
+		t.Fatal("the batch must stay frozen with its uncertainty recorded")
+	}
+
+	// Round 2, still without a qualifying heartbeat: the same sequence is
+	// replayed (the panel deduplicates it) and refused again by the proxy; the
+	// agent must keep waiting rather than act on the rejection.
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1, 1}) {
+		t.Fatalf("without a qualifying heartbeat the batch may only be replayed under its own sequence, attempts=%v", attempts)
+	}
+	loop.mu.Lock()
+	frozen = loop.visitUncertain && len(loop.visitInflight) == 1 && loop.visitInflight[0].BatchSeq == 1 && loop.state.VisitBatchSeq == 0
+	loop.mu.Unlock()
+	if !frozen {
+		t.Fatal("the rejection must not split, resequence or advance the frozen batch")
+	}
+	assertEachVisitOnce(t, panel.storedRecords(), 4)
+
+	// The heartbeat reports visit_seq=1: the panel did store the batch.
+	if _, err := loop.heartbeatPass(t.Context(), nil); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1, 1}) {
+		t.Fatalf("a batch the panel already stored must be dropped, not resent or split, attempts=%v", attempts)
+	}
+	assertEachVisitOnce(t, panel.storedRecords(), 4)
+	loop.mu.Lock()
+	drained := len(loop.visitInflight) == 0 && loop.state.VisitBatchSeq == 1 && !loop.visitUncertain
+	loop.mu.Unlock()
+	if !drained {
+		t.Fatal("the queue must move past the confirmed batch and advance its sequence")
+	}
+}
+
+// When the proxy only refused the client's own retry, the next cycle's replay
+// reaches the panel, which deduplicates the sequence and ACKs it: no
+// heartbeat is needed and nothing is stored twice.
+func TestFlushVisitsLostAckIsSettledByAnAcknowledgedReplay(t *testing.T) {
+	panel := newLostAckPanel()
+	panel.splitAbove = maxBatchRecords
+	panel.visits = lostAckStream{seq: 1, storeFirst: true}
+	loop := newLostAckVisitLoop(t, panel, 4)
+
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1}) {
+		t.Fatalf("round 1 attempts=%v", attempts)
+	}
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1, 1}) {
+		t.Fatalf("round 2 must replay the same sequence once, attempts=%v", attempts)
+	}
+	assertEachVisitOnce(t, panel.storedRecords(), 4)
+	loop.mu.Lock()
+	drained := len(loop.visitInflight) == 0 && loop.state.VisitBatchSeq == 1 && !loop.visitUncertain
+	loop.mu.Unlock()
+	if !drained {
+		t.Fatal("an acknowledged replay must settle the batch")
+	}
+}
+
+// Boundary across calls: the first round's attempts all time out (the panel
+// stored the first one), so the client gives up without ever seeing a 4xx.
+// The next round's very first attempt is the proxy's 413 — the client has no
+// local memory of the uncertainty, the agent must.
+func TestFlushVisitsExhaustedRetriesThenProxy413NextRoundDoesNotDoubleCount(t *testing.T) {
+	panel := newLostAckPanel()
+	panel.splitAbove = 2
+	panel.visits = lostAckStream{seq: 1, storeFirst: true, dropAttempts: 4, rejectedRetries: -1}
+	loop := newLostAckVisitLoop(t, panel, 4)
+
+	// All four attempts of round 1 lose their ACK; the error is retryable,
+	// so the batch freezes the ordinary way.
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1, 1, 1}) {
+		t.Fatalf("round 1 attempts=%v", attempts)
+	}
+	loop.mu.Lock()
+	uncertain := loop.visitUncertain && loop.visitUncertainAt == loop.heartbeatStarts
+	loop.mu.Unlock()
+	if !uncertain {
+		t.Fatal("a round that never learned the outcome must leave the batch marked uncertain")
+	}
+
+	// Round 2: the first attempt is refused by the proxy. Nothing in this
+	// call says the panel may already hold the sequence; the marker does.
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); len(attempts) != 5 || attempts[4] != 1 {
+		t.Fatalf("round 2 must only replay the same sequence, attempts=%v", attempts)
+	}
+	loop.mu.Lock()
+	frozen := loop.visitUncertain && len(loop.visitInflight) == 1 && loop.visitInflight[0].BatchSeq == 1
+	loop.mu.Unlock()
+	if !frozen {
+		t.Fatal("a rejection in a later round must not split an uncertain batch")
+	}
+	assertEachVisitOnce(t, panel.storedRecords(), 4)
+
+	if _, err := loop.heartbeatPass(t.Context(), nil); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); len(attempts) != 5 {
+		t.Fatalf("the confirmed batch must be dropped, attempts=%v", attempts)
+	}
+	assertEachVisitOnce(t, panel.storedRecords(), 4)
+}
+
+// A heartbeat that started before the batch became uncertain may have read
+// visit_seq before the panel committed the batch; returning only after the
+// rejection, it still carries the stale value and must not count as
+// confirmation. Only a heartbeat started after the uncertainty may.
+func TestFlushVisitsHeartbeatStartedBeforeTheUncertaintyCannotConfirm(t *testing.T) {
+	panel := newLostAckPanel()
+	panel.splitAbove = 2
+	panel.visits = lostAckStream{seq: 1, storeFirst: true, rejectedRetries: -1}
+	// The panel hands the gate out once and forgets it, so keep our own
+	// reference to release the held-back heartbeat.
+	gate := make(chan struct{})
+	panel.heartbeatGate = gate
+	panel.heartbeatEntered = make(chan struct{}, 1)
+	loop := newLostAckVisitLoop(t, panel, 4)
+	// Release the held-back response on any exit so the server can close
+	// (cleanups run last-in first-out, so this must come after the server's).
+	t.Cleanup(func() {
+		select {
+		case <-gate:
+		default:
+			close(gate)
+		}
+	})
+
+	// A heartbeat goes out and the panel reads visit_seq=0, but its response
+	// is held back.
+	hbCtx, cancelHeartbeat := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancelHeartbeat()
+	heartbeated := make(chan error, 1)
+	go func() {
+		_, err := loop.heartbeatPass(hbCtx, nil)
+		heartbeated <- err
+	}()
+	<-panel.heartbeatEntered
+
+	// Now the batch is stored, its ACK lost, and the retry refused.
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1}) {
+		t.Fatalf("round 1 attempts=%v", attempts)
+	}
+
+	// The stale heartbeat finally returns with the pre-commit visit_seq=0.
+	close(gate)
+	if err := <-heartbeated; err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	loop.mu.Lock()
+	stale := loop.panelVisitSeq == 0 && loop.panelSeqHeartbeat <= loop.visitUncertainAt
+	loop.mu.Unlock()
+	if !stale {
+		t.Fatal("test setup: the held-back heartbeat must be the one that started before the uncertainty")
+	}
+
+	// Replaying is refused again. Acting on that rejection would split a
+	// batch the panel already holds; the stale heartbeat must not allow it.
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1, 1}) {
+		t.Fatalf("attempts=%v", attempts)
+	}
+	loop.mu.Lock()
+	frozen := loop.visitUncertain && len(loop.visitInflight) == 1 && loop.visitInflight[0].BatchSeq == 1
+	loop.mu.Unlock()
+	if !frozen {
+		t.Fatal("a heartbeat that started before the uncertainty must not unlock a split")
+	}
+	assertEachVisitOnce(t, panel.storedRecords(), 4)
+
+	// A heartbeat started after the uncertainty sees visit_seq=1.
+	if _, err := loop.heartbeatPass(t.Context(), nil); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1, 1}) {
+		t.Fatalf("the confirmed batch must be dropped, attempts=%v", attempts)
+	}
+	assertEachVisitOnce(t, panel.storedRecords(), 4)
+}
+
+// Variant: the lost request never reached the panel. The heartbeat then
+// reports a lower visit_seq, which clears the uncertainty, and the proxy's
+// 413 becomes an ordinary size rejection that the agent splits as before.
+func TestFlushVisitsLostRequestThenProxy413SplitsAfterHeartbeatConfirms(t *testing.T) {
+	panel := newLostAckPanel()
+	panel.splitAbove = 2
+	panel.visits = lostAckStream{seq: 1, storeFirst: false, rejectedRetries: -1}
+	loop := newLostAckVisitLoop(t, panel, 4)
+
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1}) {
+		t.Fatalf("the rejected batch must not be split while its outcome is unknown, attempts=%v", attempts)
+	}
+
+	// visit_seq=0: the panel never saw sequence 1.
+	if _, err := loop.heartbeatPass(t.Context(), nil); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	loop.flushVisits(t.Context(), nil)
+	attempts := panel.visitAttempts()
+	// 1 is refused again for real, then the two halves go out as 2 and 3.
+	if !reflect.DeepEqual(attempts, []int64{1, 1, 1, 2, 3}) {
+		t.Fatalf("a rejection the panel confirmed must split the batch under fresh sequences, attempts=%v", attempts)
+	}
+	assertEachVisitOnce(t, panel.storedRecords(), 4)
+	loop.mu.Lock()
+	drained := len(loop.visitInflight) == 0 && loop.state.VisitBatchSeq == 3 && !loop.visitUncertain
+	loop.mu.Unlock()
+	if !drained {
+		t.Fatal("the split queue must drain completely")
+	}
+}
+
+// Endpoint errors (401/403/404) keep their existing semantics even when they
+// follow an unknown-outcome attempt: nothing is split, so the frozen batch is
+// simply replayed on the next cycle without waiting for a heartbeat.
+func TestFlushVisitsEndpointErrorAfterUnknownOutcomeStillReplays(t *testing.T) {
+	panel := newLostAckPanel()
+	panel.splitAbove = 2
+	panel.visits = lostAckStream{seq: 1, storeFirst: false, retryStatus: http.StatusForbidden}
+	loop := newLostAckVisitLoop(t, panel, 2)
+
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1}) {
+		t.Fatalf("the client must retry the lost request once, attempts=%v", attempts)
+	}
+
+	// The panel is back (the stub answers later attempts with 200): the next
+	// cycle replays the same sequence and payload without any heartbeat.
+	loop.flushVisits(t.Context(), nil)
+	if attempts := panel.visitAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1, 1}) {
+		t.Fatalf("the frozen batch must be replayed on the next cycle, attempts=%v", attempts)
+	}
+	assertEachVisitOnce(t, panel.storedRecords(), 2)
+}
+
+func newLostAckTrafficLoop(t *testing.T, panel *lostAckPanel) *Loop {
+	t.Helper()
+	loop := newLostAckVisitLoop(t, panel, 0)
+	loop.cfg.Collection.Traffic = true
+	loop.mu.Lock()
+	loop.pending[kernelsingbox.Pair{UserID: 1, NodeID: 7}] = kernelsingbox.Traffic{Upload: 10, Download: 20}
+	loop.pending[kernelsingbox.Pair{UserID: 2, NodeID: 7}] = kernelsingbox.Traffic{Upload: 30, Download: 40}
+	loop.mu.Unlock()
+	return loop
+}
+
+func trafficQueueState(loop *Loop) (inflight, pending int, seq int64, uncertain bool) {
+	loop.mu.Lock()
+	defer loop.mu.Unlock()
+	return len(loop.inflight), len(loop.pending), loop.state.TrafficBatchSeq, loop.trafficUncertain
+}
+
+// Traffic batches carry the same hazard: the panel billed the deltas, the
+// ACK was lost, and every retry is rejected. Re-queuing under a fresh
+// sequence would bill them twice.
+func TestFlushTrafficLostAckThenProxy422DoesNotDoubleCount(t *testing.T) {
+	panel := newLostAckPanel()
+	panel.traffic = lostAckStream{seq: 1, storeFirst: true, retryStatus: http.StatusUnprocessableEntity, rejectedRetries: -1}
+	loop := newLostAckTrafficLoop(t, panel)
+	now := time.Now().UTC()
+
+	// Round 1: billed, ACK lost, retry rejected.
+	loop.flushTraffic(t.Context(), now)
+	if attempts := panel.trafficAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1}) {
+		t.Fatalf("the rejected traffic batch must not be requeued and resent, attempts=%v", attempts)
+	}
+	if inflight, pending, seq, uncertain := trafficQueueState(loop); inflight != 1 || pending != 0 || seq != 0 || !uncertain {
+		t.Fatalf("the batch must stay frozen and its deltas must not return to pending: inflight=%d pending=%d seq=%d uncertain=%v", inflight, pending, seq, uncertain)
+	}
+
+	// Round 2 without a qualifying heartbeat: same sequence, refused again.
+	loop.flushTraffic(t.Context(), now)
+	if attempts := panel.trafficAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1, 1}) {
+		t.Fatalf("without a qualifying heartbeat the batch may only be replayed under its own sequence, attempts=%v", attempts)
+	}
+	if inflight, pending, _, uncertain := trafficQueueState(loop); inflight != 1 || pending != 0 || !uncertain {
+		t.Fatal("the rejection must not requeue an uncertain batch")
+	}
+	if got := panel.storedTrafficRecords(); got != 2 {
+		t.Fatalf("the panel must hold exactly the two original traffic records, got %d", got)
+	}
+
+	// traffic_seq=1: the panel did bill the batch.
+	if _, err := loop.heartbeatPass(t.Context(), nil); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	loop.flushTraffic(t.Context(), now)
+	if attempts := panel.trafficAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1, 1}) {
+		t.Fatalf("a batch the panel already stored must be dropped, attempts=%v", attempts)
+	}
+	if got := panel.storedTrafficRecords(); got != 2 {
+		t.Fatalf("the panel must hold exactly the two original traffic records, got %d", got)
+	}
+	if inflight, pending, seq, uncertain := trafficQueueState(loop); inflight != 0 || pending != 0 || seq != 1 || uncertain {
+		t.Fatalf("the traffic queue must move past the confirmed batch without requeuing: inflight=%d pending=%d seq=%d uncertain=%v", inflight, pending, seq, uncertain)
+	}
+}
+
+// Boundary across calls for traffic: every attempt of the first round loses
+// its ACK (the first one was billed); the next round opens with the proxy's
+// 422 and must not requeue the deltas.
+func TestFlushTrafficExhaustedRetriesThenProxy422NextRoundDoesNotDoubleCount(t *testing.T) {
+	panel := newLostAckPanel()
+	panel.traffic = lostAckStream{seq: 1, storeFirst: true, dropAttempts: 4, retryStatus: http.StatusUnprocessableEntity, rejectedRetries: -1}
+	loop := newLostAckTrafficLoop(t, panel)
+	now := time.Now().UTC()
+
+	loop.flushTraffic(t.Context(), now)
+	if attempts := panel.trafficAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1, 1, 1}) {
+		t.Fatalf("round 1 attempts=%v", attempts)
+	}
+	loop.flushTraffic(t.Context(), now)
+	if attempts := panel.trafficAttempts(); len(attempts) != 5 {
+		t.Fatalf("round 2 must only replay the same sequence, attempts=%v", attempts)
+	}
+	if inflight, pending, _, uncertain := trafficQueueState(loop); inflight != 1 || pending != 0 || !uncertain {
+		t.Fatal("a rejection in a later round must not requeue an uncertain batch")
+	}
+	if got := panel.storedTrafficRecords(); got != 2 {
+		t.Fatalf("the panel must hold exactly the two original traffic records, got %d", got)
+	}
+
+	if _, err := loop.heartbeatPass(t.Context(), nil); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	loop.flushTraffic(t.Context(), now)
+	if attempts := panel.trafficAttempts(); len(attempts) != 5 {
+		t.Fatalf("the confirmed batch must be dropped, attempts=%v", attempts)
+	}
+	if inflight, pending, _, _ := trafficQueueState(loop); inflight != 0 || pending != 0 {
+		t.Fatal("the traffic queue must drain without requeuing")
+	}
+}
+
+// Variant: the panel never billed the batch, so once a heartbeat confirms
+// that, the rejection is acted on exactly as before (deltas requeued).
+func TestFlushTrafficLostRequestThenProxy422RequeuesAfterHeartbeatConfirms(t *testing.T) {
+	panel := newLostAckPanel()
+	panel.traffic = lostAckStream{seq: 1, storeFirst: false, retryStatus: http.StatusUnprocessableEntity, rejectedRetries: -1}
+	loop := newLostAckTrafficLoop(t, panel)
+	now := time.Now().UTC()
+
+	loop.flushTraffic(t.Context(), now)
+	if _, err := loop.heartbeatPass(t.Context(), nil); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	loop.flushTraffic(t.Context(), now)
+	attempts := panel.trafficAttempts()
+	if len(attempts) != 3 || attempts[2] != 1 {
+		t.Fatalf("the replay must be refused once more before the confirmed rejection is acted on, attempts=%v", attempts)
+	}
+	loop.mu.Lock()
+	requeued := len(loop.inflight) == 0 && loop.pending[kernelsingbox.Pair{UserID: 1, NodeID: 7}].Upload == 10 && !loop.trafficUncertain
+	loop.mu.Unlock()
+	if !requeued {
+		t.Fatal("a rejection the panel confirmed must requeue the deltas under a fresh sequence")
+	}
+}
+
+// When the proxy only refused the client's own retry, the next replay reaches
+// the panel, which deduplicates the sequence and ACKs it.
+func TestFlushTrafficLostAckIsSettledByAnAcknowledgedReplay(t *testing.T) {
+	panel := newLostAckPanel()
+	panel.traffic = lostAckStream{seq: 1, storeFirst: true, retryStatus: http.StatusUnprocessableEntity}
+	loop := newLostAckTrafficLoop(t, panel)
+	now := time.Now().UTC()
+
+	loop.flushTraffic(t.Context(), now)
+	loop.flushTraffic(t.Context(), now)
+	if attempts := panel.trafficAttempts(); !reflect.DeepEqual(attempts, []int64{1, 1, 1}) {
+		t.Fatalf("round 2 must replay the same sequence once, attempts=%v", attempts)
+	}
+	if got := panel.storedTrafficRecords(); got != 2 {
+		t.Fatalf("the panel must hold exactly the two original traffic records, got %d", got)
+	}
+	if inflight, pending, _, uncertain := trafficQueueState(loop); inflight != 0 || pending != 0 || uncertain {
+		t.Fatal("an acknowledged replay must settle the batch")
+	}
+}
+
+func TestHeartbeatCarriesConfiguredServerIDAndMismatchCodeIsFatal(t *testing.T) {
+	var sent []map[string]any
+	loop := newHeartbeatTestLoop(t, 4, &agentstate.State{}, map[string]any{
+		"ok": true, "server_id": 4, "server_revision": 1, "heartbeat_interval_seconds": 30,
+	}, func(request map[string]any) { sent = append(sent, request) })
+	if _, err := loop.heartbeatPass(t.Context(), func() {}); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	if got := sent[0]["server_id"]; got != float64(4) {
+		t.Fatalf("heartbeat must declare the configured server_id so the panel can refuse a mismatch before any side effect, got %v", got)
+	}
+
+	// A panel that refuses with the dedicated code must stop the agent
+	// outright instead of being retried like a transient failure.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprint(w, `{"error":{"code":"server_id_mismatch","message":"agent key belongs to server 9 but the agent is configured for server 4"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	misconfigured := newTestLoop(t, client, &stubKernel{}, nil)
+	misconfigured.cfg.AgentKey = "k"
+	misconfigured.cfg.ServerID = 4
+	if err := misconfigured.EnsureIdentity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = misconfigured.heartbeatPass(t.Context(), nil)
+	if err == nil || !strings.Contains(err.Error(), "another server") {
+		t.Fatalf("a server_id_mismatch refusal must be fatal, got %v", err)
 	}
 }

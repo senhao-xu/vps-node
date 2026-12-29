@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -508,6 +510,109 @@ func TestServerAgentKeyLifecycle(t *testing.T) {
 	resp, body = e.do(t, "GET", "/api/servers/99999/agent-key", nil, cookie)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("key read for unknown server must be 404, got %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestServerAgentKeyFirstGenerateNeverOverwrites(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	serverID := e.seedServer(t, "s1")
+
+	// Several first-time generates race (a double click, two admins): exactly
+	// one may create the key and the losers must not replace it.
+	const racers = 6
+	type outcome struct {
+		status int
+		key    string
+		err    error
+	}
+	results := make(chan outcome, racers)
+	var wg sync.WaitGroup
+	for range racers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, err := http.NewRequest("POST", fmt.Sprintf("%s/api/servers/%d/agent-key", e.ts.URL, serverID), nil)
+			if err != nil {
+				results <- outcome{err: err}
+				return
+			}
+			req.AddCookie(cookie)
+			resp, err := e.ts.Client().Do(req)
+			if err != nil {
+				results <- outcome{err: err}
+				return
+			}
+			defer resp.Body.Close()
+			raw, err := io.ReadAll(resp.Body)
+			if err != nil {
+				results <- outcome{err: err}
+				return
+			}
+			var payload struct {
+				AgentKey string `json:"agent_key"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			results <- outcome{status: resp.StatusCode, key: payload.AgentKey}
+		}()
+	}
+	wg.Wait()
+	close(results)
+
+	var winner string
+	created := 0
+	for result := range results {
+		if result.err != nil {
+			t.Fatalf("concurrent generate: %v", result.err)
+		}
+		switch result.status {
+		case http.StatusOK:
+			created++
+			if result.key == "" || (winner != "" && winner != result.key) {
+				t.Fatalf("successful generates must return the same single key, got %q and %q", winner, result.key)
+			}
+			winner = result.key
+		case http.StatusConflict:
+			if result.key != "" {
+				t.Fatalf("a refused generate must not return a key, got %q", result.key)
+			}
+		default:
+			t.Fatalf("unexpected status %d from a first-time generate", result.status)
+		}
+	}
+	if created != 1 || winner == "" {
+		t.Fatalf("exactly one first-time generate must succeed, got %d", created)
+	}
+
+	// The stored key is the winner and still authenticates.
+	resp, body := e.do(t, "GET", fmt.Sprintf("/api/servers/%d/agent-key", serverID), nil, cookie)
+	if resp.StatusCode != http.StatusOK || jsonMap(t, body)["agent_key"] != winner {
+		t.Fatalf("stored key must be the one the winning generate returned: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = e.doAgent(t, "POST", "/api/agent/heartbeat", validHB(), winner); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the winning key must authenticate: %d %s", resp.StatusCode, body)
+	}
+
+	// A later generate (e.g. a UI that mistook a failed read for "no key")
+	// is refused and leaves the live key alone.
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/servers/%d/agent-key", serverID), nil, cookie)
+	if resp.StatusCode != http.StatusConflict || errorCode(t, body) != "conflict" {
+		t.Fatalf("generate over an existing key must be 409 conflict, got %d %s", resp.StatusCode, body)
+	}
+	if resp, body = e.doAgent(t, "POST", "/api/agent/heartbeat", validHB(), winner); resp.StatusCode != http.StatusOK {
+		t.Fatalf("a refused generate must not invalidate the key: %d %s", resp.StatusCode, body)
+	}
+
+	// Only the explicit reset replaces it.
+	resp, body = e.do(t, "POST", fmt.Sprintf("/api/servers/%d/agent-key/reset", serverID), nil, cookie)
+	if resp.StatusCode != http.StatusOK || jsonMap(t, body)["agent_key"] == winner {
+		t.Fatalf("reset must issue a new key: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = e.doAgent(t, "POST", "/api/agent/heartbeat", validHB(), winner); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("the reset key must stop authenticating, got %d %s", resp.StatusCode, body)
+	}
+	if resp, body = e.do(t, "POST", "/api/servers/99999/agent-key/reset", nil, cookie); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("reset for unknown server must be 404, got %d %s", resp.StatusCode, body)
 	}
 }
 

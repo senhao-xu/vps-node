@@ -40,8 +40,13 @@ const selectedUser = computed(
   () => users.value.find((user) => user.id === selectedUserId.value) ?? null,
 )
 
+// Two independent sources, not one getter returning a fresh array: a getter
+// array is a new object on every dependency trigger, so a polled detail that
+// only replaced the node object (same id) would run this reset and wipe the
+// selected user and QR codes. With separate sources Vue compares each value,
+// and the reset runs only when the dialog opens or the node really changes.
 watch(
-  () => [props.open, props.node?.id] as const,
+  [() => props.open, () => props.node?.id],
   ([open]) => {
     shareRequest++
     usersRequest++

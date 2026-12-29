@@ -33,7 +33,7 @@ func TestEmbeddedSingBoxValidatesChainedPayload(t *testing.T) {
 	// Second entry server chains one node at every protocol exit.
 	_, out = env.do("POST", "/api/servers", map[string]string{"name": "ENTRY-02"}, cookie)
 	relayServerID := int64(out["id"].(float64))
-	_, out = env.do("POST", fmt.Sprintf("/api/servers/%d/agent-key", relayServerID), nil, cookie)
+	_, out = env.do("GET", fmt.Sprintf("/api/servers/%d/agent-key", relayServerID), nil, cookie)
 	relayKey, _ := out["agent_key"].(string)
 
 	port := 31000
@@ -104,7 +104,7 @@ func TestEmbeddedSingBoxValidatesExternalExitPayload(t *testing.T) {
 
 	_, out := env.do("POST", "/api/servers", map[string]string{"name": "EXT-ENTRY"}, cookie)
 	entryServerID := int64(out["id"].(float64))
-	_, out = env.do("POST", fmt.Sprintf("/api/servers/%d/agent-key", entryServerID), nil, cookie)
+	_, out = env.do("GET", fmt.Sprintf("/api/servers/%d/agent-key", entryServerID), nil, cookie)
 	entryKey, _ := out["agent_key"].(string)
 
 	_, out = env.do("POST", "/api/custom-nodes", map[string]any{

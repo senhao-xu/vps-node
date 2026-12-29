@@ -334,6 +334,11 @@ func (r *Repo) SetUserNodesAndBump(ctx context.Context, userID int64, nodeIDs []
 				return mapErr(err)
 			}
 		}
+		// Devices on nodes the user just lost must not keep occupying a
+		// device_limit slot until the next agent snapshot.
+		if err := pruneUnauthorizedDevicesExec(ctx, tx, []int64{userID}); err != nil {
+			return err
+		}
 		// Only the added/removed nodes' servers need to resync.
 		return bumpServersOfNodesExec(ctx, tx, changed)
 	})
@@ -412,6 +417,9 @@ func (r *Repo) SetNodeUsersAndBump(ctx context.Context, nodeID int64, userIDs []
 				`INSERT INTO user_nodes (user_id, node_id, created_at) VALUES (?, ?, ?)`, id, nodeID, now); err != nil {
 				return mapErr(err)
 			}
+		}
+		if err := pruneUnauthorizedDevicesExec(ctx, tx, removed); err != nil {
+			return err
 		}
 		return bumpRevisionExec(ctx, tx, serverID)
 	})

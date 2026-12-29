@@ -37,6 +37,8 @@ Every non-2xx response:
 | 403  | `forbidden`       | Not allowed, including cross-site writes  |
 | 404  | `not_found`       | Unknown resource                          |
 | 409  | `conflict`        | Unique constraint, duplicate, stale state |
+| 409  | `agent_key_unreadable` | GET /api/servers/:id/agent-key: a key exists but cannot be revealed |
+| 409  | `server_id_mismatch`   | Heartbeat: the Agent's declared `server_id` is not the key's server |
 | 413  | `payload_too_large` | Request over size limit                 |
 | 422  | `validation`      | Field-level validation failure            |
 | 429  | `rate_limited`    | Too many login or setup attempts          |
@@ -264,7 +266,7 @@ Full-set replacement of **direct** grants (group-inherited grants are untouched)
 { "node_ids": [1, 2, 5] }
 ```
 
-Response `200`: same shape as GET. Idempotent; duplicates in `node_ids` do not create duplicate relations. Unknown `node_id` → `422 validation`. An unchanged save writes and bumps nothing; any change bumps only the servers owning the added or removed nodes.
+Response `200`: same shape as GET. Idempotent; duplicates in `node_ids` do not create duplicate relations. Unknown `node_id` → `422 validation`. An unchanged save writes and bumps nothing; any change bumps only the servers owning the added or removed nodes. Devices the user still holds on a node that just lost its **last** grant path are removed and the user's `online_count` is refreshed in the same transaction (see [User Devices](#get-apiusersiddevices)).
 
 ### GET /api/nodes/:id/users
 
@@ -272,7 +274,7 @@ Response `200`: `{ "user_ids": [1], "group_user_ids": [2], "users": [ ... ] }`. 
 
 ### PUT /api/nodes/:id/users
 
-Node-dimension diff update of **direct** grants: `{ "user_ids": [1, 3] }`. Response `200`: same shape as GET.
+Node-dimension diff update of **direct** grants: `{ "user_ids": [1, 3] }`. Response `200`: same shape as GET. Users removed from the node lose their device rows on it in the same transaction unless a group still grants it (see [User Devices](#get-apiusersiddevices)).
 
 ## Permission Groups
 
@@ -320,11 +322,11 @@ Response `200`: `GroupDTO`.
 
 ### PUT /api/groups/:id
 
-Full update with the same body as create. `node_ids` and `custom_node_ids` must be present in the body (pass `[]` to clear); an omitted field is `400 invalid_request`, matching the other full-set authorization PUTs. `custom_node_entries` stays optional: omitting it clears every entry whitelist (each granted source then means "all entries"), while the grant sets themselves are replaced as usual. The traffic-template fields are part of the full body (`0`/`none` when omitted). If the group has members, every server owning an added or removed **node** gets its revision bumped atomically — entry whitelist changes never bump, while a **traffic-template change** re-materializes every `traffic_source=group` member in the same transaction and bumps the servers of members whose quota-depletion state flipped. Response `200`: `GroupDTO`.
+Full update with the same body as create. `node_ids` and `custom_node_ids` must be present in the body (pass `[]` to clear); an omitted field is `400 invalid_request`, matching the other full-set authorization PUTs. `custom_node_entries` stays optional: omitting it clears every entry whitelist (each granted source then means "all entries"), while the grant sets themselves are replaced as usual. The traffic-template fields are part of the full body (`0`/`none` when omitted). If the group has members, every server owning an added or removed **node** gets its revision bumped atomically — entry whitelist changes never bump, while a **traffic-template change** re-materializes every `traffic_source=group` member in the same transaction and bumps the servers of members whose quota-depletion state flipped. Removing a **node** also drops, in the same transaction, members' device rows on it that no other grant path covers (see [User Devices](#get-apiusersiddevices)). Response `200`: `GroupDTO`.
 
 ### DELETE /api/groups/:id
 
-Response `204`. Deletes the group (cascading grants and memberships); if it had members, bumps the revisions of servers owning its nodes. Direct per-user grants are untouched.
+Response `204`. Deletes the group (cascading grants and memberships); if it had members, bumps the revisions of servers owning its nodes. Direct per-user grants are untouched. Devices of former members on nodes that no longer have any grant path for them are removed in the same transaction (see [User Devices](#get-apiusersiddevices)).
 
 ### GET /api/groups/:id/users
 
@@ -332,7 +334,7 @@ Response `200`: `{ "user_ids": [1, 2], "users": [ UserDTO, ... ] }`.
 
 ### PUT /api/groups/:id/users
 
-Group-dimension diff update: `{ "user_ids": [1, 2] }`. Unknown `user_id` → `422 validation`. A user that still belongs to another group cannot be added here (one group per user) → `409 conflict`. Removed members following the group template (`traffic_source=group`) roll back to the defaults in the same transaction. If membership changed, bumps revisions of servers owning the group's nodes. Response `200`: same shape as GET.
+Group-dimension diff update: `{ "user_ids": [1, 2] }`. Unknown `user_id` → `422 validation`. A user that still belongs to another group cannot be added here (one group per user) → `409 conflict`. Removed members following the group template (`traffic_source=group`) roll back to the defaults in the same transaction, and their device rows on nodes they no longer reach are removed (see [User Devices](#get-apiusersiddevices)). If membership changed, bumps revisions of servers owning the group's nodes. Response `200`: same shape as GET.
 
 ### GET /api/users/:id/groups
 
@@ -340,7 +342,7 @@ Response `200`: `{ "group_ids": [1], "groups": [ GroupDTO, ... ] }` (at most one
 
 ### PUT /api/users/:id/groups
 
-User-dimension full replacement: `{ "group_ids": [1] }` — a user belongs to **at most one** permission group; more than one entry → `422 validation`. Unknown `group_id` → `422 validation`; unknown user → `404 not_found` (checked first). Bumps revisions of the servers owning nodes granted by the groups whose membership actually changed (custom-node-only groups never bump). No-op saves write nothing. A `traffic_source=group` user re-materializes the new group's template on switch, or rolls back to the defaults (`0`/`none`/`custom`) when leaving without a replacement. Response `200`: same shape as GET.
+User-dimension full replacement: `{ "group_ids": [1] }` — a user belongs to **at most one** permission group; more than one entry → `422 validation`. Unknown `group_id` → `422 validation`; unknown user → `404 not_found` (checked first). Bumps revisions of the servers owning nodes granted by the groups whose membership actually changed (custom-node-only groups never bump). No-op saves write nothing. A `traffic_source=group` user re-materializes the new group's template on switch, or rolls back to the defaults (`0`/`none`/`custom`) when leaving without a replacement. Devices the user keeps on nodes no longer granted by any path are removed in the same transaction (see [User Devices](#get-apiusersiddevices)). Response `200`: same shape as GET.
 
 ## User Devices / Traffic / Visits
 
@@ -353,6 +355,8 @@ Response `200`:
 ```
 
 Rows are the current source IPs a user is connected from per `(user, node)`, as last reported by agents. Updated Agents report `online` separately for each `(user, node, IP)`. Older Agents report one count per user/node pair, repeated across its IPs. `online_count` on the user DTO equals the number of **distinct** source IPs across these rows, so one client IP connected through several nodes counts once.
+
+Revocation is immediate: whenever a change to direct grants, group nodes or group memberships leaves a user without any grant path (`direct ∪ group`) to a node they hold a device row on, the panel deletes that row and refreshes the user's `online_count` in the same transaction as the grant change. The device therefore stops counting against `device_limit` and disappears from other servers' `peer_device_ips` without waiting for the next agent snapshot. Rows the user still reaches through another path (a second direct grant or the group) are kept; node disable/deletion and server disable/deletion clear their rows as before.
 
 ### GET /api/users/:id/traffic
 
@@ -506,7 +510,7 @@ Server creation and updates accept `hy2_backend` with values `auto` (default), `
 
 All inventory fields are optional. Empty IP, IPv6 and region mean unspecified; zero traffic limit means unlimited; empty expiry means no expiry. Price is stored in minor currency units. `billing_cycle` is one of `monthly`, `quarterly`, `semiannual`, `yearly`, or `one_time`. `traffic_accounting` is `max` or `sum`, and `traffic_reset_day` is `1..31` with short months clamped to their last day. `traffic_used_bytes` is a read-only lifetime counter. Monthly fields are computed from durable daily totals in the active UTC billing window. Detailed traffic retention and row caps do not reduce these totals. Upgrade backfills available history; traffic already purged before the upgrade cannot be recovered. Lists are ordered by `sort_order`, then id. `public_visible` controls inclusion on the public page and `offline_notify` opts the server into configured offline notifications. `last_apply_error` is the most recent config-apply failure message reported by the agent's heartbeat; empty string means the last apply succeeded.
 
-Response `201`: server DTO plus `agent_key`, the plaintext Agent Key issued automatically on creation. `status` starts as `active`. The key uses the same mechanism as `POST /api/servers/:id/agent-key` and can be read back via `GET /api/servers/:id/agent-key`. No server revision is bumped (identity is not runtime config).
+Response `201`: server DTO plus `agent_key`, the plaintext Agent Key issued automatically on creation. `status` starts as `active`. The key uses the same mechanism as `POST /api/servers/:id/agent-key/reset` and can be read back via `GET /api/servers/:id/agent-key`. No server revision is bumped (identity is not runtime config).
 
 ### PUT /api/servers/order
 
@@ -548,11 +552,22 @@ Response `200`: `{}`. Panel marks the server deleted, removes agent, nodes, `use
 
 ### GET /api/servers/:id/agent-key
 
-Returns the long-lived Agent Key of the server. Response `200`: `{ "agent_key": "<plaintext>" }`. The key is stored as a SHA-256 hash for authentication and encrypted with the panel `app_key` for reveal. Returns `409 conflict` when the key cannot be decrypted or the server has no agent binding. Reading never rotates the key. `404 not_found` when the server does not exist.
+Returns the long-lived Agent Key of the server. Response `200`: `{ "agent_key": "<plaintext>" }`. The key is stored as a SHA-256 hash for authentication and encrypted with the panel `app_key` for reveal. Reading never rotates the key. Two `409` responses are distinguished by code, because they call for different actions:
+
+- `409 conflict` — the server has no agent binding yet. This is the **only** response that means "no key"; a client may offer a first-time generate.
+- `409 agent_key_unreadable` — a key exists (it keeps authenticating) but cannot be decrypted for display. Only a reset replaces it; a first-time generate is refused with `409 conflict`.
+
+Any other failure (`5xx`, transport error) says nothing about whether a key exists and must not be treated as "no key". `404 not_found` when the server does not exist.
 
 ### POST /api/servers/:id/agent-key
 
-Generates or resets the server's Agent Key. Response `200`: `{ "agent_key": "<plaintext>" }`. The previous key is invalid immediately, so the node's agent config must be updated after a reset. No server revision is bumped (identity is not runtime config).
+Issues the server's **first** Agent Key. No request body. Response `200`: `{ "agent_key": "<plaintext>" }`. If the server already holds a key the panel answers `409 conflict` and keeps it: this endpoint never replaces a live key, so a client that could not read the key (or two concurrent first-time generates) cannot invalidate a running Agent. The existence check is part of the write, so concurrent calls succeed exactly once. No server revision is bumped (identity is not runtime config). `404 not_found` when the server does not exist.
+
+### POST /api/servers/:id/agent-key/reset
+
+Replaces the server's Agent Key, issuing the first one when none exists. No request body. Response `200`: `{ "agent_key": "<plaintext>" }`. The previous key is invalid immediately, so the Agent's config must be updated after a reset; clients confirm the action explicitly. The panel also drops the in-memory reports (live sessions, hopping, update progress) of the Agent that used the old key. No server revision is bumped. `404 not_found` when the server does not exist.
+
+Clients that predate the reset endpoint called `POST /api/servers/:id/agent-key` to reset; against this panel such a call is refused with `409 conflict` and the existing key stays valid. Panels from before the split answered plain `409 conflict` for an undecryptable key as well; they still expose the server's `agent` row whenever a key exists, so a client can treat "409 conflict without an agent row" as the only sign that no key was generated.
 
 ### POST /api/servers/:id/public-ip/refresh
 
@@ -1225,8 +1240,10 @@ Production traffic must use HTTPS with certificate verification.
 ## POST /api/agent/heartbeat
 
 ```json
-{ "version": "1.0.0", "digest": "<64 hex characters>", "cpu_percent": 23, "memory_percent": 52, "disk_percent": 41, "uptime_seconds": 123456, "last_apply_error": "", "public_ip": "", "public_ipv6": "", "public_ipv6_probe_failed": false, "public_ip_refreshed": false }
+{ "version": "1.0.0", "digest": "<64 hex characters>", "server_id": 1, "cpu_percent": 23, "memory_percent": 52, "disk_percent": 41, "uptime_seconds": 123456, "last_apply_error": "", "public_ip": "", "public_ipv6": "", "public_ipv6_probe_failed": false, "public_ip_refreshed": false }
 ```
+
+`server_id` is an optional extension field carrying the server the Agent is configured to serve. It never selects the server — the key does — but when it disagrees with the key's server the Agent is running with another server's key, and the panel answers `409 server_id_mismatch` **before recording anything**: no `last_seen_at`, metrics, version, observed addresses, live session or hopping report of the key's server move. Updated Agents declare the field and treat the code as fatal (they exit instead of retrying); Agents that predate it omit the field and are accepted as before, still checking the response's `server_id` on their side. Older panels ignore the field.
 
 `digest` is an optional extension field: the SHA-256 digest of the Agent code the binary was built from (`deploy/agent-digest.sh`, injected at build time). It identifies Agent code independently of the version string, so the panel can tell an Agent that merely carries another build version from one that runs other code. Missing, malformed or non-hex values count as not reported and fall back to comparing `version` with the panel build version; older panels ignore the field.
 
@@ -1248,7 +1265,7 @@ Response `200`:
 
 `expected_agent_digest` is an optional extension field with the Agent code digest of the panel build (empty on builds without one). Agents that know their own `digest` log a warning only when the two differ — not merely because `panel_version` differs from their version, which is the normal state of an Agent image that was not rebuilt for a panel-only release. Without it, or without their own digest, they fall back to comparing versions. Older agents ignore the field.
 
-At startup the agent waits for a successful heartbeat before fetching configuration. It verifies that the credential-derived `server_id` matches its configured ID and exits on mismatch. The panel returns the highest sequence number for each stream in `traffic_seq`, `device_seq` and `visit_seq`. The agent adopts `max(local, resume)` so a restarted agent resumes above every recorded sequence.
+At startup the agent waits for a successful heartbeat before fetching configuration. It declares its configured ID as `server_id` and the panel refuses a mismatch up front (`409 server_id_mismatch`); against an older panel the agent still verifies that the credential-derived `server_id` in the response matches its configured ID, and exits on mismatch. The panel returns the highest sequence number for each stream in `traffic_seq`, `device_seq` and `visit_seq`. The agent adopts `max(local, resume)` so a restarted agent resumes above every recorded sequence.
 
 `refresh_public_ip` is an optional extension field: it is present (as `true`) only while an administrator has queued an on-demand public IP refresh for this server (see [POST /api/servers/:id/public-ip/refresh](#post-apiserversidpublic-iprefresh)). The agent drops its cached public IPv4 / IPv6 probe results, re-probes both families and sends an immediate heartbeat carrying the new addresses and `public_ip_refreshed: true`. Each queued request is delivered exactly once and removed with this response. Agents that do not know the field ignore it, and their heartbeat is unaffected.
 
@@ -1372,6 +1389,8 @@ Response `200`:
 
 A snapshot larger than the per-request cap may be split into several requests provided every request carries the same `recorded_at`; a batch with a later `recorded_at` prunes devices absent from the new snapshot. Updated Agents send one source address in `ips` per entry and its own connection count in `online`. Legacy multi-IP entries store their shared count on each IP row. Duplicate `batch_seq` is a no-op returning the original count. `devices` in the response is the number of `(user, node, ip)` rows inserted or refreshed by that batch.
 
+A snapshot for a **disabled** server never restores device rows or `online_count`: disabling a server clears both, and a report that was already in flight (or sent by an Agent that has not applied the stop yet) is recorded as a batch marker, with `devices: 0`, and may still advance `last_online_at`. The status is read inside the write transaction, so the check serializes with the disable.
+
 ## POST /api/agent/visits
 
 Idempotent visited-sites batch for the agent's server. Body:
@@ -1405,6 +1424,8 @@ Response `200`:
 A duplicate `batch_seq` returns the previously accepted count without re-storing; `visit_records`, the `visit_daily_domains` daily aggregate (hits, upload, and download byte accumulation), and the `visit_batches` marker are written in one transaction.
 
 The agent splits oversized visit batches (`413`) and batches rejected for invalid records (`422 validation`) to isolate individual failures. For endpoint errors such as `401`, `403` or `404`, it keeps the batch in memory and retries the same payload and sequence number on the next reporting cycle.
+
+A split (or a traffic re-queue) is only safe when the panel certainly did not store the rejected sequence. Once any attempt of a batch failed with an unknown outcome (lost ACK, transport failure, `5xx`) — whether in the current reporting cycle, an earlier one, or the client's own automatic retry — the batch is *uncertain*: the panel may already hold it under that sequence. The agent keeps replaying the same sequence (idempotent; an acknowledged replay settles it), but a `413`/`422` for such a batch — e.g. from an intermediary proxy — is not acted on. Only a heartbeat **started after** the uncertainty counts as confirmation: its `visit_seq` / `traffic_seq` at or above the batch's sequence means the panel stored it (the replay is dropped); below it the rejection is real and the batch is split / its deltas re-queued as usual. A heartbeat that started earlier is never used, because it may have read its sequence before the panel committed the batch. Endpoint errors (`401`, `403`, `404`) keep their plain frozen-replay behaviour.
 
 ## GET /api/agent/detections/pending
 
@@ -1460,7 +1481,7 @@ Response `200`:
 
 # Ownership Rules (binding for all stages)
 
-1. Agent `server_id` is derived exclusively from the agent key. Body-supplied `server_id` values are ignored for authorization.
+1. Agent `server_id` is derived exclusively from the agent key. Body-supplied `server_id` values never affect authorization; the heartbeat's declared `server_id` is only compared against the key's server to refuse a misconfigured Agent before it records anything (`409 server_id_mismatch`).
 2. Every `user_id` or `node_id` referenced in an agent payload is validated to belong to the agent's server; violations reject the whole batch atomically.
 3. Admin endpoints require an admin session; agent endpoints require an agent bearer key. Neither accepts the other's credentials.
 4. Plaintext secrets (user token, protocol secrets) appear in responses only once, at creation/rotation; thereafter only hashes or ciphertext are stored and never returned or logged. The Agent Key is the exception: it is stored hashed (`key_hash`) and encrypted (`key_enc`) for authentication and admin reveal, and is only returned by the agent-key endpoints.

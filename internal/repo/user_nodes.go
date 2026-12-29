@@ -20,7 +20,7 @@ func (r *Repo) SetUserNodes(ctx context.Context, userID int64, nodeIDs []int64) 
 				return mapErr(err)
 			}
 		}
-		return nil
+		return pruneUnauthorizedDevicesExec(ctx, tx, []int64{userID})
 	})
 	if err != nil {
 		return err
@@ -41,10 +41,17 @@ func (r *Repo) AuthorizeUserNode(ctx context.Context, userID, nodeID int64) erro
 	return nil
 }
 
+// RevokeUserNode removes one direct grant and, in the same transaction, the
+// user's devices on that node unless another grant path still covers it.
 func (r *Repo) RevokeUserNode(ctx context.Context, userID, nodeID int64) error {
-	_, err := r.DB.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ? AND node_id = ?`, userID, nodeID)
+	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ? AND node_id = ?`, userID, nodeID); err != nil {
+			return mapErr(err)
+		}
+		return pruneUnauthorizedDevicesExec(ctx, tx, []int64{userID})
+	})
 	if err != nil {
-		return mapErr(err)
+		return err
 	}
 	BumpContentEpoch()
 	return nil

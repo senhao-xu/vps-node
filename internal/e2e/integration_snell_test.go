@@ -49,7 +49,7 @@ func TestEmbeddedSingBoxRuntimeStartsSnellChain(t *testing.T) {
 
 	_, out := env.do("POST", "/api/servers", map[string]string{"name": "SNELL-EXIT"}, admin)
 	exitServerID := int64(out["id"].(float64))
-	_, out = env.do("POST", fmt.Sprintf("/api/servers/%d/agent-key", exitServerID), nil, admin)
+	_, out = env.do("GET", fmt.Sprintf("/api/servers/%d/agent-key", exitServerID), nil, admin)
 	exitKey, _ := out["agent_key"].(string)
 
 	_, out = env.do("POST", "/api/nodes", map[string]any{
@@ -74,7 +74,7 @@ func TestEmbeddedSingBoxRuntimeStartsSnellChain(t *testing.T) {
 
 	_, out = env.do("POST", "/api/servers", map[string]string{"name": "SNELL-ENTRY"}, admin)
 	entryServerID := int64(out["id"].(float64))
-	_, out = env.do("POST", fmt.Sprintf("/api/servers/%d/agent-key", entryServerID), nil, admin)
+	_, out = env.do("GET", fmt.Sprintf("/api/servers/%d/agent-key", entryServerID), nil, admin)
 	entryKey, _ := out["agent_key"].(string)
 
 	resp, created := env.do("POST", "/api/nodes", map[string]any{
@@ -106,7 +106,7 @@ func TestEmbeddedSingBoxRuntimeStartsExternalSnellExit(t *testing.T) {
 
 	_, out := env.do("POST", "/api/servers", map[string]string{"name": "SNELL-EXT-ENTRY"}, admin)
 	entryServerID := int64(out["id"].(float64))
-	_, out = env.do("POST", fmt.Sprintf("/api/servers/%d/agent-key", entryServerID), nil, admin)
+	_, out = env.do("GET", fmt.Sprintf("/api/servers/%d/agent-key", entryServerID), nil, admin)
 	entryKey, _ := out["agent_key"].(string)
 
 	clashYAML := "proxies:\n  - name: EXT-SNELL\n    type: snell\n    server: 203.0.113.55\n    port: 34002\n" +

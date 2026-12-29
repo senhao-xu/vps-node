@@ -122,12 +122,7 @@ func (h *Handler) handleServerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	key, err := adminauth.NewToken()
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	keyEnc, err := secrets.Encrypt(h.appKey, []byte(key))
+	key, keyEnc, err := h.newAgentKeyMaterial()
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -490,12 +485,19 @@ func (h *Handler) handleServerAgentKeyGet(w http.ResponseWriter, r *http.Request
 	}
 	plain, err := secrets.Decrypt(h.appKey, agent.KeyEnc)
 	if err != nil {
-		writeErr(w, errConflict("agent key cannot be decrypted; reset it first"))
+		// A key exists (authentication still works) but cannot be revealed.
+		// The distinct code lets the UI offer a reset instead of a first-time
+		// generate, which the panel would refuse anyway.
+		writeErr(w, &apiError{Status: http.StatusConflict, Code: "agent_key_unreadable", Message: "agent key cannot be decrypted; reset it first"})
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"agent_key": string(plain)})
 }
 
+// handleServerAgentKeyGenerate issues the server's first Agent Key. A server
+// that already holds one answers 409 and keeps it: replacing a live key is an
+// explicit reset. The existence check lives inside the INSERT, so concurrent
+// first-time generates cannot overwrite each other or an existing key.
 func (h *Handler) handleServerAgentKeyGenerate(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -506,12 +508,38 @@ func (h *Handler) handleServerAgentKeyGenerate(w http.ResponseWriter, r *http.Re
 		writeErr(w, err)
 		return
 	}
-	key, err := adminauth.NewToken()
+	key, keyEnc, err := h.newAgentKeyMaterial()
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	keyEnc, err := secrets.Encrypt(h.appKey, []byte(key))
+	created, err := h.repo.CreateAgentKeyIfAbsent(r.Context(), id, adminauth.HashToken(key), keyEnc)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !created {
+		writeErr(w, errConflict("agent key already exists; reset it instead"))
+		return
+	}
+	h.forgetAgentReports(id)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"agent_key": key})
+}
+
+// handleServerAgentKeyReset replaces the server's Agent Key (or issues the
+// first one when none exists). The previous key stops authenticating
+// immediately, so the panel also drops every in-memory report it produced.
+func (h *Handler) handleServerAgentKeyReset(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if _, err := h.repo.GetServer(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	key, keyEnc, err := h.newAgentKeyMaterial()
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -520,11 +548,31 @@ func (h *Handler) handleServerAgentKeyGenerate(w http.ResponseWriter, r *http.Re
 		writeErr(w, err)
 		return
 	}
-	h.configReports.forget(id)
-	h.live.forget(id)
-	h.agentUpdates.forget(id)
-	h.hopping.set(id, nil)
+	h.forgetAgentReports(id)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"agent_key": key})
+}
+
+// newAgentKeyMaterial returns a fresh plaintext Agent Key and its form for
+// storage at rest (encrypted with the panel app key).
+func (h *Handler) newAgentKeyMaterial() (string, []byte, error) {
+	key, err := adminauth.NewToken()
+	if err != nil {
+		return "", nil, err
+	}
+	keyEnc, err := secrets.Encrypt(h.appKey, []byte(key))
+	if err != nil {
+		return "", nil, err
+	}
+	return key, keyEnc, nil
+}
+
+// forgetAgentReports drops the in-memory state reported by the Agent that
+// authenticated with a key the panel is replacing; the next Agent starts clean.
+func (h *Handler) forgetAgentReports(serverID int64) {
+	h.configReports.forget(serverID)
+	h.live.forget(serverID)
+	h.agentUpdates.forget(serverID)
+	h.hopping.set(serverID, nil)
 }
 
 var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)

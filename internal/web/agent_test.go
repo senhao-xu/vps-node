@@ -16,11 +16,14 @@ func (e *testEnv) doAgent(t *testing.T, method, path string, body any, token str
 	return e.doWithHeader(t, method, path, body, "Authorization", "Bearer "+token)
 }
 
+// agentKey issues (or, when one exists, resets) the server's Agent Key over
+// the explicit reset endpoint and returns the plaintext. First-time generation
+// is covered by TestServerAgentKeyFirstGenerateNeverOverwrites.
 func (e *testEnv) agentKey(t *testing.T, cookie *http.Cookie, serverID int64) string {
 	t.Helper()
-	resp, body := e.do(t, "POST", fmt.Sprintf("/api/servers/%d/agent-key", serverID), nil, cookie)
+	resp, body := e.do(t, "POST", fmt.Sprintf("/api/servers/%d/agent-key/reset", serverID), nil, cookie)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("agent-key generate: %d %s", resp.StatusCode, body)
+		t.Fatalf("agent-key reset: %d %s", resp.StatusCode, body)
 	}
 	key, _ := jsonMap(t, body)["agent_key"].(string)
 	if key == "" {
@@ -78,19 +81,25 @@ func TestAgentKeyGetConflictsWithoutStoredKey(t *testing.T) {
 	cookie := e.login(t)
 	serverID := e.seedServer(t, "s1")
 	key := e.agentKey(t, cookie, serverID)
+	// The reveal fails with a code of its own so the UI can tell "a key exists
+	// but cannot be shown" (offer a reset) from "no key yet" (offer generate).
 	for _, ciphertext := range [][]byte{nil, []byte("invalid")} {
 		if _, err := e.db.Exec(`UPDATE agents SET key_enc = ? WHERE server_id = ?`, ciphertext, serverID); err != nil {
 			t.Fatal(err)
 		}
 		resp, body := e.do(t, "GET", fmt.Sprintf("/api/servers/%d/agent-key", serverID), nil, cookie)
-		if resp.StatusCode != http.StatusConflict || errorCode(t, body) != "conflict" {
-			t.Fatalf("unreadable key must be 409, got %d %s", resp.StatusCode, body)
+		if resp.StatusCode != http.StatusConflict || errorCode(t, body) != "agent_key_unreadable" {
+			t.Fatalf("unreadable key must be 409 agent_key_unreadable, got %d %s", resp.StatusCode, body)
 		}
 		assertNoSecrets(t, body, key)
 		resp, body = e.doAgent(t, "POST", "/api/agent/heartbeat", validHB(), key)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("failed key lookup changed authentication: %d %s", resp.StatusCode, body)
 		}
+	}
+	// Only the explicit reset replaces the unreadable key.
+	if reset := e.agentKey(t, cookie, serverID); reset == key {
+		t.Fatal("reset must issue a new key")
 	}
 }
 
@@ -662,6 +671,77 @@ func agentUserByUUID(t *testing.T, m map[string]any, uuid string) map[string]any
 
 func validHB() map[string]any {
 	return map[string]any{"version": "1.0.0", "cpu_percent": 1.0, "memory_percent": 1.0, "disk_percent": 1.0, "uptime_seconds": 1}
+}
+
+// An Agent configured for server A but carrying server B's valid key must be
+// refused before the heartbeat records anything for B: no liveness, metrics,
+// version, observed address or live session may move.
+func TestHeartbeatRejectsMismatchedServerIDBeforeAnySideEffect(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	ctx := context.Background()
+	serverA := e.seedServer(t, "a")
+	serverB := e.seedServer(t, "b")
+	keyB := e.agentKey(t, cookie, serverB)
+
+	before, err := e.repo.GetServer(ctx, serverB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb := validHB()
+	hb["version"] = "9.9.9-misconfigured"
+	hb["public_ip"] = "203.0.113.9"
+	hb["server_id"] = serverA
+	resp, body := e.doAgent(t, "POST", "/api/agent/heartbeat", hb, keyB)
+	if resp.StatusCode != http.StatusConflict || errorCode(t, body) != "server_id_mismatch" {
+		t.Fatalf("mismatched server_id must be 409 server_id_mismatch, got %d %s", resp.StatusCode, body)
+	}
+	after, err := e.repo.GetServer(ctx, serverB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LastSeenAt != nil || after.AgentVersion != "" || after.ObservedIP != "" ||
+		after.CPUPercent != before.CPUPercent || after.UptimeSeconds != before.UptimeSeconds {
+		t.Fatalf("a refused heartbeat must not write anything, got last_seen=%v version=%q observed_ip=%q cpu=%v uptime=%d",
+			after.LastSeenAt, after.AgentVersion, after.ObservedIP, after.CPUPercent, after.UptimeSeconds)
+	}
+	resp, body = e.do(t, "GET", fmt.Sprintf("/api/servers/%d", serverB), nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("server detail: %d %s", resp.StatusCode, body)
+	}
+	agent, _ := jsonMap(t, body)["agent"].(map[string]any)
+	if agent == nil || agent["version"] != "" || agent["last_seen_at"] != nil || agent["connected_at"] != nil {
+		t.Fatalf("a refused heartbeat must not start an agent session, got agent=%v", agent)
+	}
+
+	// The Agent's own key with the matching server_id is recorded as before.
+	hb["server_id"] = serverB
+	if resp, body = e.doAgent(t, "POST", "/api/agent/heartbeat", hb, keyB); resp.StatusCode != http.StatusOK {
+		t.Fatalf("matching server_id must be accepted, got %d %s", resp.StatusCode, body)
+	}
+	after, err = e.repo.GetServer(ctx, serverB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LastSeenAt == nil || after.AgentVersion != "9.9.9-misconfigured" || after.ObservedIP != "203.0.113.9" {
+		t.Fatalf("accepted heartbeat must be recorded, got last_seen=%v version=%q observed_ip=%q",
+			after.LastSeenAt, after.AgentVersion, after.ObservedIP)
+	}
+
+	// Agents that predate the field omit it and are accepted unchanged.
+	delete(hb, "server_id")
+	if resp, body = e.doAgent(t, "POST", "/api/agent/heartbeat", hb, keyB); resp.StatusCode != http.StatusOK {
+		t.Fatalf("a heartbeat without server_id must stay accepted, got %d %s", resp.StatusCode, body)
+	}
+	// The field is informational only: it never selects the server.
+	hb["server_id"] = serverA
+	hb["public_ip"] = "198.51.100.7"
+	if resp, body = e.doAgent(t, "POST", "/api/agent/heartbeat", hb, keyB); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("a mismatching server_id must never be honoured, got %d %s", resp.StatusCode, body)
+	}
+	if serverAAfter, err := e.repo.GetServer(ctx, serverA); err != nil || serverAAfter.LastSeenAt != nil || serverAAfter.ObservedIP != "" {
+		t.Fatalf("the configured server must stay untouched, got last_seen=%v observed_ip=%q err=%v", serverAAfter.LastSeenAt, serverAAfter.ObservedIP, err)
+	}
 }
 
 func TestAgentTrafficIngestion(t *testing.T) {

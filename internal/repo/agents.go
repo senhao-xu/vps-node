@@ -46,6 +46,25 @@ func (r *Repo) GetAgentByServerID(ctx context.Context, serverID int64) (Agent, e
 	return scanAgent(row.Scan)
 }
 
+// CreateAgentKeyIfAbsent issues a server's first Agent Key. The single
+// INSERT ... ON CONFLICT DO NOTHING statement decides atomically whether the
+// key is written, so two concurrent first-time generates cannot both succeed
+// and neither can replace a key that already exists. It reports false when the
+// server already holds a key.
+func (r *Repo) CreateAgentKeyIfAbsent(ctx context.Context, serverID int64, keyHash string, keyEnc []byte) (bool, error) {
+	res, err := r.DB.ExecContext(ctx,
+		`INSERT INTO agents (server_id, key_hash, key_enc, version, created_at, updated_at) VALUES (?, ?, ?, '', ?, ?)
+		 ON CONFLICT (server_id) DO NOTHING`,
+		serverID, keyHash, keyEnc, nowUnix(), nowUnix())
+	if err != nil {
+		return false, mapErr(err)
+	}
+	return rowsAffected(res) == 1, nil
+}
+
+// UpsertAgentKey replaces a server's Agent Key, creating it when none exists.
+// The previous key stops authenticating immediately; callers that must not
+// overwrite an existing key use CreateAgentKeyIfAbsent instead.
 func (r *Repo) UpsertAgentKey(ctx context.Context, serverID int64, keyHash string, keyEnc []byte) error {
 	_, err := r.DB.ExecContext(ctx,
 		`INSERT INTO agents (server_id, key_hash, key_enc, version, created_at, updated_at) VALUES (?, ?, ?, '', ?, ?)

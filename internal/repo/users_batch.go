@@ -280,6 +280,7 @@ func (r *Repo) BatchSetUserGroupAndBump(ctx context.Context, ids []int64, groupI
 		bumpServerSet := map[int64]bool{}
 		changedGroupsSet := map[int64]bool{}
 		templateBumpUsers := []int64{}
+		membershipChanged := []int64{}
 		for _, userID := range existing {
 			user, err := getUserExec(ctx, tx, userID)
 			if err != nil {
@@ -295,6 +296,7 @@ func (r *Repo) BatchSetUserGroupAndBump(ctx context.Context, ids []int64, groupI
 			}
 			mutated = true
 			updated++
+			membershipChanged = append(membershipChanged, userID)
 			for _, gid := range changed {
 				changedGroupsSet[gid] = true
 			}
@@ -322,6 +324,11 @@ func (r *Repo) BatchSetUserGroupAndBump(ctx context.Context, ids []int64, groupI
 					templateBumpUsers = append(templateBumpUsers, userID)
 				}
 			}
+		}
+		// Users whose membership changed may have lost their only grant to a
+		// node they are connected through; free those device slots now.
+		if err := pruneUnauthorizedDevicesExec(ctx, tx, membershipChanged); err != nil {
+			return err
 		}
 		if len(templateBumpUsers) > 0 {
 			userServers, err := listServerIDsByUsersExec(ctx, tx, templateBumpUsers)

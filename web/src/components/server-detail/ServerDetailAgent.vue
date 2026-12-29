@@ -7,6 +7,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { useToastStore } from '@/stores/toast'
 import type { InstallTab } from '@/components/server-detail/types'
+import type { AgentKeyStatus } from '@/composables/useServerDetailData'
 import { useCopyFeedback } from '@/utils/clipboard'
 import { formatDateTime, formatRelative } from '@/utils/format'
 import { binaryInstallCommand, binaryUninstallCommand, dockerInstallCommand, dockerUninstallCommand } from '@/utils/installCommands'
@@ -15,14 +16,18 @@ import { sameAgentCodeDifferentVersion, serverStatusInfo, VERSION_MISMATCH_HINT 
 const props = defineProps<{
   server: ServerDetail
   agentKey: string
-  agentKeyLoading: boolean
   agentKeyError: string
+  // Drives which actions are offered. "Generate" appears only for `missing`
+  // (the panel said there is no key); while loading, or after a failed /
+  // unreadable read, the key may exist and only a confirmed reset may replace it.
+  agentKeyStatus: AgentKeyStatus
   generatingAgentKey: boolean
 }>()
 
 defineEmits<{
   (e: 'generate'): void
   (e: 'request-reset'): void
+  (e: 'retry-load'): void
   (e: 'dismiss-key-error'): void
 }>()
 const toast = useToastStore()
@@ -62,6 +67,11 @@ const activeUninstallCommand = computed(() =>
 // 由面板按 Agent 代码摘要判定；版本号不同但代码一致（Agent 镜像未随面板重建）时不算
 const agentVersionMismatch = computed(() => props.server.agent_outdated)
 const sameCodeOtherBuild = computed(() => sameAgentCodeDifferentVersion(props.server))
+
+// A revealed key is the only state that shows the key itself; everything else
+// is keyed off the status, never off "agentKey happens to be empty".
+const hasKey = computed(() => props.agentKeyStatus === 'ready' && props.agentKey !== '')
+const keyPending = computed(() => props.agentKeyStatus === 'idle' || props.agentKeyStatus === 'loading')
 
 async function copyInstallCommand() {
   await copyCmd(activeInstallCommand.value)
@@ -177,40 +187,68 @@ async function copyAgentKey() {
         <div class="key-copy">
           <strong>Agent Key</strong>
           <span
-            v-if="agentKey"
+            v-if="hasKey"
             class="mono key-val"
           >{{ agentKey }}</span>
-          <span v-else-if="agentKeyLoading">正在读取 Agent Key…</span>
-          <span v-else>尚未生成；重置会使旧 Key 立即失效</span>
+          <span v-else-if="keyPending">正在读取 Agent Key…</span>
+          <span v-else-if="agentKeyStatus === 'missing'">尚未生成；生成后请在目标 VPS 上运行安装命令</span>
+          <span v-else>暂时无法读取，不能确定是否已生成；请重试</span>
         </div>
         <div class="key-acts">
+          <template v-if="hasKey">
+            <button
+              type="button"
+              class="btn secondary small"
+              @click="copyAgentKey"
+            >
+              <Copy :size="13" />
+              {{ keyCopied ? '已复制' : '复制' }}
+            </button>
+            <button
+              type="button"
+              class="btn secondary small"
+              :disabled="generatingAgentKey"
+              @click="$emit('request-reset')"
+            >
+              <RefreshCw :size="13" />
+              重置
+            </button>
+          </template>
           <button
-            v-if="agentKey"
-            type="button"
-            class="btn secondary small"
-            @click="copyAgentKey"
-          >
-            <Copy :size="13" />
-            {{ keyCopied ? '已复制' : '复制' }}
-          </button>
-          <button
-            v-if="agentKey"
-            type="button"
-            class="btn secondary small"
-            :disabled="generatingAgentKey"
-            @click="$emit('request-reset')"
-          >
-            <RefreshCw :size="13" />
-            重置
-          </button>
-          <button
-            v-else
+            v-else-if="agentKeyStatus === 'missing'"
             type="button"
             class="btn small"
             :disabled="generatingAgentKey"
             @click="$emit('generate')"
           >
             {{ generatingAgentKey ? '生成中…' : '生成 Key' }}
+          </button>
+          <template v-else-if="agentKeyStatus === 'error'">
+            <button
+              type="button"
+              class="btn secondary small"
+              :disabled="generatingAgentKey"
+              @click="$emit('retry-load')"
+            >
+              重试读取
+            </button>
+            <button
+              type="button"
+              class="btn secondary small"
+              :disabled="generatingAgentKey"
+              @click="$emit('request-reset')"
+            >
+              <RefreshCw :size="13" />
+              重置
+            </button>
+          </template>
+          <button
+            v-else
+            type="button"
+            class="btn small"
+            disabled
+          >
+            读取中…
           </button>
         </div>
       </div>

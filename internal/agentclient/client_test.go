@@ -194,6 +194,101 @@ func TestNetworkErrorsRetry(t *testing.T) {
 	}
 }
 
+// dropConnection simulates a panel that processed the request but whose ACK
+// never reached the agent (connection reset after commit).
+func dropConnection(w http.ResponseWriter) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		panic("test server does not support hijacking")
+	}
+	conn, _, err := hj.Hijack()
+	if err != nil {
+		panic(err)
+	}
+	_ = conn.Close()
+}
+
+const tooLargeBody = `{"error":{"code":"payload_too_large","message":"request body too large"}}`
+
+func TestRejectionAfterUnknownOutcomeAttemptIsUncertain(t *testing.T) {
+	var calls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			dropConnection(w)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = w.Write([]byte(tooLargeBody))
+	}))
+	defer ts.Close()
+
+	c, _ := New(ts.URL)
+	fastDelays(c)
+
+	_, err := c.Visits(context.Background(), VisitBatch{BatchSeq: 7, Records: []VisitRecord{{DestHost: "a.example"}}})
+	var uncertain *UncertainError
+	if !errors.As(err, &uncertain) {
+		t.Fatalf("a 413 after a lost ACK must be reported as uncertain, got %v", err)
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusRequestEntityTooLarge || apiErr.Code != "payload_too_large" {
+		t.Fatalf("the wrapped rejection must stay reachable, got %v", err)
+	}
+	if Retryable(err) {
+		t.Fatal("an uncertain rejection is final for the client; it must not be retried blindly")
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected the one internal retry only, got %d attempts", calls.Load())
+	}
+}
+
+func TestRejectionOnFirstAttemptIsCertain(t *testing.T) {
+	var calls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"error":{"code":"validation","message":"records[0] user is not authorized on this node"}}`))
+	}))
+	defer ts.Close()
+
+	c, _ := New(ts.URL)
+	fastDelays(c)
+
+	_, err := c.Visits(context.Background(), VisitBatch{BatchSeq: 7})
+	var uncertain *UncertainError
+	if errors.As(err, &uncertain) {
+		t.Fatalf("a 4xx on the first attempt is a certain rejection, got %v", err)
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("expected the plain APIError, got %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("a first-attempt 4xx must not be retried, got %d attempts", calls.Load())
+	}
+}
+
+func TestServerIDTravelsWithTheHeartbeat(t *testing.T) {
+	var got float64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got, _ = body["server_id"].(float64)
+		_, _ = w.Write([]byte(`{"ok":true,"server_id":3}`))
+	}))
+	defer ts.Close()
+
+	c, _ := New(ts.URL)
+	if _, err := c.Heartbeat(context.Background(), HeartbeatRequest{Version: "0.1.0", ServerID: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if got != 3 {
+		t.Fatalf("heartbeat must carry the configured server_id, got %v", got)
+	}
+}
+
 func TestBackoffDelayGrowth(t *testing.T) {
 	c, _ := New("https://panel.example.com")
 	c.randomize = func(int) int { return 0 }
