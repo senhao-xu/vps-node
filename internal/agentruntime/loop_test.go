@@ -2787,11 +2787,12 @@ func TestFlushVisitsHeartbeatStartedBeforeTheUncertaintyCannotConfirm(t *testing
 	panel := newLostAckPanel()
 	panel.splitAbove = 2
 	panel.visits = lostAckStream{seq: 1, storeFirst: true, rejectedRetries: -1}
-	// The panel hands the gate out once and forgets it, so keep our own
-	// reference to release the held-back heartbeat.
+	// The first handler clears both fields. Keep local references so the
+	// test never reads those fields while the handler is running.
 	gate := make(chan struct{})
+	entered := make(chan struct{}, 1)
 	panel.heartbeatGate = gate
-	panel.heartbeatEntered = make(chan struct{}, 1)
+	panel.heartbeatEntered = entered
 	loop := newLostAckVisitLoop(t, panel, 4)
 	// Release the held-back response on any exit so the server can close
 	// (cleanups run last-in first-out, so this must come after the server's).
@@ -2812,7 +2813,13 @@ func TestFlushVisitsHeartbeatStartedBeforeTheUncertaintyCannotConfirm(t *testing
 		_, err := loop.heartbeatPass(hbCtx, nil)
 		heartbeated <- err
 	}()
-	<-panel.heartbeatEntered
+	select {
+	case <-entered:
+	case err := <-heartbeated:
+		t.Fatalf("heartbeat finished before reaching the gate: %v", err)
+	case <-hbCtx.Done():
+		t.Fatalf("waiting for heartbeat to reach the gate: %v", hbCtx.Err())
+	}
 
 	// Now the batch is stored, its ACK lost, and the retry refused.
 	loop.flushVisits(t.Context(), nil)
