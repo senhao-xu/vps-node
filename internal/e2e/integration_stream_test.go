@@ -4,12 +4,12 @@ package e2e
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -30,7 +30,18 @@ import (
 // Exercise both relay credentials and user share links against a multi-user
 // listener, including the TLS handshake and transport negotiation.
 func TestManagedRelayRoundTrip(t *testing.T) {
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "relay ok") }))
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Write(body)
+			return
+		}
+		io.WriteString(w, "relay ok")
+	}))
 	defer origin.Close()
 	udpOrigin, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -38,7 +49,7 @@ func TestManagedRelayRoundTrip(t *testing.T) {
 	}
 	defer udpOrigin.Close()
 	go func() {
-		buffer := make([]byte, 1024)
+		buffer := make([]byte, 4096)
 		for {
 			n, addr, err := udpOrigin.ReadFrom(buffer)
 			if err != nil {
@@ -61,6 +72,7 @@ func TestManagedRelayRoundTrip(t *testing.T) {
 		{"trojan", "tcp", "tls"}, {"trojan", "ws", "tls"}, {"trojan", "grpc", "tls"},
 		{"vmess", "tcp", "tls"}, {"vmess", "ws", "tls"}, {"vmess", "grpc", "tls"},
 		{"naive", "tcp", "tls"}, {"naive", "udp", "tls"},
+		{"hysteria2", "udp", "tls"},
 		{"vless", "tcp", "reality"}, {"vless", "ws", "reality"},
 		{"vless", "httpupgrade", "reality"}, {"vless", "grpc", "reality"},
 		{"vless", "tcp", "vision"},
@@ -142,45 +154,28 @@ func TestManagedRelayRoundTrip(t *testing.T) {
 			if err = instance.Start(); err != nil {
 				t.Fatal(err)
 			}
-			if tc.protocol == "naive" {
-				relayTag := outbounds[1]["tag"].(string)
-				t.Run(relayTag+"/udp", func(t *testing.T) {
-					dialer, ok := instance.Outbound().Outbound(relayTag)
-					if !ok {
-						t.Fatal("missing relay outbound")
-					}
-					if network := dialer.Network(); !containsString(network, "udp") {
-						t.Fatalf("Naive %s relay must advertise UDP: %v", tc.network, network)
-					}
-					packetConn, err := dialer.ListenPacket(ctx, M.ParseSocksaddr("127.0.0.1:"+fmt.Sprint(udpOrigin.LocalAddr().(*net.UDPAddr).Port)))
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer packetConn.Close()
-					destination := udpOrigin.LocalAddr()
-					if _, err = packetConn.WriteTo([]byte("ping"), destination); err != nil {
-						t.Fatal(err)
-					}
-					buffer := make([]byte, 1024)
-					if deadline, ok := packetConn.(interface{ SetReadDeadline(time.Time) error }); ok {
-						if err = deadline.SetReadDeadline(time.Now().Add(8 * time.Second)); err != nil {
-							t.Fatal(err)
-						}
-					}
-					n, _, err := packetConn.ReadFrom(buffer)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if string(buffer[:n]) != "udp ping" {
-						t.Fatalf("got %q, want %q", buffer[:n], "udp ping")
-					}
-				})
-			}
 			for _, tag := range []string{outbounds[1]["tag"].(string), "share"} {
 				t.Run(tag, func(t *testing.T) {
 					dialer, ok := instance.Outbound().Outbound(tag)
 					if !ok {
 						t.Fatal("missing test outbound")
+					}
+					// Naive share links omit UDP-over-TCP. Only managed relays enable it.
+					if tc.protocol == "hysteria2" || (tc.protocol == "naive" && tag != "share") {
+						t.Run("udp", func(t *testing.T) {
+							if !containsString(dialer.Network(), "udp") {
+								t.Fatalf("outbound must advertise UDP: %v", dialer.Network())
+							}
+							ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+							defer cancel()
+							dest := udpOrigin.LocalAddr()
+							conn, err := dialer.ListenPacket(ctx, M.ParseSocksaddr(dest.String()))
+							if err != nil {
+								t.Fatal(err)
+							}
+							defer conn.Close()
+							checkUDPEcho(t, conn, dest)
+						})
 					}
 					ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 					defer cancel()
@@ -190,7 +185,18 @@ func TestManagedRelayRoundTrip(t *testing.T) {
 					}
 					defer conn.Close()
 					conn.SetDeadline(time.Now().Add(8 * time.Second))
-					if _, err = io.WriteString(conn, "GET / HTTP/1.0\r\nHost: local\r\n\r\n"); err != nil {
+					want := []byte("relay ok")
+					if tc.protocol == "naive" {
+						// Exceed all eight padded frames even at the maximum frame size.
+						want = bytes.Repeat([]byte("0123456789abcdef"), 1<<16)
+						req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://local/", bytes.NewReader(want))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := req.Write(conn); err != nil {
+							t.Fatal(err)
+						}
+					} else if _, err = io.WriteString(conn, "GET / HTTP/1.0\r\nHost: local\r\n\r\n"); err != nil {
 						t.Fatal(err)
 					}
 					response, err := http.ReadResponse(bufio.NewReader(conn), nil)
@@ -199,12 +205,32 @@ func TestManagedRelayRoundTrip(t *testing.T) {
 					}
 					defer response.Body.Close()
 					body, err := io.ReadAll(response.Body)
-					if err != nil || string(body) != "relay ok" {
-						t.Fatalf("got %q, %v", body, err)
+					if err != nil || response.StatusCode != http.StatusOK || !bytes.Equal(body, want) {
+						t.Fatalf("relay response status %d, got %d bytes, want %d, error %v", response.StatusCode, len(body), len(want), err)
 					}
 				})
 			}
 		})
+	}
+}
+
+func checkUDPEcho(t *testing.T, conn net.PacketConn, dest net.Addr) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]byte, 4096)
+	for i, payload := range [][]byte{[]byte("ping"), bytes.Repeat([]byte("abcd"), 300), []byte("pong")} {
+		if _, err := conn.WriteTo(payload, dest); err != nil {
+			t.Fatalf("write datagram %d: %v", i, err)
+		}
+		n, _, err := conn.ReadFrom(buffer)
+		if err != nil {
+			t.Fatalf("read datagram %d: %v", i, err)
+		}
+		if !bytes.Equal(buffer[:n], append([]byte("udp "), payload...)) {
+			t.Fatalf("unexpected echo for datagram %d (%d bytes)", i, n)
+		}
 	}
 }
 

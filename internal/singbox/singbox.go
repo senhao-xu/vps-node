@@ -255,7 +255,7 @@ func Render(appKey []byte, nodes []Node, exits []ExitOutbound, warp *WarpExit, r
 		}
 		var outbound map[string]any
 		if e.Outbound != nil {
-			outbound = withExitOutboundTag(e.Outbound, tag)
+			outbound = renderCustomOutbound(e.Outbound, tag)
 		} else {
 			var err error
 			outbound, err = renderExitOutbound(appKey, e, tag)

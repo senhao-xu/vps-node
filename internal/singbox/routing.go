@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -298,8 +300,7 @@ func ruleNeedsDNS(rule RuleSetRule) bool {
 
 // ExitOutbound carries one resolved ruleset exit target for Render: a managed
 // exit node (Exit + DialAddress; Render builds the protocol-client outbound
-// with relay credentials) or a pre-built external-route outbound (custom line;
-// Render injects only the tag and clones the map).
+// with relay credentials) or a pre-built external-route outbound (custom line).
 type ExitOutbound struct {
 	Target        ExitTarget
 	Reject        bool // A configured exit that must reject matching traffic.
@@ -366,13 +367,40 @@ func renderExitOutbound(appKey []byte, e ExitOutbound, tag string) (map[string]a
 	}
 }
 
-// withExitOutboundTag copies the pre-built outbound so the caller's map is
-// left untouched, then binds the exit target's tag.
-func withExitOutboundTag(outbound map[string]any, tag string) map[string]any {
-	clone := make(map[string]any, len(outbound)+1)
-	for key, value := range outbound {
-		clone[key] = value
-	}
+func renderCustomOutbound(outbound map[string]any, tag string) map[string]any {
+	clone := maps.Clone(outbound)
 	clone["tag"] = tag
+
+	// sing-box 1.14.12 defaults WSS Host to the TLS server name. Preserve
+	// the previous dial address and port for existing virtual host routes.
+	transport := SettingMap(outbound, "transport")
+	if transport["type"] != "ws" || SettingMap(outbound, "tls")["enabled"] != true {
+		return clone
+	}
+	headers := SettingMap(transport, "headers")
+	hostKey := "Host"
+	for key, value := range headers {
+		if strings.EqualFold(key, "Host") {
+			if value != "" {
+				return clone
+			}
+			hostKey = key
+		}
+	}
+	server := SettingString(outbound, "server")
+	port, ok := settingInt(outbound, "server_port")
+	if !ok || server == "" {
+		return clone
+	}
+	if addr, err := netip.ParseAddr(strings.Trim(server, "[]")); err == nil {
+		server = addr.String()
+	}
+	// Do not modify the original transport or its headers.
+	transport = maps.Clone(transport)
+	withHost := make(map[string]any, len(headers)+1)
+	maps.Copy(withHost, headers)
+	withHost[hostKey] = net.JoinHostPort(server, strconv.FormatInt(port, 10))
+	transport["headers"] = withHost
+	clone["transport"] = transport
 	return clone
 }
