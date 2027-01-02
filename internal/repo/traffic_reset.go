@@ -147,37 +147,79 @@ func (r *Repo) ResetDueUsers(ctx context.Context, now time.Time, limit int64) (i
 func (r *Repo) resetOneUser(ctx context.Context, d dueReset, next time.Time, now time.Time) (bool, error) {
 	applied := false
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		existing, err := getUserExec(ctx, tx, d.id)
-		if errors.Is(err, ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(ctx,
-			`UPDATE users SET u = 0, d = 0, last_reset_at = ?, reset_count = reset_count + 1,
-			 next_reset_at = ?, updated_at = ?
-			 WHERE id = ? AND status = ? AND (expires_at IS NULL OR expires_at > ?) AND traffic_reset_mode = ? AND next_reset_at = ?`,
-			now.Unix(), next.Unix(), now.Unix(), d.id, UserStatusActive, now.Unix(), d.mode, d.nextResetAt)
-		if err != nil {
-			return mapErr(err)
-		}
-		if rowsAffected(res) == 0 {
-			return nil
-		}
-		if resetBumpsAgents(existing) {
-			serverIDs, err := listServerIDsByUserExec(ctx, tx, d.id)
-			if err != nil {
-				return err
-			}
-			for _, serverID := range serverIDs {
-				if err := bumpRevisionExec(ctx, tx, serverID); err != nil {
-					return err
-				}
-			}
-		}
-		applied = true
-		return nil
+		var err error
+		applied, err = resetUserExec(ctx, tx, d, next, now)
+		return err
 	})
 	return applied, err
+}
+
+// resetUserExec applies one due reset on the caller's connection, guarded by
+// the exact due value and mode. It reports whether the row was reset. Shared
+// by the sweep and by traffic ingestion, which must land a due reset before
+// adding the batch's usage inside the same transaction.
+func resetUserExec(ctx context.Context, q execer, d dueReset, next time.Time, now time.Time) (bool, error) {
+	existing, err := getUserExec(ctx, q, d.id)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	res, err := q.ExecContext(ctx,
+		`UPDATE users SET u = 0, d = 0, last_reset_at = ?, reset_count = reset_count + 1,
+		 next_reset_at = ?, updated_at = ?
+		 WHERE id = ? AND status = ? AND (expires_at IS NULL OR expires_at > ?) AND traffic_reset_mode = ? AND next_reset_at = ?`,
+		now.Unix(), next.Unix(), now.Unix(), d.id, UserStatusActive, now.Unix(), d.mode, d.nextResetAt)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	if rowsAffected(res) == 0 {
+		return false, nil
+	}
+	if resetBumpsAgents(existing) {
+		serverIDs, err := listServerIDsByUserExec(ctx, q, d.id)
+		if err != nil {
+			return false, err
+		}
+		for _, serverID := range serverIDs {
+			if err := bumpRevisionExec(ctx, q, serverID); err != nil {
+				return false, err
+			}
+		}
+	}
+	return true, nil
+}
+
+// dueResetsForUsersExec returns the scheduled resets already due at now for
+// the given users, using the caller's connection so the read serializes with
+// the caller's own writes. The selection matches ResetDueUsers minus the
+// limit and ordering.
+func dueResetsForUsersExec(ctx context.Context, q execer, userIDs []int64, now time.Time) ([]dueReset, error) {
+	due := []dueReset{}
+	for start := 0; start < len(userIDs); start += trafficDeltaChunkRows {
+		batch := userIDs[start:min(start+trafficDeltaChunkRows, len(userIDs))]
+		rows, err := q.QueryContext(ctx,
+			`SELECT id, traffic_reset_mode, COALESCE(started_at, created_at), next_reset_at FROM users
+			 WHERE id IN (`+inPlaceholders(len(batch))+`)
+			   AND status = ? AND (expires_at IS NULL OR expires_at > ?) AND traffic_reset_mode != ? AND next_reset_at IS NOT NULL AND next_reset_at <= ?`,
+			append(int64Args(batch), UserStatusActive, now.Unix(), TrafficResetNone, now.Unix())...)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		for rows.Next() {
+			var d dueReset
+			if err := rows.Scan(&d.id, &d.mode, &d.anchor, &d.nextResetAt); err != nil {
+				_ = rows.Close()
+				return nil, mapErr(err)
+			}
+			due = append(due, d)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, mapErr(err)
+		}
+		_ = rows.Close()
+	}
+	return due, nil
 }

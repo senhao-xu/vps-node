@@ -591,3 +591,97 @@ func TestResetDueUsersSkipsFailingUserAndContinues(t *testing.T) {
 		t.Fatalf("the healthy user must still be reset: %+v", u)
 	}
 }
+
+func TestIngestTrafficBatchAppliesDueResetBeforeUsage(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	now := resetTestTime(2026, 3, 2, 0, 5)
+	r.Now = func() time.Time { return now }
+
+	server := mustCreateServer(t, r, "ingest-reset-srv")
+	node := mustCreateNode(t, r, server, "ingest-reset-node", 9301)
+	under, err := r.CreateUser(ctx, repo.NewUser{
+		UUID: "uuid-ingest-under", Username: "ingest-under", TokenHash: "hash-ingest-under",
+		Status: repo.UserStatusActive, TransferEnable: 1000, TrafficResetMode: repo.TrafficResetMonthlyCalendar,
+	})
+	if err != nil {
+		t.Fatalf("create under user: %v", err)
+	}
+	exhausted, err := r.CreateUser(ctx, repo.NewUser{
+		UUID: "uuid-ingest-exhausted", Username: "ingest-exhausted", TokenHash: "hash-ingest-exhausted",
+		Status: repo.UserStatusActive, TransferEnable: 1000, TrafficResetMode: repo.TrafficResetMonthlyCalendar,
+	})
+	if err != nil {
+		t.Fatalf("create exhausted user: %v", err)
+	}
+	for _, id := range []int64{under, exhausted} {
+		if _, err := r.SetUserNodesAndBump(ctx, id, []int64{node}); err != nil {
+			t.Fatalf("authorize user %d: %v", id, err)
+		}
+	}
+	agent, err := r.CreateAgent(ctx, server, "agent-ingest-reset", "")
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	// The March boundary already passed and the sweep has not run yet.
+	due := resetTestTime(2026, 3, 1, 0, 0)
+	if _, err := r.DB.Exec(`UPDATE users SET u = 900, d = 50, next_reset_at = ? WHERE id = ?`, due.Unix(), under); err != nil {
+		t.Fatalf("seed under user: %v", err)
+	}
+	if _, err := r.DB.Exec(`UPDATE users SET u = 1000, d = 0, next_reset_at = ? WHERE id = ?`, due.Unix(), exhausted); err != nil {
+		t.Fatalf("seed exhausted user: %v", err)
+	}
+	rev0, err := r.GetServerRevision(ctx, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, dup, err := r.IngestTrafficBatch(ctx, agent, 1, []repo.NewTrafficRecord{
+		{UserID: under, NodeID: node, ServerID: server, U: 100, D: 20, CreatedAt: now},
+		{UserID: exhausted, NodeID: node, ServerID: server, U: 10, CreatedAt: now},
+	}); err != nil || dup {
+		t.Fatalf("ingest: dup=%v err=%v", dup, err)
+	}
+
+	wantNext := resetTestTime(2026, 4, 1, 0, 0)
+	for _, tc := range []struct {
+		id    int64
+		wantU int64
+		wantD int64
+	}{
+		{under, 100, 20},
+		{exhausted, 10, 0},
+	} {
+		u, err := r.GetUser(ctx, tc.id)
+		if err != nil {
+			t.Fatalf("get user %d: %v", tc.id, err)
+		}
+		if u.U != tc.wantU || u.D != tc.wantD {
+			t.Fatalf("user %d must carry only the new period: u=%d d=%d want u=%d d=%d", tc.id, u.U, u.D, tc.wantU, tc.wantD)
+		}
+		if u.ResetCount != 1 || u.LastResetAt == nil || !u.LastResetAt.Equal(now) {
+			t.Fatalf("user %d must record the reset once at the ingest instant: %+v", tc.id, u)
+		}
+		if u.NextResetAt == nil || !u.NextResetAt.Equal(wantNext) {
+			t.Fatalf("user %d next reset = %v, want %v", tc.id, u.NextResetAt, wantNext)
+		}
+	}
+
+	// Restoring the quota-exhausted user must reach the agents.
+	if rev, err := r.GetServerRevision(ctx, server); err != nil || rev != rev0+1 {
+		t.Fatalf("revision=%d want %d err=%v", rev, rev0+1, err)
+	}
+
+	// The sweep must find nothing left to clear, so the batch stays counted.
+	if reset, err := r.ResetDueUsers(ctx, now.Add(time.Minute), 0); err != nil || reset != 0 {
+		t.Fatalf("sweep after ingest: reset=%d err=%v", reset, err)
+	}
+	u, err := r.GetUser(ctx, under)
+	if err != nil {
+		t.Fatalf("get under user: %v", err)
+	}
+	if u.U != 100 || u.D != 20 {
+		t.Fatalf("the sweep must not clear the acknowledged batch: %+v", u)
+	}
+}

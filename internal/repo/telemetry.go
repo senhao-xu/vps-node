@@ -234,6 +234,27 @@ func (r *Repo) IngestTrafficBatch(ctx context.Context, agentID, seq int64, recor
 			}
 			sort.Slice(userIDs, func(i, j int) bool { return userIDs[i] < userIDs[j] })
 
+			// A scheduled reset that already fell due is applied here, ahead
+			// of this batch's usage and in the same transaction. Committing
+			// the usage first and letting the sweep clear u/d afterwards
+			// would drop traffic the agent has already been acknowledged
+			// for; resetting first keeps the batch in the new period. A
+			// failure aborts the ingest so the agent retries the batch
+			// instead of losing it.
+			due, err := dueResetsForUsersExec(ctx, tx, userIDs, now)
+			if err != nil {
+				return err
+			}
+			for _, d := range due {
+				next := ComputeNextTrafficReset(d.mode, toTimePtr(d.anchor), now)
+				if next == nil {
+					continue
+				}
+				if _, err := resetUserExec(ctx, tx, d, *next, now); err != nil {
+					return err
+				}
+			}
+
 			affectedServers := []int64{}
 			for start := 0; start < len(userIDs); start += trafficDeltaChunkRows {
 				rows := make([]trafficDeltaRow, 0, min(trafficDeltaChunkRows, len(userIDs)-start))
