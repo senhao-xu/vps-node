@@ -275,6 +275,10 @@ func validateNodeMeta(rate float64, tags []string) error {
 	if err := validateNodeRate(rate); err != nil {
 		return err
 	}
+	return validateNodeTags(tags)
+}
+
+func validateNodeTags(tags []string) error {
 	if len(tags) > 20 {
 		return errValidation("tags must contain at most 20 entries")
 	}
@@ -420,6 +424,14 @@ func (h *Handler) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 	rate := current.Rate
 	if req.Rate != nil {
 		rate = *req.Rate
+		// Only what this request submits is checked. A rate stored before
+		// the cap existed (a restored backup) must not block unrelated edits
+		// such as renaming or disabling the node; the ingest path saturates
+		// safely for whatever is already stored.
+		if err := validateNodeRate(rate); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 	tags := nodeTags(current.Tags)
 	if req.Tags != nil {
@@ -439,7 +451,7 @@ func (h *Handler) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := validateNodeMeta(rate, tags); err != nil {
+	if err := validateNodeTags(tags); err != nil {
 		writeErr(w, err)
 		return
 	}

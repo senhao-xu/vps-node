@@ -48,3 +48,28 @@ func TestNodeRateUpperBound(t *testing.T) {
 		t.Fatalf("a rate within bounds must be applied: %d %s", resp.StatusCode, body)
 	}
 }
+
+func TestNodeUpdateKeepsLegacyRateEditable(t *testing.T) {
+	e := newTestEnv(t)
+	cookie := e.login(t)
+	serverID := e.seedServer(t, "s1")
+	nodeID := e.seedNode(t, serverID, "legacy", 445)
+
+	// A rate stored before the cap existed — a restored backup, or a row
+	// written by an older panel — must not block unrelated edits.
+	if _, err := e.db.Exec(`UPDATE nodes SET rate = 5000 WHERE id = ?`, nodeID); err != nil {
+		t.Fatalf("seed legacy rate: %v", err)
+	}
+	resp, body := e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{"name": "renamed"}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("a stored out-of-range rate must not block unrelated edits: %d %s", resp.StatusCode, body)
+	}
+	if got := jsonMap(t, body)["name"]; got != "renamed" {
+		t.Fatalf("the edit must be applied, got name %v", got)
+	}
+
+	resp, body = e.do(t, "PUT", fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{"rate": 1e18}, cookie)
+	if resp.StatusCode != http.StatusUnprocessableEntity || errorCode(t, body) != "validation" {
+		t.Fatalf("an explicitly submitted out-of-range rate must be rejected: %d %s", resp.StatusCode, body)
+	}
+}
