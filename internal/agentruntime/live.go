@@ -20,6 +20,15 @@ type liveKernel interface {
 	DialProbe(context.Context, string, string) (net.Conn, error)
 }
 
+// speedDone carries a finished speed test together with the generation it
+// was started under. A config swap while the test runs replaces the outbound
+// it measured, so the panel must not receive those numbers under the new
+// generation.
+type speedDone struct {
+	generation string
+	result     *agentstate.SpeedResult
+}
+
 // The sync worker owns Start and Stop. Telemetry drains retired counters.
 func (l *Loop) stopDisabled() {
 	l.mu.Lock()
@@ -114,8 +123,9 @@ func (l *Loop) runLive(ctx context.Context) {
 	var watch, targets, busy bool
 	var network networkSample
 	var result *agentstate.SpeedResult
-	done := make(chan *agentstate.SpeedResult, 1)
+	done := make(chan speedDone, 1)
 	var generation string
+	var finished *speedDone
 	for {
 		select {
 		case <-ctx.Done():
@@ -123,8 +133,9 @@ func (l *Loop) runLive(ctx context.Context) {
 				<-done
 			}
 			return
-		case result = <-done:
+		case msg := <-done:
 			busy = false
+			finished = &msg
 		case <-tick.C:
 		}
 		l.mu.Lock()
@@ -135,6 +146,7 @@ func (l *Loop) runLive(ctx context.Context) {
 		l.mu.Unlock()
 		if !enabled {
 			result = nil
+			finished = nil
 			watch, targets = false, false
 			network = networkSample{}
 			continue
@@ -143,6 +155,16 @@ func (l *Loop) runLive(ctx context.Context) {
 			result = nil
 			watch = false
 			generation = current
+		}
+		if finished != nil {
+			// The test measured an outbound that a config swap may already
+			// have replaced. Report it only while its own generation is
+			// still current; otherwise drop it and let the panel queue a
+			// fresh test for the new config.
+			if finished.generation == current {
+				result = finished.result
+			}
+			finished = nil
 		}
 		report := kernel.Activity(watch, targets && l.visitsEnabled())
 		report.Network = network.collect()
@@ -166,7 +188,8 @@ func (l *Loop) runLive(ctx context.Context) {
 		kernel.Disconnect(commands.Close)
 		if task := commands.Test; task != nil && !busy {
 			busy = true
-			go func() { done <- measureSpeed(ctx, kernel, *task) }()
+			started := generation
+			go func() { done <- speedDone{generation: started, result: measureSpeed(ctx, kernel, *task)} }()
 		}
 	}
 }
