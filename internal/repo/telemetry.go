@@ -213,8 +213,8 @@ func (r *Repo) IngestTrafficBatch(ctx context.Context, agentID, seq int64, recor
 				d := scaleBytes(rec.D, rates[rec.NodeID])
 				args = append(args, rec.UserID, rec.NodeID, rec.ServerID, u, d, rec.CreatedAt.Unix())
 				delta := userDeltas[rec.UserID]
-				delta.U += u
-				delta.D += d
+				delta.U = addClamped(delta.U, u)
+				delta.D = addClamped(delta.D, d)
 				userDeltas[rec.UserID] = delta
 			}
 			if _, err := tx.ExecContext(ctx,
@@ -275,7 +275,8 @@ func (r *Repo) IngestTrafficBatch(ctx context.Context, agentID, seq int64, recor
 				valuesSQL, deltaArgs := trafficDeltaValues(rows)
 				if _, err := tx.ExecContext(ctx,
 					`WITH delta(user_id, du, dd) AS (VALUES `+valuesSQL+`)
-					 UPDATE users SET u = users.u + delta.du, d = users.d + delta.dd, updated_at = ?
+					 UPDATE users SET u = MIN(users.u + delta.du, 9223372036854775807),
+					 d = MIN(users.d + delta.dd, 9223372036854775807), updated_at = ?
 					 FROM delta
 					 WHERE users.id = delta.user_id`,
 					append(deltaArgs, now.Unix())...); err != nil {
@@ -314,6 +315,17 @@ func scaleBytes(v int64, rate float64) int64 {
 		return math.MaxInt64
 	}
 	return int64(scaled)
+}
+
+// addClamped sums two byte counters, saturating at MaxInt64 instead of
+// wrapping into negatives when a batch of already-scaled records exceeds
+// int64. The SQL side clamps the stored column the same way, so an
+// overflowing addition never degrades it into a REAL.
+func addClamped(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }
 
 func (r *Repo) TrafficBatchCount(ctx context.Context, agentID, seq int64) (int64, bool, error) {

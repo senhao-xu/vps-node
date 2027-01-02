@@ -781,6 +781,66 @@ func TestIngestTrafficBatchRateOverflowIsClamped(t *testing.T) {
 	}
 }
 
+func TestIngestTrafficBatchAccumulationSaturates(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	serverID := mustCreateServer(t, r, "s1")
+	nodeID, err := r.CreateNode(ctx, repo.NewNode{
+		ServerID: serverID, Name: "huge", Protocol: repo.ProtocolVLESS, Port: 443, Rate: 1e18,
+	})
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	agentID, err := r.CreateAgent(ctx, serverID, "agent-hash", "")
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	seen := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+
+	// Two records that each scale to MaxInt64 must not wrap into a negative
+	// per-user delta.
+	summing, err := r.CreateUser(ctx, repo.NewUser{UUID: "uuid-sum", Username: "sum", TokenHash: "hash-sum", Status: repo.UserStatusActive, TransferEnable: 100})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if _, dup, err := r.IngestTrafficBatch(ctx, agentID, 1, []repo.NewTrafficRecord{
+		{UserID: summing, NodeID: nodeID, ServerID: serverID, U: 10, CreatedAt: seen},
+		{UserID: summing, NodeID: nodeID, ServerID: serverID, U: 10, CreatedAt: seen},
+	}); err != nil || dup {
+		t.Fatalf("ingest: dup=%v err=%v", dup, err)
+	}
+	u, err := r.GetUser(ctx, summing)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if u.U != math.MaxInt64 {
+		t.Fatalf("a batch that overflows int64 must saturate, got %d", u.U)
+	}
+
+	// The stored column saturates too: a delta on top of an almost full
+	// counter must not degrade the column into a REAL.
+	column, err := r.CreateUser(ctx, repo.NewUser{UUID: "uuid-col", Username: "col", TokenHash: "hash-col", Status: repo.UserStatusActive, TransferEnable: 100})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if _, err := r.DB.Exec(`UPDATE users SET u = ? WHERE id = ?`, math.MaxInt64-5, column); err != nil {
+		t.Fatalf("seed counter: %v", err)
+	}
+	if _, dup, err := r.IngestTrafficBatch(ctx, agentID, 2, []repo.NewTrafficRecord{
+		{UserID: column, NodeID: nodeID, ServerID: serverID, U: 10, CreatedAt: seen},
+	}); err != nil || dup {
+		t.Fatalf("ingest: dup=%v err=%v", dup, err)
+	}
+	u, err = r.GetUser(ctx, column)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if u.U != math.MaxInt64 {
+		t.Fatalf("the stored counter must saturate at MaxInt64, got %d", u.U)
+	}
+}
+
 func TestOnlineCountCountsDistinctIPs(t *testing.T) {
 	r := newTestRepo(t)
 	ctx := context.Background()
