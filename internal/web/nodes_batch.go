@@ -1,7 +1,6 @@
 package web
 
 import (
-	"math"
 	"net/http"
 
 	"vps-node/internal/httpx"
@@ -60,8 +59,12 @@ func (h *Handler) handleNodesBatchRate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if req.Rate == nil || !(*req.Rate > 0) || math.IsInf(*req.Rate, 0) || math.IsNaN(*req.Rate) {
+	if req.Rate == nil {
 		writeErr(w, errValidation("rate must be a positive number"))
+		return
+	}
+	if err := validateNodeRate(*req.Rate); err != nil {
+		writeErr(w, err)
 		return
 	}
 	ids, err := normalizeBatchNodeIDs(req.IDs)

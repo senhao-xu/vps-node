@@ -272,8 +272,8 @@ func validateNodeSpec(address, name, protocol string, port int) error {
 }
 
 func validateNodeMeta(rate float64, tags []string) error {
-	if !(rate > 0) || math.IsInf(rate, 0) || math.IsNaN(rate) {
-		return errValidation("rate must be a positive number")
+	if err := validateNodeRate(rate); err != nil {
+		return err
 	}
 	if len(tags) > 20 {
 		return errValidation("tags must contain at most 20 entries")
@@ -282,6 +282,19 @@ func validateNodeMeta(rate float64, tags []string) error {
 		if tag == "" || len(tag) > 32 {
 			return errValidation("each tag must be 1-32 characters")
 		}
+	}
+	return nil
+}
+
+// validateNodeRate rejects multipliers that cannot be applied safely: a rate
+// this large turns a single batch into an overflow of every byte counter it
+// touches.
+func validateNodeRate(rate float64) error {
+	if !(rate > 0) || math.IsInf(rate, 0) || math.IsNaN(rate) {
+		return errValidation("rate must be a positive number")
+	}
+	if rate > repo.MaxNodeRate {
+		return errValidation("rate must be at most " + strconv.FormatFloat(repo.MaxNodeRate, 'g', -1, 64))
 	}
 	return nil
 }

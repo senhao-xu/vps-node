@@ -70,6 +70,11 @@ const (
 	NodeStatusActive   = "active"
 	NodeStatusDisabled = "disabled"
 
+	// MaxNodeRate bounds the per-node traffic multiplier. scaleBytes
+	// saturates a single record at MaxInt64, so an unbounded rate turns one
+	// ordinary batch into an overflow of every byte counter it touches.
+	MaxNodeRate = 1000
+
 	ProtocolShadowsocks = "shadowsocks"
 	ProtocolVLESS       = "vless"
 	ProtocolTrojan      = "trojan"
