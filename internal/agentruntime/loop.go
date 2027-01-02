@@ -1030,7 +1030,26 @@ func (l *Loop) flushTraffic(ctx context.Context, now time.Time) {
 					"batch_seq", batch.BatchSeq, "error", err)
 				return
 			}
-			// A definitive 4xx.
+			// A definitive 4xx. Only a size limit or a record-level validation
+			// error describes this payload: requeueing and isolating records
+			// can fix those. Authentication, authorization and unknown-route
+			// errors describe the endpoint, so keep the frozen batch and replay
+			// the same payload and sequence — requeueing would let pairRejects
+			// drop the deltas after maxPermanentTrafficRetries while the
+			// endpoint is still misconfigured.
+			var apiErr *agentclient.APIError
+			splittable := errors.As(err, &apiErr) &&
+				(apiErr.Status == http.StatusRequestEntityTooLarge ||
+					(apiErr.Status == http.StatusUnprocessableEntity && apiErr.Code == "validation" &&
+						!strings.HasPrefix(apiErr.Message, "batch_seq")))
+			if !splittable {
+				l.mu.Lock()
+				l.inflightIdx = idx
+				l.mu.Unlock()
+				l.logger.Warn("traffic report failed; frozen batch will be replayed with the same payload",
+					"batch_seq", batch.BatchSeq, "error", err)
+				return
+			}
 			l.mu.Lock()
 			verdict := l.rejectionVerdictLocked(l.trafficUncertain, l.trafficUncertainAt, l.panelTrafficSeq, batch.BatchSeq)
 			if verdict != verdictUndecided {
@@ -1337,7 +1356,6 @@ func (l *Loop) flushVisits(ctx context.Context, visits []kernelsingbox.Visit) {
 				}
 				l.visitInflightIdx = idx + 1
 			}
-			queueChanged := idx >= len(l.visitInflight) || l.visitInflight[idx].BatchSeq != batch.BatchSeq
 			l.mu.Unlock()
 			switch verdict {
 			case verdictUndecided:
@@ -1349,48 +1367,12 @@ func (l *Loop) flushVisits(ctx context.Context, visits []kernelsingbox.Visit) {
 				continue
 			}
 			// verdictNotUncertain or verdictNotStored: the rejection stands.
-			if queueChanged {
+			l.mu.Lock()
+			handled := l.resolveRejectedVisitBatchLocked(idx, batch, err)
+			l.mu.Unlock()
+			if !handled {
 				return
 			}
-			l.mu.Lock()
-			if len(batch.Records) == 1 {
-				if seq := batch.BatchSeq; seq > l.state.VisitBatchSeq {
-					l.state.VisitBatchSeq = seq
-				}
-				l.visitInflightIdx = idx + 1
-				l.mu.Unlock()
-				l.logger.Warn("visit record permanently rejected and dropped",
-					"batch_seq", batch.BatchSeq, "dest_host", batch.Records[0].DestHost, "error", err)
-				continue
-			}
-			// Replace the rejected batch with two fresh-sequence halves
-			// ahead of the still-unsent tail, then resequence the tail
-			// past them. The queue stays strictly ordered and every
-			// batch retains a unique sequence.
-			if last := l.visitInflight[len(l.visitInflight)-1].BatchSeq; last > l.state.VisitBatchSeq {
-				l.state.VisitBatchSeq = last
-			}
-			if batch.BatchSeq > l.state.VisitBatchSeq {
-				l.state.VisitBatchSeq = batch.BatchSeq
-			}
-			mid := len(batch.Records) / 2
-			l.state.VisitBatchSeq++
-			left := agentclient.VisitBatch{BatchSeq: l.state.VisitBatchSeq, Records: batch.Records[:mid]}
-			l.state.VisitBatchSeq++
-			right := agentclient.VisitBatch{BatchSeq: l.state.VisitBatchSeq, Records: batch.Records[mid:]}
-			tail := l.visitInflight[idx+1:]
-			for i := range tail {
-				l.state.VisitBatchSeq++
-				tail[i].BatchSeq = l.state.VisitBatchSeq
-			}
-			next := make([]agentclient.VisitBatch, 0, 2+len(tail))
-			next = append(next, left, right)
-			next = append(next, tail...)
-			l.visitInflight = next
-			l.visitInflightIdx = 0
-			l.mu.Unlock()
-			l.logger.Warn("visit batch permanently rejected; split for isolation",
-				"batch_seq", batch.BatchSeq, "error", err)
 			continue
 		}
 		l.mu.Lock()
@@ -1405,6 +1387,53 @@ func (l *Loop) flushVisits(ctx context.Context, visits []kernelsingbox.Visit) {
 		l.mu.Unlock()
 		l.logger.Info("visits reported", "batch_seq", ack.BatchSeq, "records", ack.Records)
 	}
+}
+
+// resolveRejectedVisitBatchLocked acts on a permanently rejected visit batch
+// whose rejection verdict already stands. Callers hold l.mu. It reports false
+// when the queue no longer holds this batch and nothing was done: the
+// heartbeat clears visitInflight when the panel disables visit collection, and
+// that reset can land between the verdict above and this call.
+func (l *Loop) resolveRejectedVisitBatchLocked(idx int, batch agentclient.VisitBatch, err error) bool {
+	if idx >= len(l.visitInflight) || l.visitInflight[idx].BatchSeq != batch.BatchSeq {
+		return false
+	}
+	if len(batch.Records) == 1 {
+		if seq := batch.BatchSeq; seq > l.state.VisitBatchSeq {
+			l.state.VisitBatchSeq = seq
+		}
+		l.visitInflightIdx = idx + 1
+		l.logger.Warn("visit record permanently rejected and dropped",
+			"batch_seq", batch.BatchSeq, "dest_host", batch.Records[0].DestHost, "error", err)
+		return true
+	}
+	// Replace the rejected batch with two fresh-sequence halves ahead of the
+	// still-unsent tail, then resequence the tail past them. The queue stays
+	// strictly ordered and every batch retains a unique sequence.
+	if last := l.visitInflight[len(l.visitInflight)-1].BatchSeq; last > l.state.VisitBatchSeq {
+		l.state.VisitBatchSeq = last
+	}
+	if batch.BatchSeq > l.state.VisitBatchSeq {
+		l.state.VisitBatchSeq = batch.BatchSeq
+	}
+	mid := len(batch.Records) / 2
+	l.state.VisitBatchSeq++
+	left := agentclient.VisitBatch{BatchSeq: l.state.VisitBatchSeq, Records: batch.Records[:mid]}
+	l.state.VisitBatchSeq++
+	right := agentclient.VisitBatch{BatchSeq: l.state.VisitBatchSeq, Records: batch.Records[mid:]}
+	tail := l.visitInflight[idx+1:]
+	for i := range tail {
+		l.state.VisitBatchSeq++
+		tail[i].BatchSeq = l.state.VisitBatchSeq
+	}
+	next := make([]agentclient.VisitBatch, 0, 2+len(tail))
+	next = append(next, left, right)
+	next = append(next, tail...)
+	l.visitInflight = next
+	l.visitInflightIdx = 0
+	l.logger.Warn("visit batch permanently rejected; split for isolation",
+		"batch_seq", batch.BatchSeq, "error", err)
+	return true
 }
 
 func buildVisitBatches(visits []kernelsingbox.Visit, base int64) []agentclient.VisitBatch {

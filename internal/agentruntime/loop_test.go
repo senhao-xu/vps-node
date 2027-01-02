@@ -3100,3 +3100,95 @@ func TestHeartbeatCarriesConfiguredServerIDAndMismatchCodeIsFatal(t *testing.T) 
 		t.Fatalf("a server_id_mismatch refusal must be fatal, got %v", err)
 	}
 }
+
+func TestTrafficEndpointRejectionKeepsBatch(t *testing.T) {
+	for _, status := range []int{401, 403, 404} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var calls atomic.Int32
+			requests := make(chan agentclient.TrafficBatch, 2)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/agent/traffic" {
+					http.NotFound(w, r)
+					return
+				}
+				var b agentclient.TrafficBatch
+				if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+					t.Error(err)
+				}
+				n := calls.Add(1)
+				if n <= 2 {
+					requests <- b
+				}
+				if n == 1 {
+					w.WriteHeader(status)
+					fmt.Fprint(w, `{"error":{"code":"unauthorized","message":"invalid agent key"}}`)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(agentclient.TrafficAck{Accepted: true, BatchSeq: b.BatchSeq, Records: int64(len(b.Records))})
+			}))
+			defer srv.Close()
+			c, err := agentclient.New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := newTestLoop(t, c, &stubKernel{}, nil)
+			l.pending[kernelsingbox.Pair{UserID: 1, NodeID: 7}] = kernelsingbox.Traffic{Upload: 100, Download: 200}
+			now := time.Now().UTC()
+
+			l.flushTraffic(t.Context(), now)
+			if calls.Load() != 1 || l.state.TrafficBatchSeq != 0 {
+				t.Fatalf("an endpoint rejection must not requeue or advance: calls=%d seq=%d", calls.Load(), l.state.TrafficBatchSeq)
+			}
+			if len(l.inflight) != 1 || l.inflightIdx != 0 || len(l.pending) != 0 || len(l.pairRejects) != 0 {
+				t.Fatalf("the frozen batch must stay queued untouched: inflight=%d idx=%d pending=%d rejects=%d",
+					len(l.inflight), l.inflightIdx, len(l.pending), len(l.pairRejects))
+			}
+
+			l.flushTraffic(t.Context(), now)
+			if calls.Load() != 2 || l.state.TrafficBatchSeq != 1 {
+				t.Fatalf("the replay must be applied: calls=%d seq=%d", calls.Load(), l.state.TrafficBatchSeq)
+			}
+			first, second := <-requests, <-requests
+			if !reflect.DeepEqual(first, second) {
+				t.Fatalf("the retry altered the batch or sequence: %+v vs %+v", first, second)
+			}
+		})
+	}
+}
+
+func TestResolveRejectedVisitBatchSurvivesQueueReset(t *testing.T) {
+	c, err := agentclient.New("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newTestLoop(t, c, &stubKernel{}, nil)
+	batch := agentclient.VisitBatch{BatchSeq: 1, Records: []agentclient.VisitRecord{
+		{DestHost: "a.example"},
+		{DestHost: "b.example"},
+	}}
+	rejected := errors.New("panel 413 payload_too_large")
+
+	// The heartbeat cleared the queue while the rejection was in flight, so
+	// the split below must not index into it.
+	l.mu.Lock()
+	l.visitInflight = nil
+	l.visitInflightIdx = 0
+	handled := l.resolveRejectedVisitBatchLocked(0, batch, rejected)
+	l.mu.Unlock()
+	if handled {
+		t.Fatal("a reset queue must be reported as unhandled instead of split")
+	}
+
+	// A queue that still holds the batch is split exactly as before.
+	l.mu.Lock()
+	l.visitInflight = []agentclient.VisitBatch{batch}
+	l.visitInflightIdx = 0
+	handled = l.resolveRejectedVisitBatchLocked(0, batch, rejected)
+	l.mu.Unlock()
+	// The rejected sequence (1) becomes the high-water mark, so the two halves
+	// take 2 and 3.
+	if !handled || len(l.visitInflight) != 2 || l.state.VisitBatchSeq != 3 {
+		t.Fatalf("the batch must be split in two: handled=%v inflight=%d seq=%d",
+			handled, len(l.visitInflight), l.state.VisitBatchSeq)
+	}
+}
