@@ -16,3 +16,18 @@ func BumpContentEpoch() { contentEpoch.Add(1) }
 
 // ContentEpoch reports the current generation for cache key construction.
 func ContentEpoch() uint64 { return contentEpoch.Load() }
+
+// restoreEpoch counts committed database restores. A retention sweep resolves
+// its delete boundary from the data it can see, then deletes in batches that
+// each take the maintenance read lock again; a restore can complete in
+// between and replace the tables with unrelated rows. Sampling this epoch
+// alongside the boundary and re-checking it under every batch's read lock
+// stops a sweep from applying a stale boundary to restored data.
+var restoreEpoch atomic.Uint64
+
+// BumpRestoreEpoch marks that a restore replaced the business tables. Call it
+// while still holding the maintenance write lock.
+func BumpRestoreEpoch() { restoreEpoch.Add(1) }
+
+// RestoreEpoch reports the current restore generation.
+func RestoreEpoch() uint64 { return restoreEpoch.Load() }

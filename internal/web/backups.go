@@ -467,5 +467,6 @@ func (handler *Handler) replaceBusinessData(ctx context.Context, snapshot *backu
 	handler.customFetch.reset()
 	handler.subCache = newSubscriptionCache(handler.subCache.now)
 	repo.BumpContentEpoch()
+	repo.BumpRestoreEpoch()
 	return path, nil
 }

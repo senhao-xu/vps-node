@@ -69,6 +69,8 @@ func (j *Janitor) Run(ctx context.Context) {
 
 var errMaintenanceBusy = errors.New("maintenance busy")
 
+var errRestoreInterrupted = errors.New("restore interrupted the sweep")
+
 func (j *Janitor) withMaintenanceRead(fn func() error) error {
 	if !j.repo.Maintenance.TryRLock() {
 		return errMaintenanceBusy
@@ -276,7 +278,9 @@ func (j *Janitor) enforceTrafficRecordsCap(ctx context.Context) (int64, error) {
 	}
 	var cutoffID int64
 	var ok bool
+	var epoch uint64
 	if err := j.withMaintenanceRead(func() error {
+		epoch = repo.RestoreEpoch()
 		count, err := j.repo.CountTrafficRecords(ctx)
 		if err != nil || count <= j.maxTrafficRecords {
 			return err
@@ -286,7 +290,7 @@ func (j *Janitor) enforceTrafficRecordsCap(ctx context.Context) (int64, error) {
 	}); err != nil || !ok {
 		return 0, err
 	}
-	return j.drain(ctx, func(limit int64) (int64, error) {
+	return j.drainAtRestoreEpoch(ctx, epoch, func(limit int64) (int64, error) {
 		return j.repo.DeleteTrafficRecordsUpToIDBatch(ctx, cutoffID, limit)
 	})
 }
@@ -297,7 +301,9 @@ func (j *Janitor) enforceVisitRecordsCap(ctx context.Context) (int64, error) {
 	}
 	var cutoffID int64
 	var ok bool
+	var epoch uint64
 	if err := j.withMaintenanceRead(func() error {
+		epoch = repo.RestoreEpoch()
 		count, err := j.repo.CountVisitRecords(ctx)
 		if err != nil || count <= j.maxVisitRecords {
 			return err
@@ -307,9 +313,39 @@ func (j *Janitor) enforceVisitRecordsCap(ctx context.Context) (int64, error) {
 	}); err != nil || !ok {
 		return 0, err
 	}
-	return j.drain(ctx, func(limit int64) (int64, error) {
+	return j.drainAtRestoreEpoch(ctx, epoch, func(limit int64) (int64, error) {
 		return j.repo.DeleteVisitRecordsUpToIDBatch(ctx, cutoffID, limit)
 	})
+}
+
+// drainAtRestoreEpoch deletes in batches, re-checking under every maintenance
+// read lock that no restore replaced the business tables since epoch was
+// sampled. A cap boundary is an id taken from the rows the sweep saw, so
+// applying it after a restore would delete unrelated restored rows that are
+// themselves within the cap. A restore ends the sweep quietly; the next one
+// resolves a fresh boundary against the restored data.
+func (j *Janitor) drainAtRestoreEpoch(ctx context.Context, epoch uint64, deleteBatch func(limit int64) (int64, error)) (int64, error) {
+	var total int64
+	for {
+		var n int64
+		if err := j.withMaintenanceRead(func() error {
+			if repo.RestoreEpoch() != epoch {
+				return errRestoreInterrupted
+			}
+			var err error
+			n, err = deleteBatch(j.batchSize)
+			return err
+		}); err != nil {
+			if err == errRestoreInterrupted {
+				return total, nil
+			}
+			return total, err
+		}
+		total += n
+		if n < j.batchSize {
+			return total, nil
+		}
+	}
 }
 
 func max64(a, b int64) int64 {
