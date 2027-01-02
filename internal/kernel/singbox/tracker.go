@@ -303,6 +303,18 @@ func (t *ConnTracker) SetVisitsEnabled(enabled bool) {
 // SetPeerDeviceIPs replaces the snapshot of active device IPs observed on other
 // servers for cross-server device_limit enforcement.
 func (t *ConnTracker) SetPeerDeviceIPs(byUser map[int64][]string) {
+	t.setPeerDeviceIPs(byUser, t.nowTime())
+}
+
+// SetPeerDeviceIPsAt is SetPeerDeviceIPs with an explicit capture instant. A
+// tracker rebuilt from a remembered snapshot must keep that snapshot's age:
+// stamping it as observed now would revive remote IPs that already outlived
+// peerDeviceTTL and let them block new devices again.
+func (t *ConnTracker) SetPeerDeviceIPsAt(byUser map[int64][]string, at time.Time) {
+	t.setPeerDeviceIPs(byUser, at)
+}
+
+func (t *ConnTracker) setPeerDeviceIPs(byUser map[int64][]string, at time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if len(byUser) == 0 {
@@ -326,7 +338,7 @@ func (t *ConnTracker) SetPeerDeviceIPs(byUser map[int64][]string) {
 		}
 	}
 	t.peerIPs = next
-	t.peerIPsUpdatedAt = t.nowTime()
+	t.peerIPsUpdatedAt = at
 }
 
 // UpdateUsers hot-swaps user authorization, speed limits, and device limits on
@@ -492,6 +504,12 @@ func (t *ConnTracker) recordVisit(e *connEntry) {
 
 	t.visitMu.Lock()
 	defer t.visitMu.Unlock()
+	// SetVisitsEnabled may have landed between the check above and this lock;
+	// a record buffered after it cleared the buffer would still be reported
+	// for a collection the panel has already turned off.
+	if t.visitsDisabled.Load() {
+		return
+	}
 	if len(t.visits) < maxVisits {
 		t.visits = append(t.visits, visit)
 		t.visitCount = len(t.visits)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
@@ -30,6 +31,7 @@ type Runtime struct {
 	lastConfig      []byte
 	lastUsers       []UserRef
 	peerDeviceIPs   map[int64][]string
+	peerDeviceIPsAt time.Time
 	visitsDisabled  atomic.Bool
 	stopGen         uint64
 	cachePath       string
@@ -41,28 +43,42 @@ func NewRuntime() *Runtime {
 	return &Runtime{}
 }
 
-// SetVisitsEnabled toggles close-time visit recording for the active tracker
-// and any future tracker created by Start/Reload.
+// SetVisitsEnabled toggles close-time visit recording for the active tracker,
+// every retired tracker still draining its connections, and any future tracker
+// created by Start/Reload. A retired tracker keeps recording close-time visits
+// for connections that wind down asynchronously, so leaving it on would report
+// visits for a collection the panel has already turned off.
 func (r *Runtime) SetVisitsEnabled(enabled bool) {
 	r.visitsDisabled.Store(!enabled)
 	r.mu.Lock()
-	tracker := r.tracker
+	trackers := make([]*ConnTracker, 0, len(r.pendingTrackers)+1)
+	trackers = append(trackers, r.pendingTrackers...)
+	if r.tracker != nil {
+		trackers = append(trackers, r.tracker)
+	}
 	r.mu.Unlock()
-	if tracker != nil {
+	for _, tracker := range trackers {
 		tracker.SetVisitsEnabled(enabled)
 	}
 }
 
 // SetPeerDeviceIPs updates remote-server active device IPs on the active
-// tracker and remembers them across future reloads.
+// tracker and remembers them, with their capture instant, across future
+// reloads.
 func (r *Runtime) SetPeerDeviceIPs(byUser map[int64][]string) {
 	cloned := clonePeerDeviceIPs(byUser)
 	r.mu.Lock()
 	r.peerDeviceIPs = cloned
 	tracker := r.tracker
+	if tracker != nil {
+		r.peerDeviceIPsAt = tracker.nowTime()
+	} else {
+		r.peerDeviceIPsAt = time.Now()
+	}
+	at := r.peerDeviceIPsAt
 	r.mu.Unlock()
 	if tracker != nil {
-		tracker.SetPeerDeviceIPs(cloned)
+		tracker.SetPeerDeviceIPsAt(cloned, at)
 	}
 }
 
@@ -111,12 +127,13 @@ func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 		}
 	}
 	peerIPs := clonePeerDeviceIPs(r.peerDeviceIPs)
+	peerIPsAt := r.peerDeviceIPsAt
 	r.mu.Unlock()
 
 	tracker := NewConnTracker(userSnapshot)
 	tracker.SetVisitsEnabled(!r.visitsDisabled.Load())
 	if len(peerIPs) > 0 {
-		tracker.SetPeerDeviceIPs(peerIPs)
+		tracker.SetPeerDeviceIPsAt(peerIPs, peerIPsAt)
 	}
 	inst, err := buildInstance(prepared, tracker)
 	if err != nil {
@@ -128,6 +145,14 @@ func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 	if r.stopGen != gen {
 		_ = inst.Close()
 		return errors.New("sing-box runtime stopped concurrently")
+	}
+	// A heartbeat can flip visits or replace the peer snapshot while the
+	// instance was building. Adopt the latest values before this tracker
+	// starts serving, otherwise it keeps the build-time snapshot until the
+	// next explicit update.
+	tracker.SetVisitsEnabled(!r.visitsDisabled.Load())
+	if len(r.peerDeviceIPs) > 0 {
+		tracker.SetPeerDeviceIPsAt(r.peerDeviceIPs, r.peerDeviceIPsAt)
 	}
 	previousTracker := r.tracker
 	_ = r.stopLocked()
@@ -151,7 +176,7 @@ func (r *Runtime) Start(configJSON []byte, users []UserRef) error {
 			restoreTracker = NewConnTracker(r.lastUsers)
 			restoreTracker.SetVisitsEnabled(!r.visitsDisabled.Load())
 			if len(r.peerDeviceIPs) > 0 {
-				restoreTracker.SetPeerDeviceIPs(r.peerDeviceIPs)
+				restoreTracker.SetPeerDeviceIPsAt(r.peerDeviceIPs, r.peerDeviceIPsAt)
 			}
 		}
 		restored, restoreErr := buildInstance(r.lastConfig, restoreTracker)
