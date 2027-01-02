@@ -971,6 +971,15 @@ func (l *Loop) addTrafficDeltas(deltas map[kernelsingbox.Pair]kernelsingbox.Traf
 	}
 }
 
+// ackDescribesBatch reports whether a 2xx acknowledgement really describes
+// the batch that was sent. Anything else — a body that decodes into a
+// zero-valued ack, another sequence, accepted=false — comes from something
+// that is not the panel answering this request, so the batch must not be
+// treated as stored.
+func ackDescribesBatch(accepted bool, ackSeq, batchSeq int64) bool {
+	return accepted && ackSeq == batchSeq
+}
+
 func (l *Loop) flushTraffic(ctx context.Context, now time.Time) {
 	l.mu.Lock()
 	if len(l.inflight) == 0 {
@@ -1013,6 +1022,21 @@ func (l *Loop) flushTraffic(ctx context.Context, now time.Time) {
 		}
 
 		ack, err := l.client.Traffic(ctx, batch)
+		if err == nil && !ackDescribesBatch(ack.Accepted, ack.BatchSeq, batch.BatchSeq) {
+			// A 2xx that does not acknowledge this batch (an intercepting
+			// proxy, a captive portal, an unrelated route) leaves the
+			// outcome unknown: the panel may hold the payload. Freeze and
+			// replay the same sequence until a heartbeat started after this
+			// moment settles it, exactly like a lost ACK.
+			l.mu.Lock()
+			l.trafficUncertain = true
+			l.trafficUncertainAt = l.heartbeatStarts
+			l.inflightIdx = idx
+			l.mu.Unlock()
+			l.logger.Warn("traffic report was not acknowledged; frozen batch will be replayed with the same payload",
+				"batch_seq", batch.BatchSeq, "ack_batch_seq", ack.BatchSeq, "accepted", ack.Accepted)
+			return
+		}
 		if err != nil {
 			var uncertainErr *agentclient.UncertainError
 			if agentclient.Retryable(err) || errors.As(err, &uncertainErr) {
@@ -1183,6 +1207,18 @@ func (l *Loop) flushDevices(ctx context.Context, devices []kernelsingbox.Device,
 
 	for idx < len(batches) {
 		ack, err := l.client.Devices(ctx, batches[idx])
+		if err == nil && !ackDescribesBatch(ack.Accepted, ack.BatchSeq, batches[idx].BatchSeq) {
+			// A 2xx that does not acknowledge this snapshot leaves the
+			// outcome unknown, so replay the same payload and sequence
+			// instead of rebuilding from a state the panel may never have
+			// applied.
+			l.mu.Lock()
+			l.deviceInflightIdx = idx
+			l.mu.Unlock()
+			l.logger.Warn("device report was not acknowledged; frozen batch will be replayed with the same payload",
+				"batch_seq", batches[idx].BatchSeq, "ack_batch_seq", ack.BatchSeq, "accepted", ack.Accepted)
+			return
+		}
 		if err != nil {
 			if !agentclient.Retryable(err) {
 				l.mu.Lock()
@@ -1311,6 +1347,20 @@ func (l *Loop) flushVisits(ctx context.Context, visits []kernelsingbox.Visit) {
 		}
 
 		ack, err := l.client.Visits(ctx, batch)
+		if err == nil && !ackDescribesBatch(ack.Accepted, ack.BatchSeq, batch.BatchSeq) {
+			// A 2xx that does not acknowledge this batch leaves the outcome
+			// unknown. The panel answers accepted=false only while visit
+			// collection is off, and the heartbeat that reports it clears
+			// the frozen queue, so freezing here loses nothing and never
+			// drops a batch on a misrouted response.
+			l.mu.Lock()
+			l.visitUncertain = true
+			l.visitUncertainAt = l.heartbeatStarts
+			l.mu.Unlock()
+			l.logger.Warn("visit report was not acknowledged; frozen batch will be replayed with the same payload",
+				"batch_seq", batch.BatchSeq, "ack_batch_seq", ack.BatchSeq, "accepted", ack.Accepted)
+			return
+		}
 		if err != nil {
 			var uncertainErr *agentclient.UncertainError
 			if agentclient.Retryable(err) || errors.As(err, &uncertainErr) {

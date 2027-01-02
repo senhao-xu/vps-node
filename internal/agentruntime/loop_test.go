@@ -3192,3 +3192,142 @@ func TestResolveRejectedVisitBatchSurvivesQueueReset(t *testing.T) {
 			handled, len(l.visitInflight), l.state.VisitBatchSeq)
 	}
 }
+
+func TestTelemetryUnacknowledgedTrafficBatchIsReplayed(t *testing.T) {
+	var mu sync.Mutex
+	var seqs []int64
+	usable := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/agent/traffic":
+			var batch agentclient.TrafficBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			mu.Lock()
+			seqs = append(seqs, batch.BatchSeq)
+			ok := usable
+			mu.Unlock()
+			if !ok {
+				// A 2xx that acknowledges another sequence: not this batch.
+				_, _ = w.Write([]byte(`{"accepted":true,"batch_seq":0,"records":0}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(agentclient.TrafficAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+		case "/api/agent/devices":
+			var batch agentclient.DeviceBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			_ = json.NewEncoder(w).Encode(agentclient.DeviceAck{Accepted: true, BatchSeq: batch.BatchSeq, Devices: int64(len(batch.Devices))})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	kernel := &stubKernel{}
+	state := &agentstate.State{}
+	loop := newTestLoop(t, client, kernel, state)
+	pair := kernelsingbox.Pair{UserID: 1, NodeID: 7}
+	ctx := context.Background()
+
+	kernel.setSnapshot(kernelsingbox.Snapshot{Traffic: map[kernelsingbox.Pair]kernelsingbox.Traffic{pair: {Upload: 100, Download: 200}}})
+	loop.telemetryPass(ctx)
+	if state.TrafficBatchSeq != 0 {
+		t.Fatalf("an unacknowledged batch must not advance the sequence, got %d", state.TrafficBatchSeq)
+	}
+
+	loop.telemetryPass(ctx)
+	mu.Lock()
+	got := append([]int64{}, seqs...)
+	mu.Unlock()
+	if len(got) != 2 || got[0] != 1 || got[1] != 1 {
+		t.Fatalf("the frozen batch must be replayed with the same sequence, got %v", got)
+	}
+
+	mu.Lock()
+	usable = true
+	mu.Unlock()
+	loop.telemetryPass(ctx)
+	if state.TrafficBatchSeq != 1 {
+		t.Fatalf("a real acknowledgement must advance the sequence, got %d", state.TrafficBatchSeq)
+	}
+}
+
+func TestTelemetryUnacknowledgedVisitBatchIsReplayed(t *testing.T) {
+	var mu sync.Mutex
+	var seqs []int64
+	var hosts []string
+	usable := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/agent/visits":
+			var batch agentclient.VisitBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			mu.Lock()
+			seqs = append(seqs, batch.BatchSeq)
+			for _, rec := range batch.Records {
+				hosts = append(hosts, rec.DestHost)
+			}
+			ok := usable
+			mu.Unlock()
+			if !ok {
+				// The panel refuses while collection is off; it must not be
+				// read as "stored".
+				_, _ = w.Write([]byte(`{"accepted":false,"batch_seq":1,"records":0}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(agentclient.VisitAck{Accepted: true, BatchSeq: batch.BatchSeq, Records: int64(len(batch.Records))})
+		case "/api/agent/devices":
+			var batch agentclient.DeviceBatch
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			_ = json.NewEncoder(w).Encode(agentclient.DeviceAck{Accepted: true, BatchSeq: batch.BatchSeq, Devices: int64(len(batch.Devices))})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := agentclient.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	kernel := &stubKernel{}
+	state := &agentstate.State{}
+	loop := newTestLoop(t, client, kernel, state)
+	loop.cfg.Collection.Visits = true
+	ctx := context.Background()
+
+	kernel.setVisits([]kernelsingbox.Visit{{
+		UserID: 1, NodeID: 7, DestHost: "first.example.com", DestPort: 443, Network: "tcp", At: time.Now().UTC(),
+	}})
+	loop.telemetryPass(ctx)
+	if state.VisitBatchSeq != 0 {
+		t.Fatalf("an unacknowledged batch must not advance the sequence, got %d", state.VisitBatchSeq)
+	}
+
+	loop.telemetryPass(ctx)
+	mu.Lock()
+	got := append([]int64{}, seqs...)
+	mu.Unlock()
+	if len(got) != 2 || got[0] != 1 || got[1] != 1 {
+		t.Fatalf("the frozen batch must be replayed with the same sequence, got %v", got)
+	}
+
+	mu.Lock()
+	usable = true
+	mu.Unlock()
+	loop.telemetryPass(ctx)
+	if state.VisitBatchSeq != 1 {
+		t.Fatalf("a real acknowledgement must advance the sequence, got %d", state.VisitBatchSeq)
+	}
+	mu.Lock()
+	reported := append([]string{}, hosts...)
+	mu.Unlock()
+	if len(reported) != 3 || reported[0] != "first.example.com" || reported[2] != "first.example.com" {
+		t.Fatalf("the visit must survive every replay, got %v", reported)
+	}
+}
