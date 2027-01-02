@@ -97,7 +97,22 @@ func readCPUSample() (*cpuSample, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	return parseCPUSample(string(data))
+}
+
+// /proc/stat lists the aggregate CPU line as
+// "cpu user nice system idle iowait irq softirq steal guest guest_nice".
+// The kernel already counts guest inside user and guest_nice inside nice, so
+// adding them again inflates the total and understates the busy share.
+const (
+	cpuFieldIdle      = 3
+	cpuFieldIOWait    = 4
+	cpuFieldGuest     = 8
+	cpuFieldGuestNice = 9
+)
+
+func parseCPUSample(data string) (*cpuSample, error) {
+	for _, line := range strings.Split(data, "\n") {
 		if !strings.HasPrefix(line, "cpu ") {
 			continue
 		}
@@ -111,8 +126,11 @@ func readCPUSample() (*cpuSample, error) {
 			if err != nil {
 				return nil, fmt.Errorf("parse /proc/stat: %w", err)
 			}
+			if i == cpuFieldGuest || i == cpuFieldGuestNice {
+				continue
+			}
 			total += v
-			if i == 3 || i == 4 {
+			if i == cpuFieldIdle || i == cpuFieldIOWait {
 				idle += v
 			}
 		}

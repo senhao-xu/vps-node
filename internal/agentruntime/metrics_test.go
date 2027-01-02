@@ -33,3 +33,23 @@ func TestMetricsCollectorSaneValues(t *testing.T) {
 		t.Fatalf("second cpu percent out of range: %v", second.CPUPercent)
 	}
 }
+
+func TestParseCPUSampleExcludesGuestTime(t *testing.T) {
+	// user nice system idle iowait irq softirq steal guest guest_nice
+	sample, err := parseCPUSample("cpu  100 20 30 400 50 6 7 8 90 45\ncpu0 1 2 3 4 5 6 7 8 9 10\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if sample.total != 621 {
+		t.Fatalf("guest and guest_nice are already inside user and nice, total=%v want 621", sample.total)
+	}
+	if sample.idle != 450 {
+		t.Fatalf("idle must count idle plus iowait, got %v want 450", sample.idle)
+	}
+	if _, err := parseCPUSample("cpu 1 2\n"); err == nil {
+		t.Fatal("a truncated cpu line must be rejected")
+	}
+	if _, err := parseCPUSample("cpu0 1 2 3 4 5\n"); err == nil {
+		t.Fatal("a missing aggregate cpu line must be rejected")
+	}
+}
