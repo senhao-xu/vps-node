@@ -30,7 +30,7 @@ func (r *Runtime) DialEndpointContext(ctx context.Context, tag, network, addr st
 	if inst == nil {
 		return nil, false, nil
 	}
-	ep, ok := inst.Endpoint().Get(tag)
+	ep, ok := inst.Outbound().Outbound(tag)
 	if !ok {
 		return nil, false, nil
 	}
@@ -121,7 +121,7 @@ func StartEphemeralWarpEndpoint(ctx context.Context, cfg WarpProbeEndpoint) (fun
 		_ = inst.Close()
 		return nil, nil, err
 	}
-	ep, ok := inst.Endpoint().Get("warp-probe")
+	ep, ok := inst.Outbound().Outbound("warp-probe")
 	if !ok {
 		_ = inst.Close()
 		return nil, nil, errors.New("warp probe endpoint not registered")
