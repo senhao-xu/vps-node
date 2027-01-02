@@ -284,3 +284,56 @@ func TestVisitHostsFilterAndDistinctHosts(t *testing.T) {
 	assertTotal(1, repo.VisitFilter{Hosts: []string{"a.example.com", "b.example.com"}, From: &from})
 	assertTotal(0, repo.VisitFilter{Hosts: []string{}})
 }
+
+func TestIngestVisitBatchRejectsReplayBelowHighWater(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+
+	serverID := mustCreateServer(t, r, "s-hw")
+	nodeID := mustCreateNode(t, r, serverID, "n-hw", 443)
+	userID := mustCreateUser(t, r, "uuid-visit-hw")
+	agentID, err := r.CreateAgent(ctx, serverID, "agent-hw", "")
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	at := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
+	rec := func(host string) []repo.NewVisitRecord {
+		return []repo.NewVisitRecord{{
+			UserID: userID, NodeID: nodeID, ServerID: serverID, DestHost: host,
+			DestPort: 443, Network: "tcp", ClientIP: "1.1.1.1", Upload: 10, Download: 20, CreatedAt: at,
+		}}
+	}
+
+	if _, dup, err := r.IngestVisitBatch(ctx, agentID, 1, serverID, rec("first.example.com")); err != nil || dup {
+		t.Fatalf("seq 1: dup=%v err=%v", dup, err)
+	}
+	if _, dup, err := r.IngestVisitBatch(ctx, agentID, 2, serverID, rec("second.example.com")); err != nil || dup {
+		t.Fatalf("seq 2: dup=%v err=%v", dup, err)
+	}
+
+	// Retention keeps only each agent's highest sequence, so the ACK row for
+	// seq 1 is gone while the panel has already moved past it.
+	if _, err := r.DB.Exec(`DELETE FROM visit_batches WHERE agent_id = ? AND seq = 1`, agentID); err != nil {
+		t.Fatalf("prune seq 1: %v", err)
+	}
+
+	count, dup, err := r.IngestVisitBatch(ctx, agentID, 1, serverID, rec("first.example.com"))
+	if err != nil || !dup || count != 0 {
+		t.Fatalf("replay below the high water: count=%d dup=%v err=%v", count, dup, err)
+	}
+	if count, ok, err := r.VisitBatchCount(ctx, agentID, 1); err != nil || !ok || count != 0 {
+		t.Fatalf("VisitBatchCount below the high water: count=%d ok=%v err=%v", count, ok, err)
+	}
+	if _, total, err := r.ListVisits(ctx, repo.VisitFilter{}); err != nil || total != 2 {
+		t.Fatalf("the replay must not store records again: total=%d err=%v", total, err)
+	}
+
+	// An exact row still reports its own count, and a sequence above the
+	// high water is still accepted.
+	if count, ok, err := r.VisitBatchCount(ctx, agentID, 2); err != nil || !ok || count != 1 {
+		t.Fatalf("VisitBatchCount at the high water: count=%d ok=%v err=%v", count, ok, err)
+	}
+	if _, dup, err := r.IngestVisitBatch(ctx, agentID, 3, serverID, rec("third.example.com")); err != nil || dup {
+		t.Fatalf("seq 3: dup=%v err=%v", dup, err)
+	}
+}

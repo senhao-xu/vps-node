@@ -102,14 +102,10 @@ func (r *Repo) IngestVisitBatch(ctx context.Context, agentID, seq, serverID int6
 		duplicate bool
 	)
 	err := Tx(ctx, r.DB, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx,
-			`SELECT records FROM visit_batches WHERE agent_id = ? AND seq = ?`, agentID, seq).Scan(&count)
-		if err == nil {
-			duplicate = true
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return mapErr(err)
+		var err error
+		count, duplicate, err = visitBatchCount(ctx, tx, agentID, seq)
+		if err != nil || duplicate {
+			return err
 		}
 
 		// Chunked multi-row INSERT into visit_records while pre-aggregating
@@ -195,9 +191,19 @@ func (r *Repo) LastVisitSeq(ctx context.Context, agentID int64) (int64, error) {
 }
 
 func (r *Repo) VisitBatchCount(ctx context.Context, agentID, seq int64) (int64, bool, error) {
+	return visitBatchCount(ctx, r.DB, agentID, seq)
+}
+
+// Agents send batches in increasing order. Retention deletes every batch but
+// each agent's highest one, so an exact lookup would miss a replay whose row
+// is already gone and ingest it a second time. Any stored sequence at or
+// above the requested one therefore counts as already accepted; only the
+// exact row reports its record count.
+func visitBatchCount(ctx context.Context, q execer, agentID, seq int64) (int64, bool, error) {
 	var count int64
-	err := r.DB.QueryRowContext(ctx,
-		`SELECT records FROM visit_batches WHERE agent_id = ? AND seq = ?`, agentID, seq).Scan(&count)
+	err := q.QueryRowContext(ctx,
+		`SELECT CASE WHEN seq = ? THEN records ELSE 0 END FROM visit_batches
+		 WHERE agent_id = ? AND seq >= ? ORDER BY seq LIMIT 1`, seq, agentID, seq).Scan(&count)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
